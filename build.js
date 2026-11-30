@@ -24,7 +24,7 @@ const LANGUAGES = ['en', 'ko'];
 const CACHE_BUST = '?v=' + Date.now();
 // The released version of CONTEXA these pages describe. Every {{contexa.version}} marker of the templates,
 // includes, locales and content is replaced with it, so a release changes this one line.
-const CONTEXA_VERSION = '0.2.0';
+const CONTEXA_VERSION = '0.2.1';
 const DOCS_BASE_URL = 'https://docs.ctxa.ai';
 const SITE_BASE_URL = 'https://ctxa.ai';
 
