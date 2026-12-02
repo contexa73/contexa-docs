@@ -24,7 +24,7 @@ const LANGUAGES = ['en', 'ko'];
 const CACHE_BUST = '?v=' + Date.now();
 // The released version of CONTEXA these pages describe. Every {{contexa.version}} marker of the templates,
 // includes, locales and content is replaced with it, so a release changes this one line.
-const CONTEXA_VERSION = '0.2.1';
+const CONTEXA_VERSION = '0.3.0';
 const DOCS_BASE_URL = 'https://docs.ctxa.ai';
 const SITE_BASE_URL = 'https://ctxa.ai';
 
@@ -308,11 +308,11 @@ function build() {
 
         // 6. Add hreflang, favicon, and OG meta tags in <head>
         const pageUrl = '/' + relPath.replace(/\\/g, '/');
-        // hreflang: 절대 URL 사용 (Google 권장)
+        // hreflang: absolute URLs (as Google recommends)
         const hreflangTags = LANGUAGES.map(l =>
           `<link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l}${pageUrl}">`
         ).join('\n  ');
-        // x-default hreflang (영어를 기본으로)
+        // x-default hreflang (English is the default)
         const hreflangDefault = `<link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en${pageUrl}">`;
         // canonical URL
         const canonicalUrl = `${DOCS_BASE_URL}/${lang}${pageUrl}`;
@@ -404,7 +404,7 @@ function build() {
   }
 
   // Create root index.html with language detection redirect
-  // SEO: Googlebot이 읽을 수 있도록 메타 정보 + canonical + noindex 처리
+  // SEO: meta information, canonical and noindex so that Googlebot can read the page
   const rootIndex = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -482,17 +482,17 @@ function build() {
 
   for (const file of distFiles) {
     const relToDistRaw = path.relative(DIST_DIR, file).replace(/\\/g, '/');
-    // root index는 noindex이므로 제외, 404 페이지 제외
+    // The root index is noindex, so it is left out; 404 pages are left out too
     if (relToDistRaw === 'index.html') continue;
     if (relToDistRaw.includes('404')) continue;
 
-    // 언어별 페이지만 포함
+    // Only the per-language pages are included
     const langMatch = relToDistRaw.match(/^(en|ko)\//);
     if (!langMatch) continue;
 
     const pageFullUrl = `${DOCS_BASE_URL}/${relToDistRaw}`;
 
-    // 중요도 설정: 루트 index와 get-started는 높게
+    // Priority: the language index pages and get-started rank higher
     let priority = '0.7';
     if (relToDistRaw.match(/^\/?(en|ko)\/index\.html$/)) priority = '1.0';
     else if (relToDistRaw.includes('get-started')) priority = '0.9';
