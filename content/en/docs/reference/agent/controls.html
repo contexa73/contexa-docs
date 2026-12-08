@@ -156,7 +156,7 @@ Content-Type: application/json
           <ul>
             <li><strong>When:</strong> after a CHALLENGE, ESCALATE or BLOCK, or an ALLOW whose risk reaches <code>risk-threshold</code> (0.7 by default).</li>
             <li><strong>How long:</strong> <code>duration</code> (1 hour by default). A scope is only narrowed, never widened. When risky decisions repeat, the allowed operations become the intersection of all the scopes so far, the end moves to the later time, and the scope ends only when its period has ended.</li>
-            <li><strong>The kind of operation</strong> is decided from the method and the words of the path (<code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code>, <code>EXECUTE</code>). When a word in the path points to write, export, delete, admin or execute, that word wins even if the method reads (a <code>DELETE</code> method stays a delete even if the word means write). When the word means read or is unknown, the method decides. For example, <code>GET /api/exports</code> is an export (<code>EXPORT</code>). When the path cannot be read as a routing rule, the kind of operation is unknown, it does not fall within the read scope, and the request is refused.</li>
+            <li><strong>The kind of operation</strong> is decided from the HTTP method, the words of the path, and any <code>@Protectable(actions = ...)</code> declared on the controller method handling that path (<code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code>, <code>EXECUTE</code>). When a word in the path or <code>@Protectable(actions)</code> points to a riskier family such as write, export, delete, admin or execute, the riskier operation wins even if the HTTP method reads (for example, <code>GET /api/exports</code> or a <code>GET .../download</code> annotated with <code>@Protectable(actions = "EXPORT")</code> is treated as <code>EXPORT</code> and refused under a read-only scope). When the path cannot be read as a routing rule, the kind of operation is unknown, it does not fall within the read scope, and the request is refused.</li>
             <li>A request outside the scope gets <code>403 AGENT_SCOPE_NARROWED</code>; it passes once its accountable person confirms it. A person's request is never narrowed.</li>
           </ul>
 
@@ -171,7 +171,7 @@ Content-Type: application/json
           <ul>
             <li>Calls are counted over the last minute. Past a limit, <code>on-exceed</code> decides: <code>THROTTLE</code> (default, <code>429</code> with <code>Retry-After</code>) or <code>STOP</code> (the agent is stopped the same way as for a BLOCK; the answer to the request itself is still <code>429</code>).</li>
             <li><strong>Denial alarm:</strong> when one decision key (one delegation, or one autonomous agent) sent at least 10 requests in 5 minutes and 50% or more of them were refused, an audit record is written and the accountable person is told, at most once every 5 minutes. A request that waits for a confirmation is not counted as a refusal.</li>
-            <li>When the operating mode is not <code>ENFORCE</code> (SHADOW and so on), a request past a limit goes on and is only recorded. Call counts are per instance.</li>
+            <li>When the operating mode is not <code>ENFORCE</code> (SHADOW and so on), a request past a limit goes on and is only recorded. Call counts, denial-alarm windows and report cooldowns stay in JVM memory in standalone mode and are shared across instances in Redis (<code>AgentCallGuardStore</code>) in distributed mode (<code>contexa.infrastructure.mode: distributed</code>).</li>
           </ul>
 
           <h2 id="unrecorded">Requests with no decision, and ALLOW reuse</h2>
@@ -182,7 +182,7 @@ Content-Type: application/json
                 <li>For a sensitive resource (<code>SENSITIVE</code> or <code>CRITICAL</code>) the limit is 1 resource. A sensitive resource is counted by its path and its query values together, so <code>/api/customers?id=7</code> and <code>?id=8</code> are different resources.</li>
                 <li>An ALLOW given for an ordinary resource is never used for a request to a sensitive resource.</li>
               </ul>
-              This keeps an agent that reads a customer list one record at a time from reading it all on its first ALLOW.</li>
+              This keeps an agent that reads a customer list one record at a time from reading it all on its first ALLOW. ALLOW reuse anchors stay in memory in standalone mode and are shared in Redis (<code>AgentAllowReuseStore</code>) in distributed mode.</li>
           </ul>
 
           <h2 id="flight">Decision merging (off by default)</h2>
@@ -201,7 +201,7 @@ Content-Type: application/json
           <ul>
             <li>No request is let through for lack of a verdict; <code>pass-budget</code> above is the only exception.</li>
             <li>A restriction (BLOCK, ESCALATE, CHALLENGE) stored for the agent while requests wait answers them at once.</li>
-            <li>A failure of decision merging itself is not a decision: each request is then analysed on its own. The state is kept in memory per instance.</li>
+            <li>A failure of decision merging itself is not a decision: each request is then analysed on its own. Flight state (active leaders, concurrency caps, waiting queues and pre-verdict pass budgets) is kept in memory in standalone mode and shared across instances in Redis (<code>AgentDecisionFlightsStore</code>) in distributed mode.</li>
           </ul>
 
           <h2 id="shadow">In modes that do not enforce (SHADOW and so on)</h2>
@@ -280,12 +280,13 @@ Content-Type: application/json
               <tr><td><code>AgentConfirmationAuthorizer</code></td><td>To keep approvals in your authorization server</td><td>A CONTEXA authorization server grant, else a signature with the evidence signing key</td></tr>
               <tr><td><code>AgentScopeNarrower</code> / <code>AgentScopeStore</code></td><td>To narrow differently or store elsewhere</td><td>Read only for 1 hour / JDBC or memory</td></tr>
               <tr><td><code>AgentConfirmationStore</code> / <code>AgentNoticeStore</code></td><td>To change the store</td><td>JDBC (<code>ctxa_agent_confirmation</code> and <code>ctxa_agent_notice</code> tables) or memory</td></tr>
+              <tr><td><code>AgentCallGuardStore</code> / <code>AgentAllowReuseStore</code> / <code>AgentDecisionFlightsStore</code></td><td>To keep call limits, ALLOW reuse or decision-merging state in another store</td><td>Memory in standalone mode, Redis in distributed mode (with local fallback on outage)</td></tr>
             </tbody>
           </table></div>
 
           <h2 id="operations">Operations notes</h2>
           <ul>
-            <li><strong>Several instances:</strong> call limit counts and decision merging state are in memory per instance. In-memory registries and stores are lost on restart, so use the CONTEXA database in production.</li>
+            <li><strong>Several instances:</strong> in distributed mode (<code>contexa.infrastructure.mode: distributed</code>), call limits, denial-rate windows, ALLOW reuse, decision-merging state and the new-context decision limit are all shared across instances via Redis. In-memory registries and confirmation/scope stores are lost on restart, so use the CONTEXA database in production.</li>
             <li><strong>Without the stop service (<code>AgentContainmentService</code>)</strong> there is no stop after a BLOCK and no narrowing, and the stop API answers <code>503</code>. <code>contexa.autonomous.enabled: false</code> does not produce this state; it turns all of CONTEXA off.</li>
             <li>An agent's decision is the model's; the engine only computes facts (<a href="../architecture/decision-engine.html">Decision Engine</a>).</li>
           </ul>

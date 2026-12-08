@@ -181,6 +181,7 @@ public class MyApplication { }</code></pre>
             <tbody>
               <tr><td>사용자 판정 저장소</td><td>메모리(사용자 수 상한 있음)</td><td>Redis</td></tr>
               <tr><td>행위 기준선 · 판정 맥락 · 위협 점수 · 재진입 기록 · 분산 잠금</td><td>메모리</td><td>Redis(Redis 템플릿 빈이 있어야 함)</td></tr>
+              <tr><td>새 맥락 판정 한도 · 에이전트 호출 상한 · 거부율 경보 · ALLOW 재사용 · 판정 통합</td><td>메모리</td><td>Redis(문자열 Redis 템플릿이 있을 때, Redis 장애 시 로컬 폴백)</td></tr>
               <tr><td>분석할 사건 전달</td><td>같은 JVM 안에서 바로 넘김</td><td>Kafka(<code>spring-kafka</code>가 있을 때). 없으면 같은 JVM 안에서 바로 넘김</td></tr>
               <tr><td>차단(BLOCK) 판정이 나면 응답을 보내는 중인 요청을 끊는 신호</td><td>같은 JVM 안</td><td>Redisson으로 인스턴스 사이에 전달</td></tr>
               <tr><td>정책 · 관리 화면 변경(IP 접근 규칙 · 메뉴 · 시스템 설정)을 다른 인스턴스에 알림</td><td>알리지 않음(인스턴스 한 개를 전제로 함)</td><td>Redisson이 모든 인스턴스에 알림</td></tr>
@@ -265,21 +266,22 @@ spring:
           <h3 id="distributed-kafka">Kafka 연결과 토픽</h3>
           <ul>
             <li><strong>연결 설정</strong>은 Spring의 <code>spring.kafka.*</code>를 씁니다. CONTEXA는 이 설정으로 자기 전용 생산자와 소비자, 템플릿(<code>contexaKafkaTemplate</code>)을 따로 만들며 앱의 Kafka 빈은 바꾸지 않습니다. 그래서 앱이 <code>KafkaTemplate</code> 빈을 선언할 필요는 없습니다. 사건을 보내는 생산자는 모든 복제본의 확인을 받고(<code>acks=all</code>) 전송을 최대 몇 초만 기다립니다.</li>
-            <li><strong>토픽 이름.</strong> 분석할 사건은 토픽 <code>ctxa.&lt;앱 이름&gt;.security.events.&lt;범주&gt;.&lt;유형&gt;</code>(예: <code>ctxa.order-service.security.events.authorization.method</code>)으로 보내고, 처리하지 못한 사건은 DLQ 토픽으로 보냅니다. 앱 이름은 <code>spring.application.name</code>을 소문자로 바꾼 것이고 <code>a-z</code> · <code>0-9</code> · <code>-</code> 이외의 문자는 <code>_</code>와 바이트의 16진수로 적습니다. 이름이 없으면 접두사는 <code>ctxa.</code>뿐입니다(<code>ctxa.security.events.authorization.method</code>).</li>
+            <li><strong>토픽 이름.</strong> 분석할 사건은 토픽 <code>ctxa.&lt;네임스페이스&gt;.security.events.&lt;범주&gt;.&lt;유형&gt;</code>(예: <code>ctxa.order-service.security.events.authorization.method</code>)으로 보내고, 처리하지 못한 사건은 DLQ 토픽으로 보냅니다. 네임스페이스는 <code>contexa.namespace</code>(비어 있으면 <code>spring.application.name</code>)를 소문자로 바꾼 것이고 <code>a-z</code> · <code>0-9</code> · <code>-</code> 이외의 문자는 <code>_</code>와 바이트의 16진수로 적습니다. 이름이 없으면 접두사는 <code>ctxa.</code>뿐입니다(<code>ctxa.security.events.authorization.method</code>).</li>
             <li><strong>토픽 생성.</strong> 시작할 때 CONTEXA는 쓰는 토픽만 만듭니다. 사건 토픽 3개(<code>authentication.mfa</code> · <code>authentication.success</code> · <code>authorization.method</code>)와 DLQ 토픽입니다. 사건 토픽은 파티션 3개에 보존 기간 7일이고 복제본 수는 브로커 기본값을 따릅니다. DLQ 토픽은 파티션 1개, 복제본 1개, 보존 기간 30일입니다. 이전 버전이 만든 토픽은 지우지 않습니다.</li>
             <li><strong>토픽을 만들지 못할 때.</strong> <code>spring.kafka.admin.auto-create: false</code>이거나 브로커가 응답하지 않아 토픽을 만들거나 확인하지 못하면, 기동 로그에 ERROR가 한 줄 남고(<code>[ContexaKafkaTopics] Kafka topics Contexa needs are missing</code>) 기동은 계속됩니다. 토픽이 생길 때까지 그 사건은 발행되지 않아 분석에 닿지 않습니다. 이 경우 토픽을 미리 만들어야 합니다.</li>
             <li><strong>처리 실패.</strong> 사건 처리에 실패하면 1초 간격으로 3번 다시 시도하고, 그 사건은 DLQ 토픽으로도 보냅니다. 사건에는 보낸 앱의 이름이 실려 있으므로 CONTEXA는 다른 앱의 사건을 분석하지 않고 건너뜁니다.</li>
           </ul>
 
           <h3 id="distributed-namespace">Redis와 Kafka를 다른 앱과 나눠 쓸 때</h3>
-          <p>CONTEXA는 <code>spring.application.name</code>으로 자기 데이터를 구분합니다. 이름이 있으면 Redis 키는 <code>ctxa:&lt;이름&gt;:</code>으로 시작하고, Kafka 토픽은 위의 <code>ctxa.&lt;앱 이름&gt;.</code> 규칙을 따르며, Kafka 리스너 그룹에는 이름이 붙습니다. 같은 앱의 인스턴스는 같은 이름을 쓰므로 상태를 함께 봅니다.</p>
-          <p>이름이 없으면 접두사 없는 키와 공용 리스너 그룹을 씁니다. 같은 Redis와 Kafka를 쓰는 다른 애플리케이션과 차단 정보와 사건을 서로 보게 됩니다. 기동 로그에 이 사실을 알리는 INFO가 한 줄 남습니다. Redis나 Kafka를 다른 애플리케이션과 나눠 쓴다면 <code>spring.application.name</code>을 반드시 정해야 합니다. 전용 Redis와 Kafka를 쓴다면 바꿀 것이 없습니다.</p>
+          <p>CONTEXA는 <code>contexa.namespace</code>로 자기 데이터를 구분하고, 이 값이 비어 있으면 <code>spring.application.name</code>을 씁니다. 이름이 있으면 Redis 키는 <code>ctxa:&lt;이름&gt;:</code>으로 시작하고, Kafka 토픽은 위의 <code>ctxa.&lt;이름&gt;.</code> 규칙을 따르며, Kafka 리스너 그룹에는 이름이 붙습니다. 같은 이름을 쓰는 인스턴스는 상태를 함께 봅니다. <code>spring.application.name</code>이 서로 다른 마이크로서비스들이 하나의 보안 평면(판정 · 차단 · 기준선 · 에이전트 제한)을 함께 써야 한다면 각 서비스에 같은 <code>contexa.namespace</code>를 지정합니다.</p>
+          <p><code>contexa.namespace</code>와 <code>spring.application.name</code>이 모두 없으면 접두사 없는 키와 공용 리스너 그룹을 씁니다. 같은 Redis와 Kafka를 쓰는 다른 애플리케이션과 차단 정보와 사건을 서로 보게 됩니다. 기동 로그에 이 사실을 알리는 INFO가 한 줄 남습니다. Redis나 Kafka를 다른 애플리케이션과 나눠 쓴다면 <code>contexa.namespace</code> 또는 <code>spring.application.name</code>을 반드시 정해야 합니다. 전용 Redis와 Kafka를 쓴다면 바꿀 것이 없습니다.</p>
 
           <h3 id="distributed-settings">분산 모드 설정</h3>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
             <tbody>
               <tr><td><code>contexa.infrastructure.mode</code></td><td><code>STANDALONE</code></td><td><code>standalone</code> 또는 <code>distributed</code>(대소문자 구분 없음)</td><td>여러 인스턴스로 운영할 때</td></tr>
+              <tr><td><code>contexa.namespace</code></td><td>없음(<code>spring.application.name</code> 사용)</td><td>Redis 키 접두사(<code>ctxa:&lt;이름&gt;:</code>), Kafka 토픽(<code>ctxa.&lt;이름&gt;.</code>), Kafka 리스너 그룹에 쓰는 CONTEXA 네임스페이스. 비어 있거나 공백이면 <code>spring.application.name</code>으로 대체합니다</td><td><code>spring.application.name</code>이 다른 여러 마이크로서비스가 같은 보안 평면을 공유하거나, 앱 이름과 별개로 격리할 때</td></tr>
               <tr><td><code>contexa.security.zerotrust.redis.timeout</code></td><td><code>5000</code></td><td>앱에 Redis 연결이 없어 CONTEXA가 직접 만드는 Redis 연결의 연결 · 명령 · 풀 대기 시간 제한(<strong>밀리초</strong>). <code>5</code>라고 적으면 5밀리초입니다</td><td>Redis가 멀거나 느릴 때</td></tr>
               <tr><td><code>contexa.security.kafka.topic.dlq</code></td><td><code>ctxa.&lt;앱 이름&gt;.security-events-dlq</code>(앱 이름이 없으면 <code>ctxa.security-events-dlq</code>)</td><td>처리하지 못한 사건을 보낼 토픽. 여기에 지정한 이름은 접두사 없이 그대로 쓰이고, 시작할 때 만들어지는 토픽도 그 이름입니다</td><td>토픽 이름 규칙이 있을 때</td></tr>
               <tr><td><code>security.plane.kafka.group-id</code></td><td><code>security-plane-consumer</code></td><td>사건을 받는 Kafka 리스너 그룹의 바탕 이름. 이름이 있는 앱은 <code>security-plane-consumer.&lt;식별자&gt;</code> 그룹에 들어갑니다. 식별자는 <code>spring.application.name</code>을 소문자로 바꾸고 <code>a-z</code> · <code>0-9</code> · <code>.</code> · <code>_</code> · <code>-</code> 이외의 문자는 <code>~</code>와 바이트의 16진수로 적은 것입니다. 48자를 넘으면 잘라 끝에 다이제스트를 붙입니다. 이름이 없으면 이 값 그대로입니다. 이 키는 <code>contexa</code>로 시작하지 않습니다</td><td>같은 Kafka를 다른 CONTEXA 묶음과 나눠 쓸 때</td></tr>
