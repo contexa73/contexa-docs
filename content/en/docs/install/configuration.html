@@ -37,10 +37,13 @@
               <tr><td><code>contexa.security.zerotrust.mode</code></td><td><code>ENFORCE</code></td><td>The default stores decisions and applies them from the next request. When you first adopt CONTEXA, start in shadow mode (<code>SHADOW</code>). Shadow mode records decisions but blocks no request, so you can see how many false positives it produces (decisions that treat a normal user's request as a risk) before you switch to <code>ENFORCE</code>.</td><td><a href="configuration/security.html#mode">Choosing the operating mode</a> · <a href="shadow-mode.html">Start Safely in Shadow Mode</a></td></tr>
               <tr><td><code>contexa.security.evidence.signing.keys</code></td><td>None</td><td>Without a key, CONTEXA signs with a temporary key, and signatures made with it cannot be verified after a restart. To verify decision records and sealed evidence (the signed audit trail of what a decision was based on) after a restart, set a key.</td><td><a href="../reference/architecture/evidence.html#settings">Sealed evidence settings</a></td></tr>
               <tr><td><code>contexa.infrastructure.mode</code></td><td><code>standalone</code></td><td>Standalone mode keeps decisions and learning state in the memory of the application process. After a restart the behavioral baseline (the record of a user's usage pattern: hours, network, device) is gone, and several instances do not share decisions. If either matters, switch to <code>distributed</code>.</td><td><a href="configuration/infrastructure.html#modes">Choosing standalone or distributed</a></td></tr>
+              <tr><td><code>contexa.namespace</code></td><td>None (<code>spring.application.name</code>)</td><td>Give microservices with distinct application names the same namespace so they share one security plane (decisions, blocks, baselines and agent guards).</td><td><a href="configuration/infrastructure.html#distributed-namespace">Sharing Redis and Kafka</a></td></tr>
+              <tr><td><code>contexa.security.query-reference-key</code></td><td>None (Redis auto-sync in distributed mode)</td><td>Cluster-shared HMAC secret used so every instance computes the same query reference hash for sensitive resources with query strings across <code>ALLOW</code> reuse and decision merging. Left unset in distributed mode, CONTEXA bootstraps and synchronizes a 32-byte shared key via Redis <code>SETNX</code>; set explicitly to keep a fixed key across Redis resets.</td><td><a href="configuration/infrastructure.html#distributed-settings">Distributed mode settings</a></td></tr>
               <tr><td><code>contexa.iam.seed.admin.password</code></td><td>None</td><td>The admin console (<code>/contexa/admin</code>) needs a CONTEXA administrator account. When you set this value, CONTEXA creates one administrator at start.</td><td><a href="configuration/iam.html#seed">First start: schema and default data</a></td></tr>
               <tr><td><code>contexa.iam.seed.accounts.enabled</code></td><td>None</td><td>The five sample accounts share one password. If you set neither this value nor the administrator password, they are created in a dedicated database that has no user account yet. In production, set <code>false</code> explicitly so that they are not created.</td><td><a href="configuration/iam.html#seed">First start: schema and default data</a></td></tr>
             </tbody>
           </table></div>
+          <p>For a complete multi-instance YAML baseline, gateway timeout hierarchy, and Actuator, session and host-adapter checks, see the <a href="#production-checklist">Production configuration checklist</a> below.</p>
 
           <h3 id="defaults-ok">Settings whose defaults are enough</h3>
           <p>These areas work without any setting. Adjust them only when you see a problem or have a requirement of your own.</p>
@@ -118,6 +121,7 @@
             <thead><tr><th>What you want to do</th><th>Settings to change</th><th>Details</th></tr></thead>
             <tbody>
               <tr><td>Deploy several instances, or keep the learning state across restarts. If any of <code>spring-boot-starter-data-redis</code>, <code>org.redisson:redisson</code> and <code>spring-statemachine-data-redis</code> is missing, the start is refused.</td><td><code>contexa.infrastructure.mode: distributed</code>, the Redis and Kafka connection settings</td><td><a href="configuration/infrastructure.html#distributed">Moving to distributed mode</a> · <a href="configuration/infrastructure.html#modes">Choosing standalone or distributed</a> · <a href="installation-guide.html#distributed">Moving to a distributed deployment</a></td></tr>
+              <tr><td>Review the recommended production settings, timeout layers and host-adapter checks in one place</td><td><code>contexa.namespace</code>, <code>query-reference-key</code>, <code>management.health.redis.enabled</code> and more</td><td><a href="#production-checklist">Production configuration checklist</a></td></tr>
               <tr><td>Make every instance see a changed policy at once in distributed mode</td><td><code>contexa.cache.type</code></td><td><a href="configuration/infrastructure.html#cache">Cache</a></td></tr>
               <tr><td>Responses are slow</td><td><code>sync</code> of <code>@Protectable</code>, the Layer 1 model, the time limits</td><td><a href="#slow">When responses are slow</a></td></tr>
               <tr><td>Send tracing (OpenTelemetry) to a collector</td><td><code>contexa.opentelemetry.*</code></td><td><a href="configuration/infrastructure.html#opentelemetry">Tracing (OpenTelemetry)</a></td></tr>
@@ -238,6 +242,79 @@ spring:
           <div class="callout callout-info">
             <strong>This setup needs a <code>SecurityFilterChain</code> or users of the application's own.</strong> With neither, CONTEXA puts an isolation chain in place that lets every request through, so access stays as it was before CONTEXA. To leave sign-in to CONTEXA, use <code>@EnableAISecurity(mode = SecurityMode.FULL)</code>. With users but no chain, Spring Boot's default security turns on, every request requires authentication, and one WARN line appears in the start-up log. For using CONTEXA with an application's existing security settings, see <a href="spring-boot.html">Adding CONTEXA to a Spring Boot application</a>.
           </div>
+
+          <h2 id="production-checklist">Production configuration checklist</h2>
+          <p>This checklist gathers the recommended <code>application-prod.yml</code> baseline, timeout hierarchy and host-adapter checks for running CONTEXA in <code>ENFORCE</code> mode across multiple instances. When adopting CONTEXA for the first time, start in <code>mode: SHADOW</code> and review the <a href="shadow-mode.html#go-enforce">adoption criteria</a> before switching to <code>ENFORCE</code>.</p>
+
+          <h3 id="prod-yaml">Recommended <code>application-prod.yml</code> baseline</h3>
+          <pre><code class="language-yaml">contexa:
+  namespace: &lt;cluster-shared-namespace&gt;       # Single shared namespace across microservices (e.g., sm-shared)
+  infrastructure:
+    mode: distributed                         # Multi-instance shared plane over Redis + Kafka
+  security:
+    query-reference-key: ${CONTEXA_QUERY_REFERENCE_KEY:} # Explicit cluster key, or omit for Redis SETNX auto-sync
+    zerotrust:
+      mode: ENFORCE                           # Start with SHADOW for initial rollout
+      protectable:
+        changed-context-sensitive: RETURN_BUSY # Recommended for high-availability APIs (use WAIT only where sync wait is required)
+      agent:
+        confirmation-link-base-url: https://&lt;portal-host&gt;
+        flight:
+          enabled: true                       # Single-flight decision merging across instances
+          max-in-flight-analyses: 3
+          queue-capacity: 20
+          wait: 40s                           # Keep at least 5s shorter than Gateway/LB timeout (45s+)
+          pass-budget: 3
+        call-limit:
+          per-delegation-per-minute: 120      # Per-delegation per-minute cap (whole agent: per-agent-per-minute)
+        allow-reuse:
+          max-requests: 10                    # Agent ALLOW reuse cap
+    evidence:
+      signing:
+        keys: ${CONTEXA_EVIDENCE_SIGNING_KEYS} # Required to verify sealed evidence and audit chains across restarts
+  pqa:
+    oss:
+      sealed-evidence:
+        daily-limit: 2000                     # Priority daily sealing cap (UTC)
+  iam:
+    seed:
+      accounts:
+        enabled: false                        # Prevent creating sample accounts in production
+
+management:
+  health:
+    redis:
+      enabled: false                          # Prevent Actuator health blocking and K8s/LB Pod eviction during Redis outages
+  endpoint:
+    health:
+      probes:
+        enabled: true                         # Separate liveness (JVM) and readiness (essential DB) probes
+
+server:
+  servlet:
+    session:
+      tracking-modes: cookie                  # Prevent ;jsessionid URL rewriting on stateless JWT confirmation POST redirects</code></pre>
+
+          <h3 id="prod-timeouts">Gateway and client timeout layers</h3>
+          <p>While a synchronous decision runs (<code>@Protectable(sync = true)</code>, <code>WAIT</code>, or agent <code>DECIDE_IN_PLACE</code>), keep each outer timeout longer than the inner one so the gateway does not return <code>504 Gateway Timeout</code> before CONTEXA responds.</p>
+          <div class="table-scroll"><table class="api-table prose-table">
+            <thead><tr><th>Layer</th><th>Recommended timeout</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td>Client HTTP timeout</td><td><code>55s</code> or more</td><td>Avoids dropping the connection before the gateway finishes</td></tr>
+              <tr><td>API Gateway / load balancer timeout</td><td><code>45s</code> or more</td><td>Gives CONTEXA room to return <code>429 ZERO_TRUST_ANALYSIS_BUSY</code> when <code>flight.wait</code> (40s) expires (prevents <code>504</code>)</td></tr>
+              <tr><td><code>contexa.security.zerotrust.agent.flight.wait</code></td><td><code>40s</code> (default)</td><td>Upper bound for waiting on synchronous decisions and merged flights; returns <code>429</code> + <code>Retry-After</code> past the limit</td></tr>
+              <tr><td>AI model provider call timeout</td><td><code>30s ~ 35s</code></td><td>Allows slow provider calls to conclude cleanly inside <code>flight.wait</code> with fail-safe fallback</td></tr>
+            </tbody>
+          </table></div>
+
+          <h3 id="prod-host-checklist">Host-adapter and operations checklist</h3>
+          <ul>
+            <li><strong>Service clients and backoff:</strong> classify batch and internal service accounts as <code>SubjectKind.SERVICE_CLIENT</code> in <code>ContexaSubjectResolver</code> (<a href="../reference/common/bridge.html#subject">Connecting Your Existing Login</a>). On a <code>CHALLENGE</code>, CONTEXA returns <code>403 SERVICE_VERIFICATION_REQUIRED</code> with <code>Retry-After: 60</code> instead of human <code>/contexa/step-up</code> (<a href="../reference/identity/zero-trust-filters.html#challenge-more">Request-Time Enforcement</a>); clients should honor <code>Retry-After</code> and operators can release legitimate jobs immediately via <code>AdminOverrideService</code> or the admin console.</li>
+            <li><strong>High-risk export and download boundaries:</strong> annotate file download, bulk export and approval endpoints where zero unverified pass-through is required with <code>@Protectable(actions = "EXPORT", exportSensitive = true)</code> or <code>sync = true</code> (<a href="../reference/iam/protectable.html"><code>@Protectable</code></a>).</li>
+            <li><strong>Untrusted tool-output argument origins:</strong> attach <code>ArgumentOrigins</code> (<code>TOOL_OUTPUT</code>) in agent adapters whenever arguments come from web search, external documents or MCP tool output (<a href="../reference/agent/overview.html#argument-origins">Argument origin example</a>).</li>
+            <li><strong>Honor <code>429</code> backoff:</strong> clients and agent adapters receiving <code>429</code> (<code>ZERO_TRUST_ANALYSIS_BUSY</code> under <code>RETURN_BUSY</code> or <code>AGENT_CALL_LIMIT</code>) should wait for <code>Retry-After</code> seconds before retrying.</li>
+            <li><strong>Air-gapped UI styling:</strong> confirmation and step-up screens include built-in offline fallback CSS so layouts stay usable without external CDN access. In strictly air-gapped networks that require the full stylesheet bundle, mirror the static assets internally.</li>
+          </ul>
 
           <h2 id="precedence">Which value wins</h2>
           <p>Most settings use the value written in <code>application.yml</code>. In the cases below a value from somewhere else wins. If you changed a value and nothing changed, check this table first.</p>

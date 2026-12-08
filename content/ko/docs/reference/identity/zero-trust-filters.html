@@ -55,7 +55,7 @@
           <p>컨텍스트 해시는 세션 ID · 클라이언트 IP · <code>User-Agent</code>를 합쳐 만든 값입니다. 허용은 이 환경에서만 통하므로, 환경이 바뀐 요청은 새로 분석합니다. 차단 · 추가 인증 · 검토 보류는 환경과 상관없이 사용자 전체에 걸립니다. 이 제한이 걸려 있는 동안에는 새로 나온 더 느슨한 판정이 제한을 덮어쓰지 못합니다.</p>
 
           <h2 id="responses">판정별 응답 · 권한 · 해제</h2>
-          <p>제한이 걸린 요청에는 요청한 쪽이 브라우저인지 API 클라이언트인지에 따라 다른 응답이 갑니다. 브라우저 요청은 안내 화면으로 이동합니다. API · AJAX 요청은 JSON 오류를 받습니다. 요청에 <code>Accept: application/json</code> 헤더나 <code>X-Requested-With: XMLHttpRequest</code> 헤더가 있거나 경로가 <code>/api/</code>로 시작하면 API · AJAX 요청으로 봅니다. JSON 오류 본문에는 항상 <code>timestamp</code> · <code>status</code> · <code>error</code> · <code>message</code> · <code>path</code>가 들어 있고, 아래 표에 적은 필드가 더해집니다.</p>
+          <p>제한이 걸린 요청에는 요청한 쪽이 브라우저인지 API 클라이언트인지에 따라 다른 응답이 갑니다. 요청 시점 필터와 <code>@Protectable</code> 예외 처리기 모두 같은 판별 기준(<code>ZeroTrustScreens.isBrowserNavigation</code>)을 씁니다. <code>Accept</code> 헤더에 <code>text/html</code>이 포함된 브라우저 탐색 요청만 안내 화면(302)으로 이동하고, <code>Accept: application/json</code> · <code>Accept: */*</code>(Feign · curl · SDK 등) · <code>X-Requested-With: XMLHttpRequest</code> · <code>/api/</code> 경로 요청은 JSON 오류를 받습니다. JSON 오류 본문에는 항상 <code>timestamp</code> · <code>status</code> · <code>error</code> · <code>message</code> · <code>path</code>가 들어 있고, 아래 표에 적은 필드가 더해집니다.</p>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>판정</th><th>브라우저</th><th>API · AJAX</th><th>권한</th><th>푸는 방법</th></tr></thead>
             <tbody>
@@ -77,6 +77,7 @@
               <tr><td>앱에 MFA 흐름이 하나도 없음</td><td>사용자가 답할 요소가 없습니다. 브라우저는 <code>/contexa/zero-trust/challenge-required?stepUp=none</code>으로 이동합니다. 이 화면은 이 앱에서는 확인할 수 없다고 알리고 로그아웃 버튼을 보여 줍니다. API는 401 <code>ZERO_TRUST_CHALLENGE</code>를 받습니다. 새로 로그인해도 판정이 끝날 때(1800초)나 바뀔 때까지 같은 응답을 받습니다. 이 구성은 기동 시 경고를 남깁니다</td></tr>
               <tr><td>MFA 시작에 실패</td><td>500 <code>MFA_INIT_FAILED</code></td></tr>
               <tr><td>AI 에이전트 요청</td><td>사람의 MFA 대신 책임자 확인으로 갑니다(<a href="#agents">에이전트 요청</a>)</td></tr>
+              <tr><td>서비스 클라이언트 요청 (<code>SERVICE_CLIENT</code>)</td><td>사람용 MFA나 <code>/contexa/step-up</code> 대신 403 <code>SERVICE_VERIFICATION_REQUIRED</code>(<code>code: ZERO_TRUST_CHALLENGE</code>, <code>subjectKind: SERVICE_CLIENT</code>, <code>retryAfterSeconds: 60</code>)와 <code>Retry-After: 60</code> 헤더를 반환합니다. 클라이언트는 <code>Retry-After</code> 초 동안 백오프하고, 정상 배치 · 연계라면 운영자가 <code>AdminOverrideService</code>나 관리 화면에서 즉시 해제할 수 있습니다</td></tr>
             </tbody>
           </table></div>
           <p>MFA를 시작할 때는 사용자마다 잠금(<code>mfa:challenge:init:&lt;사용자&gt;</code>)을 걸어 한 번에 한 요청만 시작하게 합니다. 잠금을 기다리는 시간, 잠금 임대 시간, 503의 재시도 안내 초는 설정으로 바꿉니다(<a href="#settings">설정</a>). <code>SANDBOX</code>에서는 위 표의 앞 네 줄이 일어나지 않습니다. CONTEXA의 MFA를 시작하지 않고, 사람에게는 아래 추가 인증 화면으로 답하기 때문입니다.</p>
@@ -103,7 +104,7 @@
           <ul>
             <li><strong>확인 대상:</strong> 인증 브리지가 관리하는 앱 사용자의 사본만 확인합니다. 그래서 앱 사용자가 이름이 같은 CONTEXA 자체 계정과 섞이지 않습니다.</li>
             <li><strong>차단 해제:</strong> 차단된 사용자가 차단 화면에서 해제용 MFA를 시작하면 같은 화면(<code>?purpose=block</code>)으로 옵니다. MFA를 통과해도 BLOCK이 풀리지는 않고, 관리자가 해제 요청을 승인해야 풀립니다(<a href="#unblock">차단 해제</a>).</li>
-            <li><strong>에이전트 요청:</strong> 에이전트의 요청은 이 화면에서 확인하지 않고, 책임자가 확인합니다(<a href="#agents">에이전트 요청</a>).</li>
+            <li><strong>에이전트 · 서비스 클라이언트 요청:</strong> 에이전트의 요청은 이 화면에서 확인하지 않고 책임자가 확인하며(<a href="#agents">에이전트 요청</a>), <code>SERVICE_CLIENT</code> 요청은 사람용 추가 인증 대신 403 <code>SERVICE_VERIFICATION_REQUIRED</code>와 <code>Retry-After: 60</code>으로 답합니다.</li>
             <li><strong>패스키 옵션 저장:</strong> 화면이 발급한 패스키 옵션은 세션이 아니라 사용자의 판정 키 아래에 저장합니다. 기본은 메모리이고, <code>contexa.infrastructure.mode: distributed</code>이면 Redis에 저장합니다.</li>
             <li><strong>화면 자원:</strong> CONTEXA 화면의 스크립트, 스타일, 이미지(<code>/contexa/js/</code>, <code>/contexa/css/</code>, <code>/contexa/img/</code>)는 판정이 막지 않습니다. 차단된 사용자도 차단 화면을 열고 해제 요청을 보낼 수 있어야 하기 때문입니다.</li>
             <li><strong>로그인한 사용자 전용:</strong> <code>/contexa/step-up</code> 아래 화면, <code>/contexa/zero-trust/</code> 아래 판정 화면, 에이전트 위임과 확인 화면은 로그인한 사용자에게만 답합니다. 앱의 접근 규칙이 무엇을 허용하든 익명 요청은 401 <code>AUTHENTICATION_REQUIRED</code>를 받습니다.</li>
