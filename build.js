@@ -27,6 +27,13 @@ const CACHE_BUST = '?v=' + Date.now();
 const CONTEXA_VERSION = '0.3.0';
 const DOCS_BASE_URL = 'https://docs.ctxa.ai';
 const SITE_BASE_URL = 'https://ctxa.ai';
+const DEMO_BASE_URL = 'https://demo.ctxa.ai';
+const GITHUB_ORGANIZATION_URL = 'https://github.com/contexa-security';
+const SOURCE_REPOSITORY_URL = 'https://github.com/contexa-security/contexa';
+const MAVEN_CENTRAL_URL = 'https://central.sonatype.com/artifact/ai.ctxa/spring-boot-starter-contexa';
+// The key search engines of the IndexNow protocol read at /indexnow-key.txt to accept the addresses submitted after a
+// deployment (scripts/indexnow.js). It is public by design: it proves only that the submitter can publish on this host.
+const INDEXNOW_KEY = '3f10a6a874e4efdce78f199df9701b0d';
 
 // ?? Utilities ??????????????????????????????????????????????
 
@@ -73,6 +80,79 @@ function getRelativeRoot(filePath, langDir) {
   return rel.replace(/\\/g, '/') + '/';
 }
 
+// The address a page is served at, after the language: the host serves /en/docs/x and redirects /en/docs/x.html to
+// it, so every address the site states about itself (canonical, hreflang, Open Graph, sitemap, search index) names
+// the served one. 'index.html' gives '', 'docs/install/index.html' gives '/docs/install'.
+function servedPath(pagePath) {
+  let p = '/' + pagePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  p = p.replace(/\.html$/, '');
+  if (p === '/index') return '';
+  if (p.endsWith('/index')) p = p.slice(0, -'/index'.length);
+  return p;
+}
+
+// A root-absolute internal link as the host serves it: /en/docs/x.html becomes /en/docs/x and /en/index.html becomes
+// /en. Assets and links that are not pages are left as they are.
+function servedLink(absolutePath) {
+  if (absolutePath.startsWith('/assets/') || !absolutePath.endsWith('.html')) return absolutePath;
+  let p = absolutePath.slice(0, -'.html'.length);
+  if (p.endsWith('/index')) p = p.slice(0, -'/index'.length);
+  return p || '/';
+}
+
+// The text of a title or a description taken from the HTML, with its entities decoded, for places that are not HTML.
+function decodeEntities(text) {
+  return cheerio.load('<i>' + text + '</i>')('i').text();
+}
+
+// What a page is, stated for search engines: the organization, the software the documentation describes, the site in
+// this language and the page itself. Only values the build knows are stated; no dates or authors are made up.
+function structuredDataTag(lang, pagePath, canonicalUrl, title, description) {
+  const organization = {
+    '@type': 'Organization',
+    '@id': SITE_BASE_URL + '/#organization',
+    name: 'CONTEXA',
+    url: SITE_BASE_URL,
+    logo: DOCS_BASE_URL + '/assets/img/contexa.png',
+    sameAs: [GITHUB_ORGANIZATION_URL]
+  };
+  const software = {
+    '@type': 'SoftwareSourceCode',
+    '@id': SITE_BASE_URL + '/#software',
+    name: 'Contexa',
+    description: 'Open-source post-authentication runtime security for Spring Boot.',
+    url: SITE_BASE_URL,
+    codeRepository: SOURCE_REPOSITORY_URL,
+    programmingLanguage: 'Java',
+    runtimePlatform: 'Spring Boot',
+    license: 'https://www.apache.org/licenses/LICENSE-2.0',
+    version: CONTEXA_VERSION
+  };
+  const website = {
+    '@type': 'WebSite',
+    '@id': DOCS_BASE_URL + '/' + lang + '#website',
+    name: 'CONTEXA Docs',
+    url: DOCS_BASE_URL + '/' + lang,
+    inLanguage: lang,
+    publisher: { '@id': organization['@id'] }
+  };
+  const isDocsPage = pagePath.replace(/\\/g, '/').startsWith('docs/');
+  const plainTitle = decodeEntities(title).replace(/\s*\|\s*CONTEXA Docs$/, '');
+  const page = {
+    '@type': isDocsPage ? 'TechArticle' : 'WebPage',
+    '@id': canonicalUrl + '#page',
+    url: canonicalUrl,
+    [isDocsPage ? 'headline' : 'name']: plainTitle,
+    description: decodeEntities(description),
+    inLanguage: lang,
+    isPartOf: { '@id': website['@id'] },
+    about: { '@id': software['@id'] },
+    publisher: { '@id': organization['@id'] }
+  };
+  const json = JSON.stringify({ '@context': 'https://schema.org', '@graph': [organization, software, website, page] });
+  return '<script type="application/ld+json">' + json.replace(/</g, '\\u003c') + '</script>';
+}
+
 function absolutizeInternalPath(rawPath, relPath, lang) {
   if (!rawPath) return rawPath;
   const normalized = rawPath.replace(/\\/g, '/');
@@ -98,14 +178,14 @@ function absolutizeInternalPath(rawPath, relPath, lang) {
   if (pathPart.startsWith('/')) {
     const internal = pathPart.slice(1);
     if (internal.startsWith('assets/')) return '/' + internal + suffix;
-    if (/^(en|ko)\//.test(internal)) return '/' + internal + suffix;
-    return '/' + lang + '/' + internal + suffix;
+    if (/^(en|ko)\//.test(internal)) return servedLink('/' + internal) + suffix;
+    return servedLink('/' + lang + '/' + internal) + suffix;
   }
 
   const currentPage = '/' + lang + '/' + relPath.replace(/\\/g, '/');
   const baseDir = path.posix.dirname(currentPage);
   const resolved = path.posix.normalize(path.posix.join(baseDir, pathPart));
-  return resolved + suffix;
+  return servedLink(resolved) + suffix;
 }
 
 function rewriteInternalAttributesToAbsolute(html, relPath, lang) {
@@ -215,6 +295,11 @@ function build() {
   console.log('Contexa i18n Build');
   console.log('==================\n');
 
+  // The English pages with their served address, title and description, for llms.txt.
+  const pageCatalog = [];
+  // The pages that only send the reader on, as 'en/docs/install/quickstart.html'.
+  const movedPages = new Set();
+
   // Clean dist
   cleanDir(DIST_DIR);
 
@@ -258,6 +343,8 @@ function build() {
         // For non-EN languages, load from content/{lang}/ if exists, else fallback to content/en/
         const contentFile = path.join(CONTENT_DIR, lang, relPath);
         const contentFileFallback = path.join(CONTENT_DIR, 'en', relPath);
+        // A page whose content opens with a "Redirect" comment only sends the reader on to where its text now lives.
+        let movedPage = false;
 
         if (html.includes('{{content}}')) {
           let contentHtml = '';
@@ -266,6 +353,7 @@ function build() {
           } else if (fs.existsSync(contentFileFallback)) {
             contentHtml = readUtf8(contentFileFallback);
           }
+          movedPage = /^\s*<!--\s*Redirect\b/.test(contentHtml);
           html = html.replace('{{content}}', contentHtml);
           // A docs page takes its <title> and description from its own heading and lead paragraph, so the
           // browser tab and search results match the page in its language (template titles can go stale).
@@ -307,7 +395,7 @@ function build() {
         html = html.replace('<main class="site-main">', '<main class="site-main" id="main-content">');
 
         // 6. Add hreflang, favicon, and OG meta tags in <head>
-        const pageUrl = '/' + relPath.replace(/\\/g, '/');
+        const pageUrl = servedPath(relPath);
         // hreflang: absolute URLs (as Google recommends)
         const hreflangTags = LANGUAGES.map(l =>
           `<link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l}${pageUrl}">`
@@ -321,6 +409,24 @@ function build() {
         const pageTitle = titleMatch ? titleMatch[1] : 'CONTEXA';
         const descMatch = html.match(/<meta\s+name="description"\s+content="([^"]*)"/);
         const pageDesc = descMatch ? descMatch[1] : 'Open-source post-authentication runtime security for Spring Boot.';
+
+        // Error pages and moved pages are not pages to find: they are left out of llms.txt, the sitemap and the search
+        // index, and a moved page asks search engines not to index it.
+        const isErrorPage = relPath.includes('404');
+        if (movedPage) {
+          movedPages.add(lang + '/' + relPath.replace(/\\/g, '/'));
+        }
+        if (lang === 'en' && !isErrorPage && !movedPage) {
+          pageCatalog.push({
+            path: relPath.replace(/\\/g, '/'),
+            url: canonicalUrl,
+            title: decodeEntities(pageTitle).replace(/\s*\|\s*CONTEXA Docs$/, ''),
+            description: decodeEntities(pageDesc)
+          });
+        }
+        const structuredData = movedPage ? ['<meta name="robots" content="noindex, follow">']
+          : isErrorPage ? []
+          : ['<!-- Structured data -->', structuredDataTag(lang, relPath, canonicalUrl, pageTitle, pageDesc)];
 
         const headTags = [
           `<!-- Canonical -->`,
@@ -342,7 +448,8 @@ function build() {
           `<meta name="twitter:image" content="${DOCS_BASE_URL}/assets/img/contexa.png">`,
           `<!-- Hreflang -->`,
           hreflangDefault,
-          ...hreflangTags.split('\n  ')
+          ...hreflangTags.split('\n  '),
+          ...structuredData
         ].join('\n  ');
 
         // Early theme initialization to prevent FOUC
@@ -412,23 +519,23 @@ function build() {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CONTEXA — Detect and respond to threats that get past the login, request by request</title>
   <meta name="description" content="Account takeover and insider misuse pass login and permission checks. CONTEXA assesses each protected request against the behavioral baseline and business context, then allows, steps up or blocks it.">
-  <link rel="canonical" href="${DOCS_BASE_URL}/en/index.html">
-  <link rel="alternate" hreflang="en" href="${DOCS_BASE_URL}/en/index.html">
-  <link rel="alternate" hreflang="ko" href="${DOCS_BASE_URL}/ko/index.html">
-  <link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en/index.html">
+  <link rel="canonical" href="${DOCS_BASE_URL}/en">
+  <link rel="alternate" hreflang="en" href="${DOCS_BASE_URL}/en">
+  <link rel="alternate" hreflang="ko" href="${DOCS_BASE_URL}/ko">
+  <link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en">
   <meta name="robots" content="noindex, follow">
-  <meta http-equiv="refresh" content="0; url=/en/index.html">
+  <meta http-equiv="refresh" content="0; url=/en">
   <script>
     var lang = (navigator.language || '').startsWith('ko') ? 'ko' : 'en';
     var stored = localStorage.getItem('contexa-lang');
     if (stored) lang = stored;
-    window.location.replace('/' + lang + '/index.html');
+    window.location.replace('/' + lang);
   </script>
 </head>
 <body>
   <h1>CONTEXA — Detect and respond to threats that get past the login, request by request</h1>
   <p>Open-source post-authentication runtime security for Spring Boot.</p>
-  <p><a href="/en/index.html">View in English</a> | <a href="/ko/index.html">한국어로 보기</a></p>
+  <p><a href="/en">View in English</a> | <a href="/ko">한국어로 보기</a></p>
 </body>
 </html>`;
   fs.writeFileSync(path.join(DIST_DIR, 'index.html'), rootIndex, 'utf-8');
@@ -441,8 +548,9 @@ function build() {
     const searchIndex = [];
 
     for (const file of langFiles) {
-      const relPath = '/' + lang + '/' + path.relative(langDir, file).replace(/\\/g, '/');
-      if (relPath.includes('404')) continue;
+      const filePath = path.relative(langDir, file).replace(/\\/g, '/');
+      if (filePath.includes('404') || movedPages.has(lang + '/' + filePath)) continue;
+      const relPath = '/' + lang + servedPath(filePath);
 
       const html = fs.readFileSync(file, 'utf-8');
       const $ = cheerio.load(html);
@@ -484,13 +592,18 @@ function build() {
     const relToDistRaw = path.relative(DIST_DIR, file).replace(/\\/g, '/');
     // The root index is noindex, so it is left out; 404 pages are left out too
     if (relToDistRaw === 'index.html') continue;
-    if (relToDistRaw.includes('404')) continue;
+    if (relToDistRaw.includes('404') || movedPages.has(relToDistRaw)) continue;
 
     // Only the per-language pages are included
     const langMatch = relToDistRaw.match(/^(en|ko)\//);
     if (!langMatch) continue;
 
-    const pageFullUrl = `${DOCS_BASE_URL}/${relToDistRaw}`;
+    // The served address of the page, and the same page in each language
+    const served = servedPath(relToDistRaw.slice(langMatch[0].length));
+    const pageFullUrl = `${DOCS_BASE_URL}/${langMatch[1]}${served}`;
+    const alternates = LANGUAGES.map(l =>
+      `    <xhtml:link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l}${served}"/>`
+    ).concat(`    <xhtml:link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en${served}"/>`).join('\n');
 
     // Priority: the language index pages and get-started rank higher
     let priority = '0.7';
@@ -500,6 +613,7 @@ function build() {
 
     sitemapUrls.push(`  <url>
     <loc>${pageFullUrl}</loc>
+${alternates}
     <lastmod>${now}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>${priority}</priority>
@@ -524,6 +638,60 @@ Sitemap: ${DOCS_BASE_URL}/sitemap.xml
 `;
   fs.writeFileSync(path.join(DIST_DIR, 'robots.txt'), robotsTxt, 'utf-8');
   console.log('  robots.txt generated\n');
+
+  // Generate llms.txt: what the documentation covers and where each page is, for coding assistants
+  console.log('Generating llms.txt...');
+  const referenceAreas = {
+    agent: 'Agents', architecture: 'Architecture', autoconfigure: 'Auto-configuration', common: 'Common',
+    core: 'Core', iam: 'IAM', identity: 'Identity', soar: 'SOAR'
+  };
+  const sectionOf = (pagePath) => {
+    if (pagePath.startsWith('docs/install/configuration/')) return 'Configuration';
+    if (pagePath.startsWith('docs/install/')) return 'Install and operate';
+    const reference = pagePath.match(/^docs\/reference\/([^/]+)\//);
+    if (reference) return 'Reference: ' + (referenceAreas[reference[1]] || reference[1]);
+    if (pagePath.startsWith('docs/')) return 'Reference';
+    return 'Start here';
+  };
+  const sections = new Map();
+  for (const page of pageCatalog.slice().sort((a, b) => a.path.localeCompare(b.path))) {
+    const section = sectionOf(page.path);
+    if (!sections.has(section)) sections.set(section, []);
+    sections.get(section).push(`- [${page.title}](${page.url}): ${page.description}`);
+  }
+  const sectionOrder = ['Start here', 'Install and operate', 'Configuration'];
+  const orderedSections = [...sections.keys()].sort((a, b) => {
+    const ia = sectionOrder.indexOf(a), ib = sectionOrder.indexOf(b);
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? sectionOrder.length : ia) - (ib === -1 ? sectionOrder.length : ib);
+    return a.localeCompare(b);
+  });
+  const llmsTxt = [
+    '# CONTEXA Docs',
+    '',
+    `> Documentation of Contexa ${CONTEXA_VERSION}: open-source post-authentication runtime security for Spring Boot. ` +
+      'Account takeover and insider misuse pass login and permission checks; Contexa assesses each protected request of ' +
+      'a signed-in user or AI agent against the behavioral baseline and business context, then allows, steps up or blocks it. ' +
+      'Apache License 2.0, published on Maven Central (group ai.ctxa).',
+    '',
+    ...orderedSections.flatMap(section => ['## ' + section, '', ...sections.get(section), '']),
+    '## Elsewhere',
+    '',
+    `- [Product site](${SITE_BASE_URL}): what Contexa is, how it works and the published evidence`,
+    `- [Live demonstration](${DEMO_BASE_URL}): run an attack and see how five security controls answer it`,
+    `- [Source code](${SOURCE_REPOSITORY_URL})`,
+    `- [Maven Central](${MAVEN_CENTRAL_URL})`,
+    '',
+    '## Notes',
+    '',
+    `- Every page is also available in Korean: replace /en/ with /ko/ in its address.`,
+    ''
+  ].join('\n');
+  fs.writeFileSync(path.join(DIST_DIR, 'llms.txt'), llmsTxt, 'utf-8');
+  console.log(`  ${pageCatalog.length} pages listed in llms.txt\n`);
+
+  // The IndexNow key file, and the commit this build was made from so a deployment can be told apart from the last
+  fs.writeFileSync(path.join(DIST_DIR, 'indexnow-key.txt'), INDEXNOW_KEY, 'utf-8');
+  fs.writeFileSync(path.join(DIST_DIR, 'build.txt'), (process.env.VERCEL_GIT_COMMIT_SHA || 'local') + '\n', 'utf-8');
 
   // Verification: check for unresolved markers
   console.log('Verification...');
@@ -551,4 +719,8 @@ Sitemap: ${DOCS_BASE_URL}/sitemap.xml
   console.log(`Build complete: ${LANGUAGES.length} languages, ${verifyFiles.length} output files`);
 }
 
-build();
+if (require.main === module) {
+  build();
+}
+
+module.exports = { servedPath, LANGUAGES, DOCS_BASE_URL };
