@@ -1,70 +1,71 @@
-<h1>Stop, Confirm, Limit</h1>
-  <p class="lead">Stop, confirm and limit are the controls with which CONTEXA blocks or slows the request of an AI agent, according to the decision and the settings. CONTEXA stops the agent (stop), asks the accountable person to confirm its request (confirm), and limits its call rate and the operations it may do (limit). This page covers the answers an agent receives and how to handle them, the actions of accountable people and administrators (console screens included), the settings, and how decision records are checked for tampering.</p>
+<h1>Suspension, Sponsor Confirmation and Limits</h1>
+<p class="lead">Based on decisions and settings, CONTEXA suspends AI agents, has a sponsor confirm their requests, and limits their call rate and scope of work. These controls apply to agents only and do not interrupt the work of the user who delegated.</p>
+<div class="learn"><b>What this page covers</b><ul><li>The responses an agent receives and how to handle them</li><li>The procedures for sponsor confirmation, suspension and release</li><li>The defaults of the scope and call limits, and how to change them</li></ul></div>
 
-<div class="note">
-  <strong>Terms on this page.</strong> The <strong>agent gate</strong> is a request filter that applies to an agent's requests only. The <strong>accountable person</strong> is the person who confirms an agent's requests and receives stop notices (the delegator for a delegated agent, the sponsor named at registration for an autonomous agent). The <strong>kill switch</strong> lets an administrator stop every agent of one type (or of all types) at once. <strong>Decision merging</strong> analyses the same question once when one agent sends it many times at once (on by default from the release after 0.3.0, off in 0.3.0). The other terms, such as delegator and delegation stamp, are in <a href="overview.html#terms">Agents as Security Subjects</a>.
+<h2 id="overview">Checks of the agent request gate</h2>
+<p>The agent request gate checks an agent's request in the following order and responds immediately when a condition applies. It does not apply to a user's requests.</p>
+<figure class="dia">
+<figcaption><strong>Order of the checks for an agent request</strong>The agent request gate performs steps 1 to 4. Step 5 runs immediately before a <code>@Protectable</code> method.</figcaption>
+<ol class="flow num">
+<li class="contexa"><b>Call limits</b><span>If the calls per minute exceed the limit, the response is <code>429 AGENT_CALL_LIMIT</code>.</span></li>
+<li class="contexa"><b>Ended delegation</b><span>For a revoked delegation, the response is <code>403 DELEGATION_REVOKED</code>. For one that expired or has not started, sponsor confirmation is requested.</span></li>
+<li class="contexa"><b>Step-up decision</b><span>Sponsor confirmation is requested (<code>403 AGENT_CONFIRMATION_REQUIRED</code>). With an approved confirmation, the request passes once.</span></li>
+<li class="contexa"><b>Narrowed scope</b><span>While only reading is allowed after a risky decision, other operations receive <code>403 AGENT_SCOPE_NARROWED</code>.</span></li>
+<li class="host"><b><code>@Protectable</code> method</b><span>Without a decision, the request is decided within the request. A stored allow is reused only within a limited range.</span></li>
+<li class="allow"><b>Runs</b></li>
+</ol>
+</figure>
+<h3 id="example">Example: sponsor confirmation of a report export</h3>
+<p>report-bot, to which alice delegated reading only, requests a report export, and the model decides step-up. The sponsor of a delegated agent is the delegator, so alice confirms.</p>
+<div class="seq">
+<div><b>Export request</b><p>report-bot requests <code>POST /api/reports/export</code>. CONTEXA responds with <code>403 AGENT_CONFIRMATION_REQUIRED</code> and sends alice a confirmation request.</p><span class="st challenge">Step-up</span></div>
+<div><b>Sponsor approval</b><p>alice checks the request on the confirmation page and approves it.</p></div>
+<div><b>Same request again</b><p>report-bot reads the status <code>APPROVED</code> and sends the same request again. The approval is used by this request once (<code>USED</code>).</p></div>
+<div><b>The next hour</b><p>The scope of report-bot is narrowed to reading. Another export request needs sponsor confirmation again.</p></div>
 </div>
+<p>The kill switch and decision merging are described in their sections. Other terms, such as delegator, sponsor and delegation stamp, are in <a href="overview.html#terms">Agents as Security Subjects</a>.</p>
 
-<h2 id="overview">Overview</h2>
-<figure class="dia">
-  <figcaption><strong>The agent request gate</strong>The gate checks from the top down and answers at the first check that applies. A person's request does not go through it.</figcaption>
-  <ol class="flow">
-    <li class="request"><b>Agent request</b></li>
-    <li><small>①</small><b>Call limits</b><span>Past the calls allowed per minute: <code>429 AGENT_CALL_LIMIT</code></span></li>
-    <li><small>②</small><b>Ended delegation</b><span>Revoked: <code>403 DELEGATION_REVOKED</code>; expired or not started: a confirmation is asked for</span></li>
-    <li><small>③</small><b>CHALLENGE decision</b><span>A confirmation is asked for (<code>403 AGENT_CONFIRMATION_REQUIRED</code>); an approved confirmation lets it through once</span></li>
-    <li><small>④</small><b>Narrowed scope</b><span>While only reading is allowed after a risky decision, other operations get <code>403 AGENT_SCOPE_NARROWED</code></span></li>
-    <li class="host"><small>⑤</small><b>Before a <code>@Protectable</code> method</b><span>Decided within the request when there is no decision; a stored ALLOW is reused only within a narrow range</span></li>
-    <li class="allow"><b>Runs</b></li>
-  </ol>
-</figure>
-
-<h2 id="ownership">What works in each security mode</h2>
-<p>The security mode sets who handles sign-in: your application (<code>SANDBOX</code>) or CONTEXA (<code>FULL</code>). The authentication ownership (<code>HOST_OWNED</code>, <code>CONTEXA_OWNED</code>) is a separate setting and turns none of the controls below on or off. The gate (① to ④) runs under both modes. Under <code>FULL</code> it runs inside the security chain CONTEXA builds. Under the default <code>SANDBOX</code> it runs as a servlet filter after the application's Spring Security chain and its other servlet filters have all run, behind the authentication bridge that stamps the delegation. The <code>@Protectable</code> methods (⑤) and the handling after a decision work under both.</p>
+<h2 id="responses">Responses an agent receives</h2>
+<p>The agent, or the adapter of the agent framework, must interpret and handle the following responses. The body is JSON and contains <code>error</code>, <code>message</code>, <code>path</code> and the additional fields in the table.</p>
 <table>
-  <thead><tr><th>Control</th><th><code>FULL</code><br>(<code>@EnableAISecurity(mode = SecurityMode.FULL)</code>)</th><th><code>SANDBOX</code> (default)</th></tr></thead>
-  <tbody>
-    <tr><td>Enforcing stored decisions (BLOCK, CHALLENGE, ESCALATE)</td><td>At URL requests (a per-request filter inside the CONTEXA chain) and at <code>@Protectable</code></td><td>At URL requests (a per-request filter after the application's security chain and all of its servlet filters) and at <code>@Protectable</code></td></tr>
-    <tr><td>Deciding an agent request with no decision in place, limiting ALLOW reuse, decision merging</td><td>Works</td><td>Works (<code>@Protectable</code>)</td></tr>
-    <tr><td>Stopping after a BLOCK (delegation revoked, tokens revoked, notice)</td><td>Works</td><td>Works. Tokens are revoked only with an <code>AgentTokenRevoker</code></td></tr>
-    <tr><td>Confirmation by the accountable person (CHALLENGE, ended delegation)</td><td>Works</td><td>Works. An agent's CHALLENGE is answered with <code>403</code> <code>AGENT_CONFIRMATION_REQUIRED</code> and the confirmation status address</td></tr>
-    <tr><td>Refusing revoked delegations, call limits and denial alarm, refusing outside a narrowed scope</td><td>Works</td><td>Works</td></tr>
-    <tr><td>Policy expression <code>agentRequestConfirmed()</code></td><td>Works in <code>@Protectable</code> method policies and in URL policies</td><td>Works in <code>@Protectable</code> method policies and in the URL policies of CONTEXA's filter slot behind the application's chain. It cannot be used in URL policies evaluated inside the application's chain with <code>.access(...)</code>, because those run before the agent gate</td></tr>
-    <tr><td>Refusing a suspended agent's token</td><td>CONTEXA resource server and authorization server</td><td>Up to your resource server</td></tr>
-    <tr><td>Evaluating again as the delegator</td><td>URL and method policies</td><td>Method policies, and the URL policies of CONTEXA's filter slot behind the application's chain</td></tr>
-  </tbody>
+<thead><tr><th>Status and <code>error</code></th><th>Condition</th><th>What the agent does</th></tr></thead>
+<tbody>
+<tr><td><code>403</code> <code>AGENT_CONFIRMATION_REQUIRED</code></td><td>The decision is step-up (<code>CHALLENGE</code>), or the delegation expired or has not started.</td><td>Polls <code>statusUrl</code> and sends the same request again when it is <code>APPROVED</code> (<a href="#confirm">sponsor confirmation</a>).</td></tr>
+<tr><td><code>403</code> <code>AGENT_BLOCKED</code></td><td>A block (<code>BLOCK</code>) is in force for the agent or its delegator.</td><td>Stops until the agent is <a href="#stop">released</a>.</td></tr>
+<tr><td><code>403</code> <code>DELEGATION_REVOKED</code></td><td>The request uses a revoked delegation. The additional field is <code>delegationId</code>.</td><td>Stops. The user must delegate again.</td></tr>
+<tr><td><code>403</code> <code>AGENT_SCOPE_NARROWED</code></td><td>The operation is outside the <a href="#narrow">narrowed scope</a>. The additional fields are <code>allowed</code>, <code>until</code> and <code>operation</code>.</td><td>Performs only the allowed operations until <code>until</code>, or obtains sponsor confirmation for the request.</td></tr>
+<tr><td><code>413</code> <code>AGENT_CONFIRMATION_UNBINDABLE</code></td><td>A confirmation is required, but the request exceeds the <a href="#confirm-limits">limits</a> of a confirmation in size or length.</td><td>Sends the body in smaller parts and shortens the target. If an ID is too long, an operator must change the ID.</td></tr>
+<tr><td><code>423</code> <code>SECURITY_REVIEW_IN_PROGRESS</code></td><td>A hold for review (<code>ESCALATE</code>) is in force for the agent.</td><td>Sends again after <code>Retry-After</code> (30 seconds). An administrator's approval <a href="../architecture/zero-trust-flow.html#responses">releases</a> the hold.</td></tr>
+<tr><td><code>429</code> <code>AGENT_CALL_LIMIT</code></td><td>The <a href="#limits">call limit</a> per minute is exceeded. The additional fields are <code>scope</code>, <code>limit</code> and <code>retryAfterSeconds</code>.</td><td>Sends again after <code>Retry-After</code> seconds, and sends nothing before then.</td></tr>
+<tr><td><code>429</code> <code>ZERO_TRUST_ANALYSIS_BUSY</code></td><td>The concurrent-analysis limit and the queue of <a href="#flight">decision merging</a> are both full, or the wait exceeded <code>wait</code>. From the release after 0.3.0, it also occurs when a store that the controls need cannot be read.</td><td>Sends again after <code>Retry-After</code> seconds.</td></tr>
+<tr><td><code>429</code> <code>INGRESS_RATE_LIMIT</code>, <code>ENUMERATION_DETECTED</code> <em class="since">After 0.3.0</em></td><td>Occurs only when <a href="#request-limits">request limits or enumeration detection</a> are enabled. The body contains only <code>error</code>, <code>tier</code> and <code>limit</code>.</td><td>Sends again after <code>Retry-After</code> seconds.</td></tr>
+</tbody>
 </table>
-
-<h2 id="responses">Answers an agent receives</h2>
-<p>The agent (or its framework adapter) must interpret and handle these answers. The body is JSON; the fields below come with <code>error</code>, <code>message</code> and <code>path</code>.</p>
+<details class="more"><summary>Differences between 0.3.0 and the next release<small><code>AGENT_BLOCKED</code>, <code>AGENT_CALL_LIMIT</code>, <code>ZERO_TRUST_ANALYSIS_BUSY</code></small></summary><div>
 <table>
-  <thead><tr><th>Status, <code>error</code></th><th>When</th><th>What the agent does</th></tr></thead>
-  <tbody>
-    <tr><td><code>429</code> <code>AGENT_CALL_LIMIT</code></td><td>Past a call limit per minute. Body <code>scope</code> (<code>DELEGATION</code> or <code>AGENT</code>; from the release after 0.3.0 also <code>DELEGATOR</code>), <code>limit</code>, <code>retryAfterSeconds</code></td><td>Sends again after <code>Retry-After</code> seconds, and nothing before then. In 0.3.0 calls refused while waiting are counted too and make the next wait longer</td></tr>
-    <tr><td><code>403</code> <code>DELEGATION_REVOKED</code></td><td>The request runs under a revoked delegation. Body <code>delegationId</code></td><td>Stops. The person must delegate again</td></tr>
-    <tr><td><code>403</code> <code>AGENT_BLOCKED</code></td><td>A BLOCK is in force for the agent, or for the person a delegated agent acts for. In 0.3.0 only a delegated agent gets this answer; an autonomous agent gets <code>ACCOUNT_BLOCKED</code>, as a person does</td><td>Stops until the agent is <a href="#stop">released</a></td></tr>
-    <tr><td><code>403</code> <code>AGENT_CONFIRMATION_REQUIRED</code></td><td>The decision is a CHALLENGE, or the delegation expired or has not started</td><td>Polls <code>statusUrl</code> and sends the same request again once it is <code>APPROVED</code> (<a href="#confirm">confirmation</a>)</td></tr>
-    <tr><td><code>403</code> <code>AGENT_SCOPE_NARROWED</code></td><td>An operation outside the narrowed scope. Body <code>allowed</code>, <code>until</code>, <code>operation</code></td><td>Does only the allowed operations until <code>until</code>, or gets the request confirmed</td></tr>
-    <tr><td><code>413</code> <code>AGENT_CONFIRMATION_UNBINDABLE</code></td><td>A confirmation is needed but the request cannot be bound to one. The body is over the size a confirmation can be bound to (1 MB by default), or the target (path and query) is over 2048 characters, or the agent ID or user ID (255 characters) or the delegation ID (64 characters) is longer than a confirmation can hold</td><td>Sends the body in smaller parts and shortens the target. For a long ID, an operator must change the ID</td></tr>
-    <tr><td><code>429</code> <code>ZERO_TRUST_ANALYSIS_BUSY</code></td><td><a href="#flight">Decision merging</a> is on, and either the concurrent-analysis limit of the agent and the queue are both full, or the wait went past <code>wait</code>. From the release after 0.3.0 also when the store of delegations, narrowed scopes, call limits or confirmations cannot be read (<code>Retry-After: 5</code>)</td><td>Sends again after <code>Retry-After</code> seconds</td></tr>
-    <tr><td><code>429</code> <code>INGRESS_RATE_LIMIT</code>, <code>ENUMERATION_DETECTED</code></td><td>From the release after 0.3.0, only when the application turns on the <a href="#request-limits">request limits or enumeration detection</a>. The body holds only <code>error</code>, <code>tier</code> and <code>limit</code></td><td>Sends again after <code>Retry-After</code> seconds</td></tr>
-  </tbody>
+<thead><tr><th>Response</th><th>0.3.0</th><th>From the release after 0.3.0</th></tr></thead>
+<tbody>
+<tr><td><code>AGENT_BLOCKED</code></td><td>Only a delegated agent receives this response. An autonomous agent receives <code>ACCOUNT_BLOCKED</code>, as a user does.</td><td>Every agent receives this response.</td></tr>
+<tr><td><code>AGENT_CALL_LIMIT</code></td><td><code>scope</code> is <code>DELEGATION</code> or <code>AGENT</code>. Calls refused during the wait are also counted, so the next wait becomes longer.</td><td>Adds <code>DELEGATOR</code> to <code>scope</code>.</td></tr>
+<tr><td><code>ZERO_TRUST_ANALYSIS_BUSY</code></td><td>Sent when a limit of decision merging is exceeded.</td><td>Also sent when the store of delegations, narrowed scopes, call limits or confirmations cannot be read (<code>Retry-After: 5</code>).</td></tr>
+</tbody>
 </table>
+</div></details>
 
-<h2 id="confirm">Confirmation by the accountable person</h2>
-<p>On a CHALLENGE decision a person is asked to step up (MFA), but an agent cannot do MFA. So CONTEXA asks <strong>the person accountable for that agent</strong> to confirm that request.</p>
+<h2 id="confirm">Sponsor confirmation</h2>
+<p>On a step-up decision, a user must complete MFA, but an agent cannot perform MFA. The agent's <strong>sponsor</strong> therefore confirms the request.</p>
 <figure class="dia">
-  <figcaption><strong>The confirmation exchange</strong>An approval is used by that one request, once.</figcaption>
-  <ol class="msgs">
-    <li><b class="request">Agent</b><b class="host">App</b><span>Request</span></li>
-    <li><b>CONTEXA</b><b class="request">Agent</b><span><code>403 AGENT_CONFIRMATION_REQUIRED</code> with the confirmation ID, status URL and expiry</span></li>
-    <li><b>CONTEXA</b><b class="host">Person</b><span>A notice (mail, else the console) with a link to the confirmation page</span></li>
-    <li><b class="host">Person</b><b>CONTEXA</b><span>Approve, refuse or report</span></li>
-    <li><b class="request">Agent</b><b>CONTEXA</b><span><code>GET statusUrl</code> → <code>APPROVED</code></span></li>
-    <li><b class="request">Agent</b><b class="host">App</b><span>Sends the same request again → runs once (<code>USED</code>)</span></li>
-  </ol>
+<figcaption><strong>The sponsor confirmation procedure</strong>An approval is used only by that request, and only once.</figcaption>
+<ol class="msgs">
+<li><b class="request">Agent</b><b class="host">Application</b><span>Sends a request.</span></li>
+<li><b>CONTEXA</b><b class="request">Agent</b><span>Responds with <code>403 AGENT_CONFIRMATION_REQUIRED</code>, the confirmation ID, the status URL and the expiry time.</span></li>
+<li><b>CONTEXA</b><b class="host">Sponsor</b><span>Sends a link to the confirmation page by mail. Without mail, the notice is shown in the console.</span></li>
+<li><b class="host">Sponsor</b><b>CONTEXA</b><span>Approves, refuses or reports the request.</span></li>
+<li><b class="request">Agent</b><b>CONTEXA</b><span>Reads <code>APPROVED</code> with <code>GET statusUrl</code>.</span></li>
+<li><b class="request">Agent</b><b class="host">Application</b><span>Sends the same request again. It runs once, and the confirmation becomes <code>USED</code>.</span></li>
+</ol>
 </figure>
-<pre><code class="language-json">{
+<pre data-title="403 AGENT_CONFIRMATION_REQUIRED"><code class="language-json">{
   "status": "PENDING",
   "error": "AGENT_CONFIRMATION_REQUIRED",
   "trigger": "DECISION_CHALLENGE",
@@ -75,240 +76,402 @@
   "message": "The person accountable for this agent must confirm this request; …",
   "path": "/api/reports/export"
 }</code></pre>
-<ul>
-  <li><strong>Who confirms:</strong> the delegator for a delegated agent, the sponsor for an autonomous agent. Without an accountable person no confirmation is made and the request is refused (the body has no <code>confirmationId</code>).</li>
-  <li><strong>Notices:</strong> the accountable person gets a mail (the console when there is no mail) with a link to the confirmation page. When a confirmation of the same agent is already waiting, a new request sends no mail and is shown in the console only, so an agent cannot fill the mailbox of the accountable person. When a wait ends unanswered, the accountable person gets a notice, in the same way, that the request was refused.</li>
-  <li><strong>A reason written by the agent is marked as unverified.</strong> When an agent asks for a confirmation itself, the reason it wrote appears in the notice with a mark that the agent wrote it and CONTEXA did not check it. This keeps it apart from the reasons CONTEXA sets (the grounds of a decision, an ended delegation, or the technical fallback reason when the model server is unreachable).</li>
-  <li><strong>The path the person sees:</strong> the path exactly as the agent sent it. When the application serves that path as another path (for example a path with encoded characters), the path that is served is shown too.</li>
-  <li><strong>A confirmation is bound to its request:</strong> tenant, user, agent, method, path, query string and the body's SHA-256. It is used only by that same request and becomes <code>USED</code> once used. The agent may name the confirmation ID in the <code>Contexa-Agent-Confirmation</code> header when sending again.</li>
-  <li><strong>Time:</strong> the person's answer is awaited for <code>confirmation-timeout</code> (15 minutes by default), and an approval must be used within the same time. Past it the confirmation is <code>EXPIRED</code> (refused); expired ones are swept every minute.</li>
-  <li><strong>Report:</strong> when the person reports the request, it is refused and the agent is stopped at once (as in <a href="#stop">stopping</a>, with a BLOCK stored right away).</li>
-  <li><strong>An approval is kept as a verifiable record.</strong> With CONTEXA's authorization server it is an OAuth2 authorization, without it a signature with the evidence signing key, verified again when used. What was confirmed also goes into the decision context (the <code>Confirmation</code> line).</li>
-  <li>On the confirmation page only the person the confirmation is for decides, in their own session. A request from an agent is refused there even with that person's token. In stateless JWT applications, set <code>server.servlet.session.tracking-modes: cookie</code> so approve/refuse POST 302 redirects do not append <code>;jsessionid</code> to the <code>Location</code> URL.</li>
-</ul>
 <table>
-  <thead><tr><th>Confirmation status</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>PENDING</code></td><td>Waiting for the person</td></tr>
-    <tr><td><code>APPROVED</code></td><td>Approved, not used yet</td></tr>
-    <tr><td><code>USED</code></td><td>Approved and used by its request</td></tr>
-    <tr><td><code>REJECTED</code>, <code>EXPIRED</code>, <code>REPORTED</code></td><td>Refused, timed out, reported (all final refusals; <code>refused</code> is <code>true</code> in the status)</td></tr>
-  </tbody>
+<thead><tr><th>Confirmation status</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>PENDING</code></td><td>Waiting for the sponsor's response.</td></tr>
+<tr><td><code>APPROVED</code></td><td>Approved and not yet used.</td></tr>
+<tr><td><code>USED</code></td><td>Approved and used by the request.</td></tr>
+<tr><td><code>REJECTED</code>, <code>EXPIRED</code>, <code>REPORTED</code></td><td>Refused, timed out or reported. All of them are final refusals, and <code>refused</code> in the status is <code>true</code>.</td></tr>
+</tbody>
 </table>
-<h3 id="confirm-request">An agent asking for confirmation first</h3>
-<p>With the policy <code>!delegationRequiresApproval() or agentRequestConfirmed()</code> on work whose delegation requires approval, the agent can ask for a confirmation itself before it runs (trigger <code>REQUESTED</code>).</p>
+<ul>
+<li><strong>Who confirms:</strong> the delegator for a delegated agent, and the sponsor named at registration (<code>sponsor</code>) for an autonomous agent. Without a sponsor, no confirmation is created and the request is refused. The body then has no <code>confirmationId</code>.</li>
+<li><strong>Validity:</strong> the sponsor's response is awaited for <code>confirmation-timeout</code> (default 15 minutes), and an approval must be used within the same time. After that, the confirmation becomes <code>EXPIRED</code> (refused). Expired confirmations are cleaned up every minute.</li>
+<li><strong>What counts as the same request:</strong> the tenant, user, agent, method, path, query string and the SHA-256 of the body must all be equal. The agent can name the confirmation ID in the <code>Contexa-Agent-Confirmation</code> header when it sends the request again.</li>
+<li><strong>Report:</strong> when the sponsor reports a request, the request is refused and the agent is suspended immediately. The procedure is the same as for <a href="#stop">suspension</a>, and a <code>BLOCK</code> is stored immediately.</li>
+<li><strong>Access to the confirmation page:</strong> only the person who received the confirmation can decide, in their own session. A request from an AI agent is refused even with that user's token.</li>
+</ul>
+<details class="more"><summary>Notices, displayed content and the approval record<small>Mail limits, link address, reason written by the agent, displayed path, signature, <code>;jsessionid</code></small></summary><div>
+<ul>
+<li><strong>Mail limits:</strong> while a confirmation of the same agent is pending, a new request sends no mail and is shown in the console only. This keeps an agent from sending excessive mail to the sponsor.</li>
+<li><strong>Confirmations that end without a response:</strong> the sponsor receives a notice in the same way that the request was refused.</li>
+<li><strong>Address of the confirmation link:</strong> set its start with <code>confirmation-link-base-url</code> (for example <code>https://app.example.com</code>). If it is empty, the link is relative and contains only the application's path. The Host header that the agent sent is not used in the link.</li>
+<li><strong>Reason written by the agent:</strong> it is shown with a mark that the agent wrote it and CONTEXA did not verify it. The mark separates it from the reasons that CONTEXA provides: the grounds of a decision, an ended delegation, or a technical fallback during a model server outage.</li>
+<li><strong>Displayed path:</strong> the path is shown exactly as the agent sent it. If the application serves it as another path, for example because of encoded characters, the path actually served is shown as well.</li>
+<li><strong>Approval record:</strong> with the CONTEXA authorization server, the approval is stored as an OAuth2 authorization. Without it, the approval is stored with a signature of the evidence signing key. It is verified again when used, and the confirmed content is included in the <code>Confirmation</code> line of the decision context.</li>
+<li><strong>Stateless JWT applications:</strong> to keep <code>;jsessionid</code> out of the 302 redirect address (<code>Location</code>) after an approve or refuse POST, set <code>server.servlet.session.tracking-modes: cookie</code>.</li>
+</ul>
+</div></details>
+<h3 id="confirm-limits">Limits of a request that can be confirmed</h3>
+<table>
+<thead><tr><th>Item</th><th>Limit</th></tr></thead>
+<tbody>
+<tr><td>Body</td><td>1 MB (default, <code>confirmation-max-body-bytes</code>)</td></tr>
+<tr><td>Target (path and query)</td><td>2048 characters</td></tr>
+<tr><td>Agent ID, user ID</td><td>255 characters</td></tr>
+<tr><td>Delegation ID</td><td>64 characters</td></tr>
+</tbody>
+</table>
+<h3 id="confirm-request">Requesting confirmation in advance</h3>
+<p>When a delegation requires approval, use the policy <code>!delegationRequiresApproval() or agentRequestConfirmed()</code>. The agent can request a confirmation directly before it runs the work (trigger <code>REQUESTED</code>).</p>
 <pre><code class="language-http">POST /contexa/api/agent-confirmations
 Content-Type: application/json
 
 { "method": "POST", "target": "/api/reports/export?month=2026-10",
   "bodySha256": "9f86d081…", "reason": "Monthly report export" }</code></pre>
-<p>It returns <code>202</code> with the confirmation's status. The errors are:</p>
+<p>On success, the API returns <code>202</code> and the confirmation status. Read the status with <code>GET /contexa/api/agent-confirmations/{id}</code>; an agent can read only its own confirmations. This API is available in both security modes.</p>
+<details class="more"><summary>Request fields and error responses<small><code>target</code>, <code>bodySha256</code>, <code>reason</code>, <code>400</code>, <code>403</code>, <code>409</code>, <code>429</code></small></summary><div>
 <ul>
-  <li><code>403</code>: the caller is not an agent. From the release after 0.3.0 also when the agent's delegation is revoked, expired or not started.</li>
-  <li><code>409</code>: there is no accountable person, so no confirmation can be made.</li>
-  <li><code>400</code>: <code>method</code> or <code>target</code> is missing, <code>method</code> is not an HTTP method, <code>target</code> does not start with <code>/</code>, contains invisible characters or blanks, or is over 2048 characters, or the agent ID is too long for a confirmation to hold.</li>
-  <li><code>429</code>: the agent is past its call limit. This request counts as a call too. From the release after 0.3.0 the error is <code>ANALYSIS_BUSY</code> with <code>Retry-After: 5</code> when the call limits or the delegation cannot be read.</li>
+<li><code>target</code>: the path and query, starting with <code>/</code>.</li>
+<li><code>bodySha256</code>: the SHA-256 (hexadecimal) of the body to send. This API receives only the hash, not the body.</li>
+<li><code>reason</code>: stored up to 1000 characters.</li>
 </ul>
-<p><code>target</code> is the path with the query, starting with <code>/</code>. <code>bodySha256</code> is the SHA-256 (hexadecimal) of the body the agent will send. The body is announced by its hash only, and CONTEXA never sees the body on this route. <code>reason</code> is stored up to 1000 characters. Poll the status at <code>GET /contexa/api/agent-confirmations/{id}</code>; an agent can read only its own confirmations.</p>
-<p>This API is open under both security modes. Where a policy reads an approved confirmation depends on the kind of policy. <code>@Protectable</code> method policies read approvals under both modes. URL policies read them in CONTEXA's chain (<code>FULL</code>) and in CONTEXA's filter slot behind the application's chain (both modes), where they are evaluated after the agent gate. Only URL policies evaluated inside the application's chain with <code>.access(...)</code> run before the agent gate and cannot read approvals.</p>
-<p>The start of the confirmation link in notices is set with <code>confirmation-link-base-url</code> (for example <code>https://app.example.com</code>). Left empty, the link is relative, with the application's path only. The Host header the agent sent is never used in the link.</p>
-
-<h2 id="stop">Stopping and releasing</h2>
-<p>When a BLOCK is decided on an agent's request, <strong>that agent only</strong> is stopped. It is not added to the people's block list, and the person's own work goes on.</p>
-<figure class="dia">
-  <figcaption><strong>What happens after a BLOCK</strong>Each step is kept in the decision record, in order.</figcaption>
-  <div class="compare">
-    <div class="request"><b>A delegated agent is blocked</b><ul><li>The decision is stored under the agent's key (<code>&lt;user&gt;::agent::&lt;agent&gt;</code>)</li><li>The delegation is revoked (in 0.3.0 only when the request names its delegation ID)</li><li>The tokens it holds for that person are revoked</li><li>The delegator is told</li></ul></div>
-    <div class="block"><b>An autonomous agent is blocked</b><ul><li>Its registration is suspended (<code>SUSPENDED</code>): every token issued to it is refused</li><li>Its tokens are revoked</li><li>Its sponsor is told</li></ul></div>
-  </div>
-</figure>
-<p>A report by the accountable person and a call limit set to <code>STOP</code> stop the agent the same way. In 0.3.0 a call limit set to <code>STOP</code> does not store a BLOCK decision. A stop is released through the admin API or console, or on the confirmation page of the accountable person (a stop by the kill switch only by administrators).</p>
-<p>The kill switch changes the registration status of the agent to <code>SUSPENDED</code>. From the release after 0.3.0 it also stores a BLOCK under the agent ID and the client ID, so the agent's requests are refused also where a resource server still accepts its token, and <code>KILL_SWITCH_RELEASE</code> clears that BLOCK. Revoking delegations, revoking tokens and sending notices happen only when the agent is stopped by a BLOCK or by a report. A registration stopped by the kill switch gets <code>KILL_SWITCH:</code> in front of its stop reason, and <code>KILL_SWITCH_RELEASE</code> puts back in service only the agents stopped for that reason.</p>
 <table>
-  <thead><tr><th><code>action</code></th><th>Fields</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>RELEASE_DELEGATION</code></td><td><code>userId</code>, <code>agentId</code></td><td>Clears the agent's decisions for that person so its next request is decided again. The revoked delegation stays revoked; the person delegates again</td></tr>
-    <tr><td><code>RELEASE_AGENT</code></td><td><code>agentId</code> (<code>tenantId</code> optional)</td><td>Puts the registration back in service and clears the agent's decisions</td></tr>
-    <tr><td><code>KILL_SWITCH</code></td><td><code>agentType</code>, <code>tenantId</code> (optional)</td><td>Stops every agent in service of that type (all types when empty) at once</td></tr>
-    <tr><td><code>KILL_SWITCH_RELEASE</code></td><td>The same</td><td>Puts back only the agents the kill switch stopped; agents stopped for other reasons stay stopped</td></tr>
-  </tbody>
+<thead><tr><th>Error</th><th>Cause</th></tr></thead>
+<tbody>
+<tr><td><code>400</code></td><td><ul><li><code>method</code> or <code>target</code> is missing, or <code>method</code> is not an HTTP method.</li><li><code>target</code> does not start with <code>/</code>, contains invisible characters or blanks, or exceeds 2048 characters.</li><li>The agent's ID exceeds the length that a confirmation can store.</li></ul></td></tr>
+<tr><td><code>403</code></td><td>The request is not from an agent. From the release after 0.3.0, this also applies when the delegation is revoked, expired or not yet started.</td></tr>
+<tr><td><code>409</code></td><td>There is no sponsor, so no confirmation can be created.</td></tr>
+<tr><td><code>429</code></td><td>The agent's call limit is exceeded. This request also counts as one call. From the release after 0.3.0, the response is <code>ANALYSIS_BUSY</code> with <code>Retry-After: 5</code> when the call limits or the delegation cannot be read.</td></tr>
+</tbody>
 </table>
+</div></details>
+<h3 id="expressions">Confirmation and call-count expressions</h3>
+<table>
+<thead><tr><th>Expression</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>agentRequestConfirmed()</code></td><td>Whether the sponsor confirmed the current request. It can be <code>true</code> only for an agent's request.</td></tr>
+<tr><td><code>agentCallsInLastMinuteAtMost(n)</code></td><td>Whether this delegation made at most n calls in the last minute, including the current request. It is <code>true</code> for a user's request and when no calls were counted.</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>Policy positions that cannot detect an approval</b><p>URL policies evaluated with <code>.access(...)</code> inside the application's chain run before the agent request gate, so they cannot read approvals. Use the expression in <code>@Protectable</code> method policies, and in URL policies evaluated in the CONTEXA chain (<code>FULL</code>) or in the CONTEXA filter position after the application's chain (both security modes).</p></div>
+<p>The delegation expressions are described in <a href="delegation.html#expressions">Checking a delegation with policy expressions</a>.</p>
+
+<h2 id="stop">Suspension and release</h2>
+<p>When an agent's request is decided as a block, <strong>only that agent</strong> is suspended. It is not added to the block list for users, and the user's own work continues.</p>
+<figure class="dia">
+<figcaption><strong>Processing after a block</strong>Each step is stored in the decision record in order.</figcaption>
+<div class="compare">
+<div><b>A delegated agent is blocked</b><ul><li>The decision is stored under the agent's key (<code>&lt;user&gt;::agent::&lt;agent&gt;</code>)</li><li>The delegation is revoked (in 0.3.0, only when the request has a delegation ID)</li><li>The tokens that the agent received to act for that user are revoked</li><li>The delegator is notified</li></ul></div>
+<div><b>An autonomous agent is blocked</b><ul><li>The registration is suspended (<code>SUSPENDED</code>), and every token issued to the agent is refused</li><li>The tokens are revoked</li><li>The sponsor is notified</li></ul></div>
+</div>
+</figure>
+<table>
+<thead><tr><th>Cause of suspension</th><th>Processing</th><th>Who can release it</th></tr></thead>
+<tbody>
+<tr><td>Block decision, report by the sponsor</td><td>The procedure in the figure above runs.</td><td>Administrator, sponsor</td></tr>
+<tr><td>Call limit with <code>STOP</code></td><td>The same procedure runs. In 0.3.0, no <code>BLOCK</code> decision is stored.</td><td>Administrator, sponsor</td></tr>
+<tr><td>Kill switch</td><td>The registration status changes to <code>SUSPENDED</code>. Delegations and tokens are not revoked, and no notice is sent.</td><td>Administrator</td></tr>
+</tbody>
+</table>
+<p>An administrator releases an agent through the admin API or the admin console, and a sponsor on the confirmation page. A scope narrowed by a <code>BLOCK</code> remains narrowed after the release until its period ends.</p>
+<h3 id="stop-api">Suspension API and kill switch</h3>
+<p>The kill switch lets an administrator suspend all agents of one type, or of all types, at the same time. It requires the <code>ADMIN</code> role, and <code>reason</code> is required.</p>
 <pre><code class="language-http">POST /contexa/admin/api/agents/stops
 Content-Type: application/json
 
 { "action": "KILL_SWITCH", "agentType": "AGENT", "reason": "Prompt injection incident" }</code></pre>
-<p><code>reason</code> is required and the <code>ADMIN</code> role is needed. <code>GET</code> shows the stopped agents and delegations. Without the service that stops agents (<code>AgentContainmentService</code>) it answers <code>503</code> (<code>the autonomous security plane is off</code>). A scope a BLOCK narrowed stays narrowed after the release until its period ends.</p>
-
-<h2 id="narrow">Scope narrowing</h2>
-<p>After a risky decision on an agent's request, the agent's next requests may <strong>only read</strong> for a while.</p>
+<table>
+<thead><tr><th><code>action</code></th><th>Fields</th><th>Behavior</th></tr></thead>
+<tbody>
+<tr><td><code>RELEASE_DELEGATION</code></td><td><code>userId</code>, <code>agentId</code></td><td>Deletes the agent's decisions for that user, and the next request is decided again. The revoked delegation is not restored, so the user must delegate again.</td></tr>
+<tr><td><code>RELEASE_AGENT</code></td><td><code>agentId</code>, <code>tenantId</code> (optional)</td><td>Returns the registration to service and deletes the agent's decisions.</td></tr>
+<tr><td><code>KILL_SWITCH</code></td><td><code>agentType</code>, <code>tenantId</code> (both optional)</td><td>Suspends all agents of that type in service at the same time. Without a type, it applies to all types.</td></tr>
+<tr><td><code>KILL_SWITCH_RELEASE</code></td><td><code>agentType</code>, <code>tenantId</code> (both optional)</td><td>Returns to service only the agents suspended by the kill switch. Agents suspended for other reasons do not change.</td></tr>
+</tbody>
+</table>
+<p><code>GET</code> returns the suspended agents and delegations. Without the service that processes suspensions (<code>AgentContainmentService</code>), the response is <code>503</code> (<code>the autonomous security plane is off</code>).</p>
 <ul>
-  <li><strong>When:</strong> after a CHALLENGE, ESCALATE or BLOCK, or an ALLOW whose risk reaches <code>risk-threshold</code> (0.7 by default). A pure technical fallback (<code>TECHNICAL_FALLBACK</code>) CHALLENGE issued without a model decision because the AI model server was briefly unreachable does not narrow the scope, so healthy agents recover immediately once the model is back. In 0.3.0 it does narrow the scope.</li>
-  <li><strong>How long:</strong> <code>duration</code> (1 hour by default). A scope is only narrowed, never widened. When risky decisions repeat, the allowed operations become the intersection of all the scopes so far, the end moves to the later time, and the scope ends only when its period has ended.</li>
-  <li><strong>The kind of operation</strong> is decided from the HTTP method, the words of the path, and any <code>@Protectable(actions = ...)</code> declared on the controller method handling that path (<code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code>, <code>EXECUTE</code>). When a word in the path or <code>@Protectable(actions)</code> points to a riskier family such as write, export, delete, admin or execute, the riskier operation wins even if the HTTP method reads (for example, <code>GET /api/exports</code> or a <code>GET .../download</code> annotated with <code>@Protectable(actions = "EXPORT")</code> is treated as <code>EXPORT</code> and refused under a read-only scope). <code>@Protectable(actions)</code> counts from the release after 0.3.0; 0.3.0 reads only the HTTP method and the words of the path. When the path cannot be read as a routing rule, the kind of operation is unknown, it does not fall within the read scope, and the request is refused.</li>
-  <li>A request outside the scope gets <code>403 AGENT_SCOPE_NARROWED</code>; it passes once its accountable person confirms it. From the release after 0.3.0 a call to a <code>@Protectable</code> method whose declared <code>actions</code> are outside the scope is refused the same way, service methods included. A person's request is never narrowed.</li>
+<li><strong>Stored decision:</strong> from the release after 0.3.0, the kill switch also stores a <code>BLOCK</code> under the agent ID and the client ID. The agent's requests are therefore refused even where a resource server still accepts the token. <code>KILL_SWITCH_RELEASE</code> deletes this <code>BLOCK</code>.</li>
+<li><strong>Reason of the kill switch:</strong> <code>KILL_SWITCH:</code> is added before the reason. <code>KILL_SWITCH_RELEASE</code> returns to service only the agents suspended for this reason.</li>
 </ul>
 
-<h2 id="limits">Call limits and the denial alarm</h2>
+<h2 id="narrow">Scope narrowing and call limits</h2>
+<p>After a risky decision on an agent's request, the agent's later requests may <strong>only read</strong> for 1 hour (default). A user's requests are not narrowed.</p>
 <table>
-  <thead><tr><th>Limit</th><th>Default</th><th>Counted for</th></tr></thead>
-  <tbody>
-    <tr><td>One delegation</td><td>120 per minute</td><td>One person's delegated work (one decision key of the agent)</td></tr>
-    <tr><td>The whole agent</td><td>600 per minute</td><td>Everyone the agent acts for</td></tr>
-    <tr><td>One person's agents</td><td>None (<code>0</code>)</td><td>From the release after 0.3.0. All delegated agents that act for one person together (<code>call-limit.per-delegator-per-minute</code>)</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th>Behavior</th></tr></thead>
+<tbody>
+<tr><td>When it applies</td><td>After a <code>CHALLENGE</code>, <code>ESCALATE</code> or <code>BLOCK</code> decision, or an <code>ALLOW</code> decision whose risk is at least <code>risk-threshold</code> (default 0.7).</td></tr>
+<tr><td>Period</td><td><code>duration</code> (default 1 hour). The narrowing ends only when the period ends.</td></tr>
+<tr><td>Repeated risky decisions</td><td>The allowed operations become the intersection with the earlier scope, and the end becomes the later time. The scope is never widened.</td></tr>
+<tr><td>Requests outside the scope</td><td>Refused with <code>403 AGENT_SCOPE_NARROWED</code>. A request that the sponsor confirmed passes.</td></tr>
+<tr><td>Operation types</td><td><code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code> and <code>EXECUTE</code>. Even with <code>GET</code>, if the path or the declaration indicates a riskier operation, that operation applies.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>How the operation type is determined, and the exception for model outages<small>Words in the path, <code>@Protectable(actions)</code>, <code>TECHNICAL_FALLBACK</code></small></summary><div>
+<ul>
+<li><strong>Criteria:</strong> the HTTP method, the words in the path, and <code>@Protectable(actions = ...)</code> on the controller method that handles the path. <code>@Protectable(actions)</code> is used from the release after 0.3.0. Version 0.3.0 uses only the HTTP method and the words in the path.</li>
+<li><strong>Examples:</strong> <code>GET /api/exports</code>, and <code>GET .../download</code> with <code>@Protectable(actions = "EXPORT")</code>, are treated as <code>EXPORT</code>. They are therefore refused under a scope narrowed to reading.</li>
+<li><strong>Paths that cannot be interpreted:</strong> if the path cannot be read as a routing rule, the operation type is unknown and the request is refused.</li>
+<li><strong>Calls to <code>@Protectable</code> methods:</strong> from the release after 0.3.0, a call to a method whose declared <code>actions</code> are outside the scope is refused in the same way. This includes service methods.</li>
+<li><strong>Exception for model outages:</strong> a technical fallback (<code>TECHNICAL_FALLBACK</code>) <code>CHALLENGE</code>, created without a model decision during a temporary outage of the AI model server, does not narrow the scope. Agents that behave normally are therefore not restricted after the model recovers. In 0.3.0, the scope is narrowed in this case as well.</li>
+</ul>
+</div></details>
+<h3 id="limits">Call limits and the denial-rate alarm</h3>
+<p>The call limits apply to the number of requests in the last minute. By default, requests beyond a limit receive <code>429</code> and <code>Retry-After</code>.</p>
+<table>
+<thead><tr><th>Limit</th><th>Default</th><th>Counted for</th></tr></thead>
+<tbody>
+<tr><td>One delegation</td><td>120 per minute</td><td>The work that one user delegated (one decision key of the agent).</td></tr>
+<tr><td>The whole agent</td><td>600 per minute</td><td>The requests for all users that the agent acts for.</td></tr>
+<tr><td>All agents of one user <em class="since">After 0.3.0</em></td><td>None (<code>0</code>)</td><td>The total of all delegated agents that act for one user (<code>call-limit.per-delegator-per-minute</code>).</td></tr>
+</tbody>
 </table>
 <ul>
-  <li>Calls are counted over the last minute. Past a limit, <code>on-exceed</code> decides: <code>THROTTLE</code> (default, <code>429</code> with <code>Retry-After</code>) or <code>STOP</code> (the agent is stopped the same way as for a BLOCK; the answer to the request itself is still <code>429</code>).</li>
-  <li><strong>Denial alarm:</strong> when one decision key (one delegation, or one autonomous agent) sent at least 10 requests in 5 minutes and 50% or more of them were refused, an audit record is written and the accountable person is told, at most once every 5 minutes. A request that waits for a confirmation, or that is answered with <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>, is not counted as a refusal.</li>
-  <li>When the operating mode is not <code>ENFORCE</code> (SHADOW and so on), a request past a limit goes on and is only recorded. Call counts, denial-alarm windows and report cooldowns stay in JVM memory in standalone mode and, from the release after 0.3.0, are shared across instances in Redis (<code>AgentCallGuardStore</code>) in distributed mode (<code>contexa.infrastructure.mode: distributed</code>). In 0.3.0 each instance counts on its own in both modes.</li>
+<li><strong>Beyond the limit:</strong> select the behavior with <code>on-exceed</code>. <code>THROTTLE</code> (default) responds with <code>429</code>. <code>STOP</code> suspends the agent by the same procedure as a block, and the response to that request is <code>429</code>.</li>
+<li><strong>Denial-rate alarm:</strong> it applies to one decision key (one delegation or one autonomous agent). When the key sends at least 10 requests in 5 minutes and 50% or more are refused, an audit record is stored and the sponsor is notified. The notice is sent at most once every 5 minutes.</li>
+<li><strong>Responses not counted as refusals:</strong> requests waiting for a confirmation and requests answered with <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>.</li>
 </ul>
-
-<h2 id="request-limits">Request limits, enumeration detection, model call budget (off by default)</h2>
-<p>From the release after 0.3.0 there are three more limits. They are all off by default, and they apply to people's requests as well as to agents'.</p>
+<h3 id="request-limits">Request limits, enumeration detection and model call budget</h3>
+<p>From the release after 0.3.0, the following 3 additional limits are available. All of them are disabled by default, and they apply to users' requests as well as to agents' requests.</p>
 <table>
-  <thead><tr><th>Limit</th><th>What it counts</th><th>Past it</th></tr></thead>
-  <tbody>
-    <tr><td>Request limits (<code>ingress-rate-limit</code>)</td><td>Before the security chain, in every operating mode: all requests, one IP address, and one IP address on the confirmation API and on the AuthZEN API. After sign-in, under <code>ENFORCE</code> only: one agent, one delegation (when the request names its ID), all agents acting for one person, one person, one service client</td><td><code>429</code> <code>INGRESS_RATE_LIMIT</code>. Body <code>tier</code> (which limit) and <code>limit</code></td></tr>
-    <tr><td>Enumeration detection (<code>enumeration</code>)</td><td>The paths one signed-in subject requests within <code>window</code>, under <code>ENFORCE</code> only. Flagged when paths ending in a number follow one another by 1 (<code>/orders/1041</code>, <code>/orders/1042</code>) for <code>min-sequential-steps</code> paths, or when there are <code>distinct-id-threshold</code> distinct paths and the share of <code>403</code> and <code>404</code> answers reaches <code>min-not-found-or-denied-ratio</code></td><td><code>429</code> <code>ENUMERATION_DETECTED</code> with <code>Retry-After: 60</code>. Body <code>tier</code> (<code>SEQUENTIAL_ID_ENUMERATION</code> or <code>DISTINCT_RESOURCE_BURST</code>) and <code>limit</code> (the number of distinct paths)</td></tr>
-    <tr><td>Model call budget (<code>llm-budget</code>)</td><td>Every chat model call CONTEXA makes, added together: calls per minute, tokens per hour, cost per day. Only calls whose execution context metadata carries a <code>tenantId</code> are counted for that tenant; all decision calls count as one. Tokens and cost are counted with the fixed estimate per call, not with the actual use</td><td>The model is not called. An analysis then ends without a model decision, as when the model server is unreachable: a CHALLENGE by default</td></tr>
-  </tbody>
+<thead><tr><th>Limit</th><th>What is counted</th><th>Beyond the limit</th></tr></thead>
+<tbody>
+<tr><td>Request limits<br><code>ingress-rate-limit</code></td><td>The number of all requests, and of requests for each IP address, agent, delegation, user and service client.</td><td>The response is <code>429</code> <code>INGRESS_RATE_LIMIT</code>. In the body, <code>tier</code> is the type of the exceeded limit and <code>limit</code> is the limit.</td></tr>
+<tr><td>Enumeration detection<br><code>enumeration</code></td><td>The paths that one signed-in subject requests within <code>window</code>. It works in <code>ENFORCE</code> only.</td><td>The response is <code>429</code> <code>ENUMERATION_DETECTED</code> with <code>Retry-After: 60</code>.</td></tr>
+<tr><td>Model call budget<br><code>llm-budget</code></td><td>The calls per minute, tokens per hour and cost per day of all chat model calls that CONTEXA makes.</td><td>The model is not called. The analysis ends without a model decision, as when the model server cannot be reached, and the default result is <code>CHALLENGE</code>.</td></tr>
+</tbody>
 </table>
-<p>In distributed mode the counts are shared in Redis. While Redis cannot be reached, each instance counts on its own; the request limits and the budget then use the limit divided by <code>estimated-cluster-nodes</code>. The settings are in the <a href="#request-limit-settings">table below</a>.</p>
-
-<h2 id="unrecorded">Requests with no decision, and ALLOW reuse</h2>
+<p>The settings are in <a href="#request-limit-settings">Settings for request limits, enumeration detection and the model call budget</a>.</p>
+<details class="more"><summary>What each limit counts<small>Time of the check, detection of consecutive numbers, budget by tenant, Redis outages</small></summary><div>
 <ul>
-  <li><strong>No decision yet:</strong> a person's request goes on and is analysed afterwards, but an agent's request is <strong>decided in the request</strong>, even at an asynchronous <code>@Protectable</code> method (<code>contexa.security.zerotrust.protectable.unrecorded-agent-request: DECIDE_IN_PLACE</code>, default). With <code>PROCEED</code> it goes on as a person's does.</li>
-  <li><strong>Reuse of a stored ALLOW:</strong> for a person, an ALLOW answers later requests from the same session, IP and browser for its whole validity. For an agent it is used far more narrowly. It answers only requests from the same session, IP and browser that do the same operation as the request that got the ALLOW (<code>READ</code> and so on), and only up to 3 distinct resources and 10 requests. Past that the request is decided again in place.
-    <ul>
-      <li>For a sensitive resource (<code>SENSITIVE</code> or <code>CRITICAL</code>) the limit is 1 resource. A sensitive resource is counted by its path and its query values together, so <code>/api/customers?id=7</code> and <code>?id=8</code> are different resources.</li>
-      <li>An ALLOW given for an ordinary resource is never used for a request to a sensitive resource.</li>
-    </ul>
-    This keeps an agent that reads a customer list one record at a time from reading it all on its first ALLOW. ALLOW reuse anchors stay in memory in standalone mode and, from the release after 0.3.0, are shared in Redis (<code>AgentAllowReuseStore</code>) in distributed mode (in 0.3.0 each instance keeps its own). For sensitive resources with query strings, all instances derive the same query reference hash using the cluster-shared key (<code>contexa.security.query-reference-key</code>, or Redis <code>SETNX</code> auto-sync when unset).</li>
+<li><strong>Request limits, before the security chain:</strong> in every operating mode, all requests, one IP address, one IP address that calls the confirmation API, and one IP address that calls the AuthZEN API are counted.</li>
+<li><strong>Request limits, after the login check:</strong> in <code>ENFORCE</code> only, one agent, one delegation (when the request has a delegation ID), all agents that act for one user, one user, and one service client are counted.</li>
+<li><strong>Enumeration detection, consecutive numbers:</strong> detected when paths that end in a number increase by 1 (<code>/orders/1041</code>, <code>/orders/1042</code>) for <code>min-sequential-steps</code> paths. <code>tier</code> in the body is <code>SEQUENTIAL_ID_ENUMERATION</code>.</li>
+<li><strong>Enumeration detection, many paths:</strong> detected when there are at least <code>distinct-id-threshold</code> distinct paths and the share of <code>403</code> and <code>404</code> responses is at least <code>min-not-found-or-denied-ratio</code>. <code>tier</code> is <code>DISTINCT_RESOURCE_BURST</code>.</li>
+<li><strong><code>limit</code> in enumeration detection:</strong> the number of distinct paths.</li>
+<li><strong>Unit of the model call budget:</strong> only calls with a <code>tenantId</code> in the metadata of the execution context are counted separately for that tenant. All decision calls are counted together.</li>
+<li><strong>Estimates in the model call budget:</strong> tokens and cost are counted with a fixed estimate for each call, not with the actual usage.</li>
+<li><strong>Distributed mode:</strong> the counts are shared in Redis. While Redis cannot be reached, each instance counts separately, and the request limits and the budget use the limit divided by <code>estimated-cluster-nodes</code>.</li>
 </ul>
+</div></details>
 
-<h2 id="flight">Decision merging</h2>
-<p>When one agent sends many requests at once, the model is not called for each: <strong>the same question is analysed once</strong>. While the first request is analysed, the others wait for its verdict and are answered by it. It is on by default from the release after 0.3.0 and off by default in 0.3.0.</p>
+<h2 id="unrecorded">Requests without a decision, and reuse of an allow</h2>
+<p>An agent's request without a stored decision is <strong>decided within the request</strong>. This also applies to <code>@Protectable</code> methods that are analyzed asynchronously, and a stored allow is reused in a narrower range than for a user.</p>
 <table>
-  <thead><tr><th>Setting (<code>contexa.security.zerotrust.agent.flight.*</code>)</th><th>Default</th><th>Meaning</th><th>When to change</th></tr></thead>
-  <tbody>
-    <tr><td><code>enabled</code></td><td><code>true</code> (<code>false</code> in 0.3.0)</td><td>Turns it on</td><td><code>false</code> to analyse every request on its own. In 0.3.0, <code>true</code> when one agent sends bursts of the same request and model calls pile up</td></tr>
-    <tr><td><code>max-in-flight-analyses</code></td><td><code>3</code></td><td>Analyses one agent may have running at once</td><td>To match model throughput</td></tr>
-    <tr><td><code>queue-capacity</code></td><td><code>20</code></td><td>Requests that may wait while the concurrent-analysis limit is reached</td><td>When <code>429</code> answers are frequent</td></tr>
-    <tr><td><code>wait</code></td><td><code>40s</code></td><td>The longest wait. Past it an agent gets <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>, and a person's synchronous request gets a CHALLENGE for that request only. Even with decision merging off, every synchronous request that waits for a decision, a person's included, waits at most this long, so shortening it for agents also affects people's requests</td><td>With slower models (Layer 2 included)</td></tr>
-    <tr><td><code>pass-budget</code></td><td><code>3</code></td><td>Requests that may pass before the first verdict (<code>0</code> for none)</td><td><code>0</code> to let nothing pass before the first decision</td></tr>
-    <tr><td><code>pass-families</code></td><td><code>[READ]</code></td><td>Operations that may pass first; only for resources your application declared non-sensitive</td><td>To change which operations may pass first</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th>User</th><th>Agent</th></tr></thead>
+<tbody>
+<tr><td>Request without a decision</td><td>Passes and is analyzed asynchronously.</td><td>Is decided within the request (<code>unrecorded-agent-request: DECIDE_IN_PLACE</code>, default). With <code>PROCEED</code>, it passes as a user's request does.</td></tr>
+<tr><td>Requests that reuse an allow</td><td>Requests from the same session, IP and browser during the validity period.</td><td>Requests from the same session, IP and browser that perform the same operation (such as <code>READ</code>) as the allowed request.</td></tr>
+</tbody>
 </table>
 <ul>
-  <li>No request is let through for lack of a verdict; <code>pass-budget</code> above is the only exception.</li>
-  <li>A restriction (BLOCK, ESCALATE, CHALLENGE) stored for the agent while requests wait answers them at once.</li>
-  <li>A failure of decision merging itself is not a decision: each request is then analysed on its own. Flight state (active leaders, concurrency caps, waiting queues and pre-verdict pass budgets) is kept in memory in standalone mode and, from the release after 0.3.0, shared across instances in Redis (<code>AgentDecisionFlightsStore</code>) in distributed mode. In 0.3.0 each instance merges only its own requests.</li>
+<li><strong>Reuse limits for an agent:</strong> up to 3 distinct resources and 10 requests. Beyond that, the request is decided again within the request.</li>
+<li><strong>Sensitive resources:</strong> for <code>SENSITIVE</code> and <code>CRITICAL</code> resources, the limit is 1 resource. An allow given for an ordinary resource is not used for a request to a sensitive resource.</li>
+<li><strong>How sensitive resources are distinguished:</strong> by the path and the query values together. <code>/api/customers?id=7</code> and <code>?id=8</code> are therefore different resources.</li>
 </ul>
-
-<h2 id="shadow">In modes that do not enforce (SHADOW and so on)</h2>
-<p>When the operating mode is not <code>ENFORCE</code> (<code>SHADOW</code> or <code>DISABLED</code>, or <code>contexa.security.zerotrust.enabled=false</code>), the gate records ended delegations, narrowed scopes and call limits and lets the request on. The re-evaluation as the delegator is only recorded too. From the release after 0.3.0 a CHALLENGE in force is only recorded as well; in 0.3.0 it still waits for its confirmation. The old name <code>OBSERVE</code> is read as <code>DISABLED</code>.</p>
-
-<h2 id="expressions">Policy expressions</h2>
+<p>With these limits, an agent that reads a customer list one record at a time cannot read the whole list on its first allow.</p>
+<h3 id="flight">Decision merging</h3>
+<p>When one agent sends requests with the same content at the same time, CONTEXA <strong>analyzes them only once</strong>. The other requests wait for the decision on the first request and receive its result. It is enabled by default from the release after 0.3.0 and disabled by default in 0.3.0.</p>
+<ul>
+<li><strong>Passing before the first decision:</strong> only reads of resources that your application declared not sensitive pass, up to 3 (<code>pass-budget</code>). Otherwise, no request passes because a decision is missing.</li>
+<li><strong>Restrictions stored during the wait:</strong> when a <code>BLOCK</code>, <code>ESCALATE</code> or <code>CHALLENGE</code> is stored for the agent, it applies to the waiting requests immediately.</li>
+<li><strong>Failure of decision merging:</strong> a failure is not treated as a decision, and each request is analyzed separately.</li>
+</ul>
+<div class="note warn"><b><code>wait</code> also applies to users' requests</b><p>Even when decision merging is disabled, every synchronous request that waits for a decision waits at most <code>wait</code> (default 40 seconds). Reducing the value for agents also affects users' synchronous requests.</p></div>
 <table>
-  <thead><tr><th>Expression</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>agentRequestConfirmed()</code></td><td>Whether the accountable person confirmed this very request (<code>true</code> only for an agent's request)</td></tr>
-    <tr><td><code>agentCallsInLastMinuteAtMost(n)</code></td><td>Whether this delegation made at most n requests in the last minute, this one included; <code>true</code> for a person and when nothing counted them</td></tr>
-  </tbody>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.agent.flight.enabled</code></td><td><code>true</code> (<code>false</code> in 0.3.0)</td><td>Whether decision merging for agents is enabled. With <code>false</code>, each request is analyzed separately.</td><td>Set it to <code>false</code> to analyze every request. In 0.3.0, set it to <code>true</code> when bursts of the same request cause many model calls.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.flight.max-in-flight-analyses</code></td><td><code>3</code></td><td>Maximum number of concurrent analyses for one agent.</td><td>Adjust it to the throughput of the model.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.flight.queue-capacity</code></td><td><code>20</code></td><td>Number of requests that can wait when the concurrent-analysis limit is reached.</td><td>Adjust it when <code>429</code> responses are frequent.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.flight.wait</code></td><td><code>40s</code></td><td>Maximum time that a synchronous request waits for a decision. Beyond it, an agent receives <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>, and a user's request is treated as step-up (<code>CHALLENGE</code>) for that request only.</td><td>Increase it for models that take longer to decide, including Layer 2 analysis.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.flight.pass-budget</code></td><td><code>3</code></td><td>Number of an agent's requests that can pass before the first decision. With <code>0</code>, none pass.</td><td>Set it to <code>0</code> to make every request wait for the first decision.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.flight.pass-families</code></td><td><code>[READ]</code></td><td>Operation types of an agent that can pass before the first decision. It applies only to resources that your application declared not sensitive.</td><td>Change it to adjust the operation types that can pass before the first decision.</td></tr>
+</tbody>
 </table>
-<p>The delegation expressions are in <a href="delegation.html#expressions">Delegation and Objective Contracts</a>.</p>
 
-<h2 id="record">Decision records and tamper checks</h2>
-<p>Each decision leaves one decision record in the audit log (<code>ctxa_audit_log</code>, category <code>SECURITY_DECISION</code>). For a person's request the agent and delegation fields are empty.</p>
+<h2 id="ownership">Behavior by mode</h2>
+<p>The agent request gate, sponsor confirmation, suspension, call limits and scope narrowing work in both security modes. The differences are where they run and how tokens are controlled.</p>
 <table>
-  <thead><tr><th>Field</th><th>Content</th></tr></thead>
-  <tbody>
-    <tr><td>Subject</td><td>The subject kind, the agent, the delegator, the delegation id</td></tr>
-    <tr><td>Operation asked for</td><td>The request's action family</td></tr>
-    <tr><td>Risk facts</td><td>The reason codes the decision cited, with their fact IDs</td></tr>
-    <tr><td>Enforcement</td><td>The response enforced and why. The outcome is <code>APPLIED</code>, <code>KEPT_STRICTER</code> (a stricter response already in force was kept), <code>OBSERVED_ONLY</code> (recorded only, in a mode that does not enforce) or <code>DISCARDED</code> (the processing lost ownership and the result was dropped)</td></tr>
-    <tr><td>Request context hash</td><td>The SHA-256 of the time, tenant, user, agent, delegation, operation, method, path, target, requested items and argument summary</td></tr>
-  </tbody>
+<thead><tr><th>Control</th><th><code>SANDBOX</code> (your application handles sign-in, default)</th><th><code>FULL</code> (CONTEXA handles sign-in)</th></tr></thead>
+<tbody>
+<tr><td>Where the agent request gate runs</td><td>After the application's Spring Security chain and its other servlet filters, and after the authentication bridge adds the delegation stamp</td><td>Inside the security chain that CONTEXA creates</td></tr>
+<tr><td>Applying stored decisions (<code>BLOCK</code>, <code>CHALLENGE</code>, <code>ESCALATE</code>)</td><td>URL requests (request-time filters after the application's security chain and all of its servlet filters) and <code>@Protectable</code></td><td>URL requests (request-time filters inside the CONTEXA chain) and <code>@Protectable</code></td></tr>
+<tr><td>Immediate decision of requests without a decision, limits on reusing an allow, decision merging</td><td>Works (<code>@Protectable</code>)</td><td>Works</td></tr>
+<tr><td>Suspension after a block (delegation revocation, token revocation, notice)</td><td>Works. Tokens are revoked only with an <code>AgentTokenRevoker</code> bean</td><td>Works</td></tr>
+<tr><td>Sponsor confirmation (step-up decision, ended delegation)</td><td>Works. The response is <code>403</code> <code>AGENT_CONFIRMATION_REQUIRED</code> with the confirmation status URL</td><td>Works</td></tr>
+<tr><td>Refusing revoked delegations, call limits, denial-rate alarm, refusing requests outside a narrowed scope</td><td>Works</td><td>Works</td></tr>
+<tr><td>Expression <code>agentRequestConfirmed()</code></td><td><code>@Protectable</code> method policies, and URL policies in the CONTEXA filter position after the application's chain. Not available in <a href="#expressions">URL policies evaluated with <code>.access(...)</code></a></td><td><code>@Protectable</code> method policies and URL policies</td></tr>
+<tr><td>Refusing the token of a suspended agent</td><td>Handled by your application's resource server</td><td>CONTEXA resource server and authorization server</td></tr>
+<tr><td>Evaluation with the delegator's authority</td><td>Method policies, and URL policies in the CONTEXA filter position after the application's chain</td><td>URL policies and method policies</td></tr>
+</tbody>
 </table>
-<p>With a signer (the signing key of <a href="../architecture/evidence.html#integrity">sealed evidence</a>), decision records are chained in the order they are saved: each record's fields and the previous record's hash are hashed together with SHA-256 and signed. The admin console's security event log shows the check result of each record.</p>
+<p>Select the security mode <code>FULL</code> with <code>@EnableAISecurity(mode = SecurityMode.FULL)</code>. Authentication ownership (<code>HOST_OWNED</code>, <code>CONTEXA_OWNED</code>) is a separate setting and does not affect whether these controls are enabled.</p>
+<h3 id="shadow">Behavior by operating mode</h3>
+<p>Outside <code>ENFORCE</code>, the agent request gate only records and passes the request. This covers <code>SHADOW</code>, <code>DISABLED</code> (including its previous name <code>OBSERVE</code>) and <code>contexa.security.zerotrust.enabled=false</code>.</p>
+<ul>
+<li><strong>Recorded only:</strong> ended delegations, narrowed scopes, call limits and the evaluation with the delegator's authority.</li>
+<li><strong>Stored step-up decisions:</strong> from the release after 0.3.0, they are only recorded. In 0.3.0, the request still waits for sponsor confirmation.</li>
+</ul>
+<h3 id="operations">Multiple instances and stores</h3>
+<p>From the release after 0.3.0, in distributed mode (<code>contexa.infrastructure.mode: distributed</code>), all instances share the following state in Redis. In standalone mode and in 0.3.0, each instance keeps it separately in memory.</p>
 <table>
-  <thead><tr><th>Result</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>VERIFIED</code></td><td>As sealed</td></tr>
-    <tr><td><code>MISMATCH</code></td><td>A field changed, the hash was computed again so the signature fails, a record in the middle of the chain was removed, or the seal of a record was removed while older sealed records are kept</td></tr>
-    <tr><td><code>UNVERIFIABLE</code></td><td>Written before records were sealed, or signed with a key no longer held (for example a temporary key before a restart)</td></tr>
-  </tbody>
+<thead><tr><th>Shared state</th><th>Store bean</th></tr></thead>
+<tbody>
+<tr><td>Call counts, denial-rate windows, alarm reporting intervals</td><td><code>AgentCallGuardStore</code></td></tr>
+<tr><td>Basis for reusing an allow</td><td><code>AgentAllowReuseStore</code></td></tr>
+<tr><td>Decision-merging state (running analyses, concurrent-analysis limit, queue, budget before the first decision)</td><td><code>AgentDecisionFlightsStore</code></td></tr>
+</tbody>
 </table>
-<p>The oldest records removed by the audit log retention (default 90 days, <a href="../iam/admin.html#system-settings">System Settings</a>) do not count as <code>MISMATCH</code>.</p>
-<p>A decision record keeps the time of its event, and the save does not write it again, so the record is verified as it was sealed. A decision record saved before this was fixed had its time written again by the save and stays <code>MISMATCH</code>; it is not sealed again, so that a mismatch keeps meaning a record was altered (<a href="../../install/troubleshooting.html#old-records-mismatch">Old decision records mismatch after an upgrade</a>).</p>
+<p>The limit on decisions for new contexts is shared as well. In 0.3.0, each instance counts the call limits separately and merges only the decisions of its own requests.</p>
+<div class="note warn"><b>Stores and the suspension service in production</b><ul>
+<li><strong>CONTEXA database:</strong> the registry, confirmations, narrowed scopes and notices are deleted at restart when they are stored in memory. Use the CONTEXA database in production.</li>
+<li><strong>Suspension service (<code>AgentContainmentService</code>):</strong> without it, suspension after a block and scope narrowing do not work, and the suspension API responds with <code>503</code>. <code>contexa.autonomous.enabled: false</code> does not produce this state. It disables all of CONTEXA.</li>
+</ul></div>
+<details class="more"><summary>Consistent keys across instances<small><code>ZeroTrustUserKey</code>, <code>contexa.security.query-reference-key</code></small></summary><div>
+<ul>
+<li>Distributed keys are normalized to lower case (<code>ZeroTrustUserKey</code>).</li>
+<li>For sensitive resources with a query string, all instances compute the same query reference hash with a cluster-shared key (<code>contexa.security.query-reference-key</code>). If the key is not set, it is synchronized automatically with Redis <code>SETNX</code>.</li>
+</ul>
+</div></details>
 
-<h2 id="console">Console screens and APIs</h2>
+<h2 id="console">Admin console and decision records</h2>
 <table>
-  <thead><tr><th>Screen or API</th><th>Path</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td>Agent list, detail, registration</td><td><code>/contexa/admin/agents</code> (<code>/detail</code>, <code>/new</code>)</td><td>Registry, status, delegations, decision records</td></tr>
-    <tr><td>Agent stops tab</td><td><code>/contexa/admin/blacklist/agents</code></td><td>Stopped agents and delegations, release, kill switch</td></tr>
-    <tr><td>Confirmation page</td><td><code>/contexa/agent-confirmations</code></td><td>My confirmations and notices; approve, refuse, report; release my stopped agents (reason required)</td></tr>
-    <tr><td>Learning control API</td><td><code>/contexa/admin/api/agents/learning</code></td><td><code>QUARANTINE</code> (kept but never read, nothing more learned), <code>RELEASE</code> or <code>REMOVE</code> the learning of an agent or of one delegation. Other agents' and people's learning is never touched</td></tr>
-  </tbody>
+<thead><tr><th>Screen or API</th><th>Path</th><th>Function</th></tr></thead>
+<tbody>
+<tr><td>Agent list, detail, registration</td><td><code>/contexa/admin/agents</code> (<code>/detail</code>, <code>/new</code>)</td><td>Shows the registry, status, delegations and decision records.</td></tr>
+<tr><td>Agent stops tab</td><td><code>/contexa/admin/blacklist/agents</code></td><td>Shows suspended agents and delegations, releases them, and runs the kill switch.</td></tr>
+<tr><td>Confirmation page</td><td><code>/contexa/agent-confirmations</code></td><td>Shows your own confirmation requests and notices, and lets you approve, refuse or report. You can also release the suspension of agents you sponsor; a reason is required.</td></tr>
+<tr><td>Learning control API</td><td><code>/contexa/admin/api/agents/learning</code></td><td>Applies one of the following to the learning of one agent or one delegation. The learning of other agents and users does not change.<ul><li><code>QUARANTINE</code>: keeps the learning, but does not use it and learns nothing more.</li><li><code>RELEASE</code>: ends the quarantine.</li><li><code>REMOVE</code>: deletes the learning.</li></ul></td></tr>
+</tbody>
 </table>
-<p>Stops, releases, confirmations and delegation records are all kept in the audit log (<code>AGENT_*</code> categories).</p>
+<p>Records of suspensions, releases, confirmations and delegations are all stored in the audit log (<code>AGENT_*</code> categories).</p>
+<h3 id="record">Decision records and tamper verification</h3>
+<p>Each decision stores one decision record in the audit log (<code>ctxa_audit_log</code>, category <code>SECURITY_DECISION</code>). With a signing key (<a href="../architecture/evidence.html#integrity">sealed evidence</a>), the records are linked in order and signed to detect tampering.</p>
+<table>
+<thead><tr><th>Verification result</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>VERIFIED</code></td><td>The record matches its sealed state.</td></tr>
+<tr><td><code>MISMATCH</code></td><td>One of the following applies.<ul><li>A field was changed.</li><li>The hash was computed again and the signature does not match.</li><li>A record in the middle of the linked records was deleted.</li><li>Only the seal of this record is missing while older sealed records exist.</li></ul></td></tr>
+<tr><td><code>UNVERIFIABLE</code></td><td>The record was written before sealing was applied, or the signing key is no longer held. An example is a restart after signing with a temporary key.</td></tr>
+</tbody>
+</table>
+<p>The security event log of the admin console shows the verification result of each record. When the audit log retention (default 90 days, <a href="../iam/admin.html#system-settings">system settings</a>) deletes the oldest records, this does not count as <code>MISMATCH</code>.</p>
+<details class="more"><summary>Fields of a decision record and the sealing method<small>Subject, applied result, request context hash, mismatch of records from before an upgrade</small></summary><div>
+<table>
+<thead><tr><th>Field</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td>Subject</td><td>The subject type, agent, delegator and delegation ID. For a user's request, the agent and delegation fields are empty.</td></tr>
+<tr><td>Requested operation</td><td>The operation type of the request.</td></tr>
+<tr><td>Risk facts</td><td>The reason codes that the decision cited, with the IDs of the facts.</td></tr>
+<tr><td>Enforcement</td><td>The applied response and its reason. The result is one of the following.<ul><li><code>APPLIED</code>: applied.</li><li><code>KEPT_STRICTER</code>: a stricter response existed and was kept.</li><li><code>OBSERVED_ONLY</code>: recorded only, because the operating mode does not enforce.</li><li><code>DISCARDED</code>: the processing lost its ownership and the result was discarded.</li></ul></td></tr>
+<tr><td>Request context hash</td><td>The SHA-256 of the time, tenant, user, agent, delegation, operation, method, path, target, item count and argument summary.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Sealing method:</strong> in the order of storage, the fields and the hash of the previous record are combined into a SHA-256 and signed.</li>
+<li><strong>Time of a record:</strong> it is the time of the event and is not changed when the record is stored.</li>
+<li><strong>Records from before the fix:</strong> an earlier version changed the time when it stored a record, so those records remain <code>MISMATCH</code>. They are not sealed again, so that <code>MISMATCH</code> keeps its meaning as evidence of tampering (<a href="../../install/troubleshooting.html#old-records-mismatch">seal mismatch of earlier decision records</a>).</li>
+</ul>
+</div></details>
 
 <h2 id="settings">Settings</h2>
-<p>All under <code>contexa.security.zerotrust.agent.</code> (except the last row).</p>
+<p>The settings for decision merging are in <a href="#flight">Decision merging</a>.</p>
 <table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change</th></tr></thead>
-  <tbody>
-    <tr><td><code>confirmation-timeout</code></td><td><code>15m</code></td><td>How long a confirmation is awaited, and how long an approval may be used</td><td>When accountable people need longer to answer, or waits should be shorter</td></tr>
-    <tr><td><code>confirmation-sweep-interval</code></td><td><code>1m</code></td><td>How often expired confirmations are swept</td><td>Rarely</td></tr>
-    <tr><td><code>confirmation-link-base-url</code></td><td>None</td><td>The absolute start of the link in notices</td><td>When notice links must be absolute (opened from mail)</td></tr>
-    <tr><td><code>confirmation-max-body-bytes</code></td><td><code>1048576</code></td><td>The largest body a confirmation is bound to</td><td>When requests that need confirmation carry bodies over 1 MB</td></tr>
-    <tr><td><code>scope-narrowing.enabled</code> / <code>.duration</code> / <code>.risk-threshold</code></td><td><code>true</code> / <code>1h</code> / <code>0.7</code></td><td>Scope narrowing</td><td>To fit the period or risk threshold to your work, or to turn it off</td></tr>
-    <tr><td><code>call-limit.enabled</code> / <code>.per-delegation-per-minute</code> / <code>.per-agent-per-minute</code> / <code>.on-exceed</code></td><td><code>true</code> / <code>120</code> / <code>600</code> / <code>THROTTLE</code></td><td>Call limits</td><td>When normal traffic nears the limits, or past them the agent should be stopped (STOP)</td></tr>
-    <tr><td><code>call-limit.per-delegator-per-minute</code></td><td><code>0</code> (off)</td><td>From the release after 0.3.0. The calls per minute of all delegated agents acting for one person together</td><td>When one person delegates to many agents at once</td></tr>
-    <tr><td><code>call-limit.estimated-cluster-nodes</code></td><td><code>1</code></td><td>From the release after 0.3.0. In distributed mode, while Redis cannot be reached, each instance applies the call limits divided by this number</td><td>To the number of instances you run</td></tr>
-    <tr><td><code>denial-alarm.enabled</code> / <code>.window</code> / <code>.min-requests</code> / <code>.rate</code></td><td><code>true</code> / <code>5m</code> / <code>10</code> / <code>0.5</code></td><td>Denial alarm</td><td>When alarms are too frequent or too rare</td></tr>
-    <tr><td><code>allow-reuse.max-requests</code> / <code>.max-distinct-resources</code> / <code>.sensitive-max-distinct-resources</code></td><td><code>10</code> / <code>3</code> / <code>1</code></td><td>How far an ALLOW is reused</td><td>To widen or narrow what one ALLOW answers (wider: fewer decisions, more risk)</td></tr>
-    <tr><td><code>flight.*</code></td><td>The table above</td><td>Decision merging</td><td>The table above</td></tr>
-    <tr><td><code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code></td><td><code>DECIDE_IN_PLACE</code></td><td>An agent request with no decision (<code>PROCEED</code>: as a person's)</td><td>When agent requests should go on while analysed, as a person's do (<code>PROCEED</code>)</td></tr>
-  </tbody>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.agent.confirmation-timeout</code></td><td><code>15m</code></td><td>Time to wait for the sponsor's response, and time within which an approval can be used.</td><td>Change it when sponsors need more time to respond or waits should be shorter.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.confirmation-link-base-url</code></td><td>None</td><td>Start of the absolute address for the links in notices to sponsors.</td><td>Set it to send links with an absolute address in notice mails.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.scope-narrowing.enabled</code></td><td><code>true</code></td><td>Whether scope narrowing for agents after a risky decision is enabled.</td><td>Set it to <code>false</code> when you do not use scope narrowing.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.scope-narrowing.duration</code></td><td><code>1h</code></td><td>Period for which the scope of an agent is narrowed.</td><td>Change it to adjust the period to your work.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.scope-narrowing.risk-threshold</code></td><td><code>0.7</code></td><td>Risk from which scope narrowing also applies to an allow decision.</td><td>Change it to adjust the risk threshold to your work.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.call-limit.enabled</code></td><td><code>true</code></td><td>Whether the call limits for agents are enabled.</td><td>Set it to <code>false</code> when you do not use call limits.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.call-limit.per-delegation-per-minute</code></td><td><code>120</code></td><td>Call limit per minute for one delegation.</td><td>Increase it when the normal call volume is close to the limit.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.call-limit.per-agent-per-minute</code></td><td><code>600</code></td><td>Total call limit per minute for one agent.</td><td>Increase it when the normal call volume is close to the limit.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.call-limit.per-delegator-per-minute</code> <em class="since">After 0.3.0</em></td><td><code>0</code> (disabled)</td><td>Call limit per minute for all delegated agents that act for one user.</td><td>Set it when one user delegates to several agents at the same time.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.call-limit.on-exceed</code></td><td><code>THROTTLE</code></td><td>Selects how an agent beyond the call limit is handled. <code>THROTTLE</code> responds with <code>429</code>, and <code>STOP</code> suspends the agent.</td><td>Set it to <code>STOP</code> to suspend agents that exceed a limit.</td></tr>
+<tr><td><code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code></td><td><code>DECIDE_IN_PLACE</code></td><td>Selects how an agent request without a decision is handled. <code>DECIDE_IN_PLACE</code> decides within the request, and <code>PROCEED</code> passes it as a user's request.</td><td>Set it to <code>PROCEED</code> to pass agent requests first and analyze them asynchronously.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Fine-tuning settings<small>Confirmation cleanup interval and body size, limits during a Redis outage, denial-rate alarm, reuse limits of an allow</small></summary><div>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.agent.confirmation-sweep-interval</code></td><td><code>1m</code></td><td>Interval at which expired confirmations are cleaned up.</td><td>Usually not changed.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.confirmation-max-body-bytes</code></td><td><code>1048576</code></td><td>Maximum body size, in bytes, to which sponsor confirmation can apply.</td><td>Increase it when requests that need confirmation have bodies over 1 MB.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.call-limit.estimated-cluster-nodes</code> <em class="since">After 0.3.0</em></td><td><code>1</code></td><td>Number of running instances. In distributed mode, while Redis cannot be reached, each instance applies the call limits divided by this number.</td><td>Set it to the number of instances you run.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.denial-alarm.enabled</code></td><td><code>true</code></td><td>Whether the denial-rate alarm for agents is enabled.</td><td>Set it to <code>false</code> when you do not use the alarm.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.denial-alarm.window</code></td><td><code>5m</code></td><td>Time over which the denial rate of an agent is counted.</td><td>Change it to adjust the frequency of alarms.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.denial-alarm.min-requests</code></td><td><code>10</code></td><td>Minimum number of requests for the denial-rate alarm.</td><td>Change it to adjust the frequency of alarms.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.denial-alarm.rate</code></td><td><code>0.5</code></td><td>Share of refusals that raises the alarm.</td><td>Change it to adjust the frequency of alarms.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.allow-reuse.max-requests</code></td><td><code>10</code></td><td>Maximum number of requests that can reuse one allow decision of an agent.</td><td>Change it to adjust the reuse of an allow. A higher value reduces the number of decisions and increases the risk.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.allow-reuse.max-distinct-resources</code></td><td><code>3</code></td><td>Maximum number of resources that can reuse one allow decision of an agent.</td><td>Change it to adjust the reuse of an allow.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.allow-reuse.sensitive-max-distinct-resources</code></td><td><code>1</code></td><td>Maximum number of sensitive resources that can reuse one allow decision of an agent.</td><td>Change it to adjust the reuse of an allow.</td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="request-limit-settings">Settings for request limits, enumeration detection and the model call budget</h3>
+<p>They are available from the release after 0.3.0. The behavior is described in <a href="#request-limits">Request limits, enumeration detection and model call budget</a>.</p>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.agent.ingress-rate-limit.enabled</code></td><td><code>false</code></td><td>Whether the request limits by IP address, agent, user and so on are enabled.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.enumeration.enabled</code></td><td><code>false</code></td><td>Whether the detection of requests that read paths one after another (enumeration detection) is enabled.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.llm-budget.enabled</code></td><td><code>false</code></td><td>Whether the model call budget is enabled.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Detailed settings of the request limits<small><code>window</code>, <code>limits</code>, <code>max-local-keys</code>, <code>estimated-cluster-nodes</code></small></summary><div>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.agent.ingress-rate-limit.window</code></td><td><code>1m</code></td><td>Time over which the request limits are counted (at least 1 second).</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.ingress-rate-limit.limits</code></td><td><ul><li><code>GLOBAL</code> 60000: all requests</li><li><code>IP</code> 1200: an IP address</li><li><code>CONFIRMATION_POLL</code> 120: an IP address on the confirmation API</li><li><code>AUTHZEN</code> 1200: an IP address on the AuthZEN API</li><li><code>AGENT</code> 600: an agent</li><li><code>DELEGATION</code> 120: a delegation</li><li><code>DELEGATOR_SWARM</code> 600: all agents that act for one user</li><li><code>PERSON</code> 600: a user</li><li><code>SERVICE_CLIENT</code> 1200: a service client</li></ul></td><td>Number of requests allowed within the window of the request limits, by type. A value of <code>0</code> or less disables that limit.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.ingress-rate-limit.max-local-keys</code></td><td><code>100000</code></td><td>Maximum number of subjects and addresses that one instance counts in memory (at least 1000).</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.ingress-rate-limit.estimated-cluster-nodes</code></td><td><code>1</code></td><td>Number of running instances. While Redis cannot be reached, each instance applies the request limits divided by this number.</td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>Detailed settings of enumeration detection<small><code>window</code>, thresholds for consecutive numbers and path counts, memory limits</small></summary><div>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.agent.enumeration.window</code></td><td><code>1m</code></td><td>Time over which enumeration detection counts paths.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.enumeration.min-sequential-steps</code></td><td><code>8</code></td><td>Number of paths with consecutive numbers that is detected as enumeration.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.enumeration.distinct-id-threshold</code></td><td><code>25</code></td><td>Number of distinct paths that is detected as enumeration. It must be met together with <code>min-not-found-or-denied-ratio</code>.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.enumeration.min-not-found-or-denied-ratio</code></td><td><code>0.4</code></td><td>Share of <code>403</code> and <code>404</code> responses that is detected as enumeration. It must be met together with <code>distinct-id-threshold</code>.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.enumeration.max-tracked-ids-per-subject</code></td><td><code>256</code></td><td>Maximum number of paths that enumeration detection stores for one subject.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.enumeration.max-tracked-subjects</code></td><td><code>20000</code></td><td>Maximum number of subjects that one instance stores in memory for enumeration detection.</td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>Detailed settings of the model call budget<small>Calls per minute, tokens per hour, cost per day, estimates per call</small></summary><div>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.agent.llm-budget.max-calls-per-minute</code></td><td><code>600</code></td><td>Calls per minute in the model call budget. For calls with a <code>tenantId</code>, it applies as the budget of that tenant. A value of <code>0</code> or less disables this cap.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.llm-budget.max-tokens-per-hour</code></td><td><code>2000000</code></td><td>Tokens per hour in the model call budget. <code>tenantId</code> and values of <code>0</code> or less are handled as in <code>max-calls-per-minute</code>.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.llm-budget.max-micro-dollars-per-day</code></td><td><code>10000000</code> (10 US dollars)</td><td>Cost per day in the model call budget, in millionths of a dollar. <code>tenantId</code> and values of <code>0</code> or less are handled as in <code>max-calls-per-minute</code>.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.llm-budget.default-estimated-tokens-per-call</code></td><td><code>2000</code></td><td>Estimated tokens added to the budget for each model call. Set it to the usual size of a call to your model.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.llm-budget.default-estimated-micro-dollars-per-call</code></td><td><code>500</code></td><td>Estimated cost added to the budget for each model call, in millionths of a dollar. Set it to the usual price of a call to your model.</td></tr>
+<tr><td><code>contexa.security.zerotrust.agent.llm-budget.estimated-cluster-nodes</code></td><td><code>1</code></td><td>Number of running instances. While Redis cannot be reached, each instance applies the model call budget divided by this number.</td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="extension">Extension points</h3>
+<table>
+<thead><tr><th>Bean</th><th>When to use it</th><th>Default behavior</th></tr></thead>
+<tbody>
+<tr><td><code>AgentNoticeChannel</code></td><td>To notify through a channel other than mail, such as chat, push or tickets</td><td>Sends mail if a mail sender exists, and otherwise shows the notice in the console only. The address is read from the CONTEXA account. From the release after 0.3.0, it is also read from a bridge user of <code>SANDBOX + HOST_OWNED</code>, and synthetic email domains are excluded.</td></tr>
+<tr><td><code>AgentTokenRevoker</code></td><td>To revoke the tokens of an external authorization server at suspension</td><td>With the CONTEXA authorization server, revokes them there. Otherwise nothing is revoked, and only suspension and <code>BLOCK</code> control the agent.</td></tr>
+<tr><td><code>AgentConfirmationAuthorizer</code></td><td>To store approvals in your application's authorization server</td><td>Uses a grant of the CONTEXA authorization server, and without one signs with the evidence signing key.</td></tr>
+<tr><td><code>AgentScopeNarrower</code> / <code>AgentScopeStore</code></td><td>To change the rule or the store of scope narrowing</td><td>Allows only reading for 1 hour. Stores the scope through JDBC or in memory.</td></tr>
+<tr><td><code>AgentConfirmationStore</code> / <code>AgentNoticeStore</code></td><td>To change the store of confirmations and notices</td><td>Stores them through JDBC (the <code>ctxa_agent_confirmation</code> and <code>ctxa_agent_notice</code> tables) or in memory.</td></tr>
+<tr><td><code>AgentCallGuardStore</code> / <code>AgentAllowReuseStore</code> / <code>AgentDecisionFlightsStore</code> <em class="since">After 0.3.0</em></td><td>To keep the state of call limits, allow reuse or decision merging in another store</td><td>Uses memory in standalone mode and Redis in distributed mode. During a Redis outage, local memory is used instead.</td></tr>
+</tbody>
 </table>
 
-<h3 id="request-limit-settings">Settings of the request limits, enumeration detection and the model call budget</h3>
-<p>From the release after 0.3.0, also under <code>contexa.security.zerotrust.agent.</code>. What they do is in <a href="#request-limits">Request limits, enumeration detection, model call budget</a>.</p>
-<table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>ingress-rate-limit.enabled</code> / <code>.window</code></td><td><code>false</code> / <code>1m</code></td><td>Turns the request limits on / the time the requests are counted over (at least 1 second)</td></tr>
-    <tr><td><code>ingress-rate-limit.limits.*</code></td><td><code>GLOBAL</code> 60000, <code>IP</code> 1200, <code>CONFIRMATION_POLL</code> 120, <code>AUTHZEN</code> 1200, <code>AGENT</code> 600, <code>DELEGATION</code> 120, <code>DELEGATOR_SWARM</code> 600, <code>PERSON</code> 600, <code>SERVICE_CLIENT</code> 1200</td><td>Requests per <code>window</code> of each limit, in the order of the table above. <code>0</code> or less turns that limit off</td></tr>
-    <tr><td><code>ingress-rate-limit.max-local-keys</code></td><td><code>100000</code></td><td>How many subjects and addresses one instance counts in memory (at least 1000)</td></tr>
-    <tr><td><code>enumeration.enabled</code> / <code>.window</code></td><td><code>false</code> / <code>1m</code></td><td>Turns enumeration detection on / the time the paths are counted over</td></tr>
-    <tr><td><code>enumeration.min-sequential-steps</code></td><td><code>8</code></td><td>Paths with consecutive numbers that are flagged</td></tr>
-    <tr><td><code>enumeration.distinct-id-threshold</code> / <code>.min-not-found-or-denied-ratio</code></td><td><code>25</code> / <code>0.4</code></td><td>Distinct paths, and the share of <code>403</code> and <code>404</code> answers, that are flagged together</td></tr>
-    <tr><td><code>enumeration.max-tracked-ids-per-subject</code> / <code>.max-tracked-subjects</code></td><td><code>256</code> / <code>20000</code></td><td>How many paths are kept for one subject, and how many subjects one instance keeps in memory</td></tr>
-    <tr><td><code>llm-budget.enabled</code></td><td><code>false</code></td><td>Turns the model call budget on</td></tr>
-    <tr><td><code>llm-budget.max-calls-per-minute</code> / <code>.max-tokens-per-hour</code> / <code>.max-micro-dollars-per-day</code></td><td><code>600</code> / <code>2000000</code> / <code>10000000</code> (10 US dollars)</td><td>The budget of all calls together (of that tenant for calls with a <code>tenantId</code>). <code>0</code> or less turns that cap off</td></tr>
-    <tr><td><code>llm-budget.default-estimated-tokens-per-call</code> / <code>.default-estimated-micro-dollars-per-call</code></td><td><code>2000</code> / <code>500</code></td><td>The estimate counted for each call. Set them to the usual size and price of a call to your model</td></tr>
-    <tr><td><code>ingress-rate-limit.estimated-cluster-nodes</code> / <code>llm-budget.estimated-cluster-nodes</code></td><td><code>1</code> / <code>1</code></td><td>The number of instances you run. While Redis cannot be reached, each instance uses the limit divided by it</td></tr>
-  </tbody>
-</table>
-
-<h2 id="extension">Extension points</h2>
-<table>
-  <thead><tr><th>Bean</th><th>When you need it</th><th>Default</th></tr></thead>
-  <tbody>
-    <tr><td><code>AgentNoticeChannel</code></td><td>To notify through chat, push or tickets instead of mail</td><td>Mail when a mail sender exists, else kept in the console only. The address is that of the CONTEXA account; from the release after 0.3.0 also that of a <code>SANDBOX + HOST_OWNED</code> bridge user, and synthetic email domains are ignored</td></tr>
-    <tr><td><code>AgentTokenRevoker</code></td><td>To revoke an external authorization server's tokens on a stop</td><td>With CONTEXA's authorization server it revokes there; otherwise nothing is revoked (stop and BLOCK are relied on)</td></tr>
-    <tr><td><code>AgentConfirmationAuthorizer</code></td><td>To keep approvals in your authorization server</td><td>A CONTEXA authorization server grant, else a signature with the evidence signing key</td></tr>
-    <tr><td><code>AgentScopeNarrower</code> / <code>AgentScopeStore</code></td><td>To narrow differently or store elsewhere</td><td>Read only for 1 hour / JDBC or memory</td></tr>
-    <tr><td><code>AgentConfirmationStore</code> / <code>AgentNoticeStore</code></td><td>To change the store</td><td>JDBC (<code>ctxa_agent_confirmation</code> and <code>ctxa_agent_notice</code> tables) or memory</td></tr>
-    <tr><td><code>AgentCallGuardStore</code> / <code>AgentAllowReuseStore</code> / <code>AgentDecisionFlightsStore</code></td><td>To keep call limits, ALLOW reuse or decision-merging state in another store</td><td>From the release after 0.3.0. Memory in standalone mode, Redis in distributed mode (with local fallback on outage)</td></tr>
-  </tbody>
-</table>
-
-<h2 id="operations">Operations notes</h2>
+<h2 id="summary">Summary</h2>
 <ul>
-  <li><strong>Several instances:</strong> from the release after 0.3.0, in distributed mode (<code>contexa.infrastructure.mode: distributed</code>), call limits, denial-rate windows, ALLOW reuse, decision-merging state and the new-context decision limit are all shared across instances via Redis, with lower-cased keys (<code>ZeroTrustUserKey</code>) and a cluster-shared query-reference key (<code>contexa.security.query-reference-key</code> or Redis <code>SETNX</code> auto-sync) keeping hashes consistent across nodes. In 0.3.0 each instance keeps these in its own memory. In-memory registries and confirmation/scope stores are lost on restart, so use the CONTEXA database in production.</li>
-  <li><strong>Without the stop service (<code>AgentContainmentService</code>)</strong> there is no stop after a BLOCK and no narrowing, and the stop API answers <code>503</code>. <code>contexa.autonomous.enabled: false</code> does not produce this state; it turns all of CONTEXA off.</li>
-  <li>An agent's decision is the model's; the engine only computes facts (<a href="../architecture/decision-engine.html">Decision Engine</a>).</li>
+<li>The sponsor confirms an agent's request that received a step-up decision, and the approval is used by that request only once.</li>
+<li>A block suspends only that agent. An administrator or the sponsor releases it, and only an administrator can release the kill switch.</li>
+<li>The AI model decides on an agent's requests, and the engine only computes facts (<a href="../architecture/decision-engine.html">Decision Engine</a>).</li>
+</ul>
+
+<h2 id="menu">Related documents</h2>
+<ul class="links">
+<li><a href="overview.html">Agents as Security Subjects</a><span>Identifying and registering agents, and where decisions are stored</span></li>
+<li><a href="delegation.html">Delegation and Objective Contracts</a><span>Recording the delegated scope and the criteria for drift</span></li>
+<li><a href="../architecture/zero-trust-flow.html">Request Processing and Decision Flow</a><span>The whole process of deciding and applying, including users' requests</span></li>
 </ul>
