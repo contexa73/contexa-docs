@@ -1,33 +1,35 @@
 <h1>Adaptive MFA</h1>
-  <p class="lead">How to turn on an MFA flow that asks for second factors (an emailed one-time code, a passkey) after the primary login (form or REST). It covers what decides whether MFA is needed, the pages and addresses, the response formats, extra verification after login, the JavaScript SDK and the settings.</p>
+<p class="lead">Multi-factor authentication (MFA) that checks a one-time code sent by mail or a passkey after the primary login. Based on the decision stored for the user, it requires MFA or blocks the login, and it requires MFA again when a risk is detected after login.</p>
+<div class="learn"><b>What this page covers</b><ul><li>When MFA is required and what decides it</li><li>How to configure second factors, pages and flows</li><li>Response formats and the JavaScript SDK</li></ul></div>
+<div class="note"><b>This page applies to the security mode <code>FULL</code></b><p>With the default security mode <code>SANDBOX</code>, the application handles login, and no CONTEXA MFA flow is created for its users. A step-up decision is handled by <a href="zero-trust-filters.html#host-step-up">the step-up under <code>SANDBOX</code></a>. To pass the result of an existing login and MFA to CONTEXA, see <a href="../common/bridge.html#mfa">Passing MFA and the sign-in method</a>.</p></div>
 
-<div class="note">
-  <strong>This is a feature of <code>FULL</code> (its main flow), where CONTEXA handles login.</strong> In the default <code>SANDBOX</code>, your application's Spring Security handles your users' login, and the default configuration builds no CONTEXA MFA flow for them; a CHALLENGE is answered by CONTEXA's verification-only step-up instead (<a href="zero-trust-filters.html#host-step-up">The step-up under SANDBOX</a>). To keep your application's own login and MFA and tell CONTEXA the result, see <a href="../common/bridge.html#mfa">Connecting Your Existing Login</a>. With <code>@EnableAISecurity(mode = SecurityMode.FULL)</code> and no <code>PlatformConfig</code> defined, one MFA flow (form + passkey + one-time code) is on by default. CONTEXA's administrators of the console (<code>/contexa/admin</code>) sign in apart from your application's users on the admin flow in the three combinations other than <code>FULL</code> + <code>CONTEXA_OWNED</code> (<code>SANDBOX</code> included), and that flow is a CONTEXA MFA too, asking for a passkey or a code by mail after the password.
-</div>
-
-<div class="note">
-  <strong>Terms on this page.</strong> <strong>MFA</strong> (multi-factor authentication) is a login that asks for one or more checks after the password. The <strong>primary login</strong> is the first login, by form or REST, and a <strong>second factor</strong> is a method checked after it (an emailed one-time code or a passkey). The <strong>MFA policy</strong> is the rule that decides whether this login needs MFA, and an <strong>evaluator</strong> is the code that computes that rule. A <strong>challenge</strong> (<code>CHALLENGE</code>) is the CONTEXA decision "ask for more authentication", and <strong>step-up</strong> is asking a user who is already logged in for MFA again. The <strong>SDK</strong> is the JavaScript library a page uses to call the MFA server addresses. Terms such as flow, chain and state are in <a href="authentication.html">Login Methods</a>.
-</div>
-
-<h2 id="overview">Overview</h2>
-<p>When the primary login succeeds, the MFA policy decides whether this user needs MFA. If so, CONTEXA opens the page of the first second factor right away, and the user can pick a remaining factor with "another method". The login finishes once the required number of factors is done.</p>
+<h2 id="overview">When MFA is required</h2>
+<p>CONTEXA requires MFA at a new login, and when a signed-in user receives a step-up decision.</p>
+<table>
+<thead><tr><th>Time</th><th>Condition</th><th>How it starts</th><th>After completion</th></tr></thead>
+<tbody>
+<tr><td>New login</td><td>The primary login succeeds and the <a href="#policy">MFA policy</a> decides that MFA is needed</td><td>The page of the first second factor opens automatically</td><td>The login completes</td></tr>
+<tr><td>Request after login<br>(<a href="#step-up">Step-up after login</a>)</td><td>The stored decision is <span class="st challenge">step-up</span></td><td>The request is stopped, and MFA starts from a notice page or a 401 response</td><td>The decision changes to allow</td></tr>
+</tbody>
+</table>
 <figure class="dia">
-  <figcaption><strong>The four outcomes of the MFA policy after the primary login</strong>The policy looks at the Zero Trust decision stored for this user (<a href="#policy">Policy</a>).</figcaption>
-  <ol class="flow">
-    <li class="request"><b>Primary login</b><span><code>POST /mfa/login</code> (form) or <code>POST /api/mfa/login</code> (REST)</span></li>
-    <li><small>CONTEXA</small><b>MFA policy decision</b><span>MFA policy provider (<code>MfaPolicyProvider</code>) and evaluators</span></li>
-  </ol>
-  <p class="then">Depending on the decision</p>
-  <ul class="outcomes">
-    <li class="allow"><b>No MFA needed</b><span>Login completes at once</span></li>
-    <li class="challenge"><b>MFA needed</b><span>The first factor's page opens automatically</span></li>
-    <li class="block"><b>Blocked</b><span>403 <code>AUTHENTICATION_BLOCKED</code></span></li>
-    <li class="escalate"><b>Held for review</b><span>The same response as blocked (403)</span></li>
-  </ul>
+<figcaption><strong>Outcomes of a new login</strong>After the primary login succeeds, the decision of the MFA policy leads to one of four outcomes.</figcaption>
+<ol class="flow">
+<li class="request"><b>Primary login</b><span><code>POST /mfa/login</code> (form) or <code>POST /api/mfa/login</code> (REST)</span></li>
+<li class="contexa"><b>Decision of the MFA policy</b><span>MFA policy provider (<code>MfaPolicyProvider</code>) and evaluators</span></li>
+</ol>
+<p class="then">Depending on the decision</p>
+<ul class="outcomes">
+<li class="challenge"><b>MFA needed</b><span>The page of the first factor opens automatically</span></li>
+<li class="allow"><b>MFA not needed</b><span>The login completes immediately</span></li>
+<li class="escalate"><b>Held for review</b><span>Same response as block (403)</span></li>
+<li class="block"><b>Blocked</b><span>403 <code>AUTHENTICATION_BLOCKED</code></span></li>
+</ul>
 </figure>
-<p>There are two second factors: an emailed <strong>one-time code</strong> (<code>.ott()</code>) and a <strong>passkey</strong> (<code>.passkey()</code>). There is no authenticator app code (TOTP) or text message (SMS) factor.</p>
+<p>There are two second factors: a <strong>one-time code</strong> sent by mail (<code>.ott()</code>) and a <strong>passkey</strong> (<code>.passkey()</code>). Authenticator application codes (TOTP) and text messages (SMS) are not provided.</p>
 
-<h2 id="quick-start">The simplest MFA</h2>
+<h2 id="quick-start">Basic configuration</h2>
+<p>With <code>@EnableAISecurity(mode = SecurityMode.FULL)</code> and no <code>PlatformConfig</code> defined, one MFA flow is enabled by default. It consists of form login, a passkey and a one-time code. To configure it yourself, write the following.</p>
 <pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
@@ -36,136 +38,96 @@
         .session(Customizer.withDefaults())
         .build();</code></pre>
 <ul>
-  <li>CONTEXA generates the login page <code>GET /mfa/login</code> and the factor pages. The primary login is processed at <code>POST /mfa/login</code>.</li>
-  <li>The flow is named <code>mfa</code>, its default order is 200, and the chain bean is named like <code>contexamfaSecurityFilterChain1</code> (the number counts across all flows).</li>
-  <li>The primary login is one of <code>formLogin</code> and <code>restLogin</code> (<code>.primaryAuthentication(...)</code> is required).</li>
-  <li>Without any second factor, startup fails. Calling <code>.form()</code> or <code>.rest()</code> inside <code>.mfa()</code> throws <code>UnsupportedOperationException</code>. Writing the same factor twice (two <code>.ott(...)</code> calls, for example) stops the application from starting.</li>
+<li><strong>Pages:</strong> CONTEXA generates the login page <code>GET /mfa/login</code> and the page of each factor. The primary login is processed at <code>POST /mfa/login</code>.</li>
+<li><strong>Primary login (required):</strong> set either <code>formLogin</code> or <code>restLogin</code> in <code>.primaryAuthentication(...)</code>.</li>
+<li><strong>Second factor (required):</strong> set at least one. Startup stops when there is no factor or when the same factor is set twice.</li>
+<li><strong>Name and order:</strong> the flow is named <code>mfa</code>, and its default <code>order</code> is 200. The chain bean has a name such as <code>contexamfaSecurityFilterChain1</code>, where the number is counted across all flows.</li>
+<li><strong>Methods that cannot be used:</strong> calling <code>.form()</code> or <code>.rest()</code> inside <code>.mfa()</code> throws <code>UnsupportedOperationException</code>.</li>
 </ul>
-<div class="note warn">
-  <strong>The one-time code factor needs mail settings.</strong> The code is sent with Spring mail (<code>spring.mail.*</code>); without a mail sender, issuing a code fails as <code>contexa.auth.ott.fail-on-email-error</code> (default <code>true</code>) says. A code inside MFA has 6 digits and is valid for <code>contexa.auth.mfa.otp-token-validity-seconds</code> (default 300 seconds). To one address only one mail goes out per <code>contexa.auth.mfa.email-resend-interval-seconds</code> (default 120 seconds), so a request inside that time uses the code received earlier. With a development profile the code is also written to the log (<a href="authentication.html#ott">One-time code</a>).
-</div>
-<h3 id="mfa-verify">Checking it</h3>
-<ul>
-  <li>Opening a protected address goes to the <code>/mfa/login</code> page.</li>
-  <li>After the primary login, if MFA is needed, the first factor's page opens (for example <code>/mfa/challenge/passkey</code>). A user logging in for the first time has no stored decision and goes through MFA.</li>
-</ul>
+<div class="note warn"><b>One-time codes require a mail server</b><ul>
+<li>Codes are sent with Spring mail (<code>spring.mail.*</code>). Without a mail sender, issuing a code fails according to <code>contexa.auth.ott.fail-on-email-error</code> (default <code>true</code>).</li>
+<li>With a development profile, the code is also written to the log (<a href="authentication.html#ott">One-time code</a>).</li>
+<li>A code of an MFA has 6 digits and is valid for 300 seconds by default. Only one mail per 120 seconds (default) is sent to the same address, so a request within that time uses the code received earlier (<a href="#settings">Key settings</a>).</li>
+</ul></div>
+<h3 id="mfa-verify">Verifying the behavior</h3>
+<ol>
+<li>Opening a protected address redirects to the <code>/mfa/login</code> page.</li>
+<li>After the primary login succeeds, the page of the first factor opens (for example <code>/mfa/challenge/passkey</code>). A user who signs in for the first time has no stored decision and goes through MFA.</li>
+</ol>
 
-<h2 id="factors">Second factors and how many are required</h2>
-<p>The primary login is number 0 and second factors are 1, 2, … in the order written. <code>requiredFactors(n)</code> sets how many factors must be completed.</p>
+<h2 id="factors">Second factors and required number</h2>
+<p>By default, all registered factors must be verified. <code>requiredFactors(n)</code> sets how many factors must be verified. Factors are numbered 1, 2 and so on in the order in which they are set, and the primary login is number 0.</p>
 <table>
-  <thead><tr><th><code>requiredFactors</code></th><th>Behavior</th></tr></thead>
-  <tbody>
-    <tr><td>Not set</td><td>Every registered factor must be completed</td></tr>
-    <tr><td>1</td><td>Any one factor. The first factor opens automatically, and the "another method" link lets the user pick a remaining one (completed factors drop out of the list)</td></tr>
-    <tr><td>N</td><td>N factors must be completed. When one is done, the next follows automatically</td></tr>
-    <tr><td>More than the factors</td><td>Can never complete. It is not checked at startup, so take care. The exception: when the passkey library (webauthn4j) is missing, the passkey factor is left out, and the remaining factors cannot reach the count, the application does not start</td></tr>
-  </tbody>
+<thead><tr><th><code>requiredFactors</code></th><th>Behavior</th></tr></thead>
+<tbody>
+<tr><td>Not set</td><td>All registered factors are verified.</td></tr>
+<tr><td>1</td><td>Only one factor is verified. The page of the first factor opens automatically, and the "another method" link allows the user to select a remaining one. Completed factors are removed from the list.</td></tr>
+<tr><td>N</td><td>N factors are verified. When one is completed, the next one starts automatically.</td></tr>
+<tr><td>More than the registered factors</td><td>The login cannot be completed. This is not checked at startup, so verify the value yourself.</td></tr>
+</tbody>
 </table>
+<p>The following configuration requires a passkey first and allows users without a passkey to authenticate with a one-time code.</p>
 <pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
                 .passkey(Customizer.withDefaults())
                 .ott(Customizer.withDefaults())
-                .requiredFactors(1))   // passkey first; devices without one use the one-time code
+                .requiredFactors(1))   // the passkey is shown first; a device without one uses the one-time code
         .session(Customizer.withDefaults())
         .build();</code></pre>
-
-<p><strong>A passkey of another account.</strong> From the release after 0.3.0 a passkey step takes only a passkey of the account that is signing in or verifying. A passkey of another account is refused with 401 before anything is kept, and the attempt counts as a failed factor.</p>
-
-<h2 id="pages">Pages and addresses</h2>
-<table>
-  <thead><tr><th>Page · address</th><th>Default</th><th>Setting</th></tr></thead>
-  <tbody>
-    <tr><td>Primary login page and processing (form)</td><td><code>/mfa/login</code></td><td><code>contexa.auth.urls.primary.form-login-page</code> · <code>form-login-processing</code></td></tr>
-    <tr><td>Primary login processing (REST)</td><td><code>/api/mfa/login</code></td><td><code>contexa.auth.urls.primary.rest-login-processing</code></td></tr>
-    <tr><td>Factor selection page</td><td><code>/mfa/select-factor</code></td><td><code>contexa.auth.urls.mfa.select-factor</code></td></tr>
-    <tr><td>One-time code request page</td><td><code>/mfa/ott/request-code-ui</code></td><td><code>contexa.auth.urls.factors.ott.request-code-ui</code></td></tr>
-    <tr><td>One-time code issuing</td><td><code>POST /mfa/ott/generate-code</code></td><td><code>contexa.auth.urls.factors.ott.code-generation</code></td></tr>
-    <tr><td>One-time code entry page</td><td><code>/mfa/challenge/ott</code></td><td><code>contexa.auth.urls.factors.ott.challenge-ui</code></td></tr>
-    <tr><td>One-time code check</td><td><code>POST /login/mfa-ott</code></td><td><code>contexa.auth.urls.factors.ott.login-processing</code></td></tr>
-    <tr><td>Passkey page</td><td><code>/mfa/challenge/passkey</code></td><td><code>contexa.auth.urls.factors.passkey.challenge-ui</code></td></tr>
-    <tr><td>Passkey check</td><td><code>POST /login/mfa-webauthn</code></td><td><code>contexa.auth.urls.factors.passkey.login-processing</code></td></tr>
-  </tbody>
-</table>
-<figure class="dia">
-  <figcaption><strong>Page moves per factor</strong>It starts from the factor opened after the primary login; the selection page switches to another factor.</figcaption>
-  <div class="compare">
-    <div><b>One-time code</b><ul><li>Request page <code>/mfa/ott/request-code-ui</code></li><li>Issue the code <code>POST /mfa/ott/generate-code</code> → email</li><li>Entry page <code>/mfa/challenge/ott</code></li><li>Check <code>POST /login/mfa-ott</code></li></ul></div>
-    <div><b>Passkey</b><ul><li>Page <code>/mfa/challenge/passkey</code></li><li>Browser <code>navigator.credentials.get()</code></li><li>Check <code>POST /login/mfa-webauthn</code></li></ul></div>
-  </div>
-</figure>
-<h3 id="mfa-page">Changing page addresses</h3>
-<p>When <code>mfaPage(...)</code> changes a page address, CONTEXA does not generate the page at that address and passes the request to the application, which must make the page.</p>
-<table>
-  <thead><tr><th>Method</th><th>Page it changes</th></tr></thead>
-  <tbody>
-    <tr><td><code>selectFactorPage(String)</code></td><td>Factor selection page</td></tr>
-    <tr><td><code>ottPages(String requestUrl, String verifyUrl)</code></td><td>One-time code request and entry pages together</td></tr>
-    <tr><td><code>ottRequestPage(String)</code></td><td>One-time code request page</td></tr>
-    <tr><td><code>ottVerifyPage(String)</code></td><td>One-time code entry page</td></tr>
-    <tr><td><code>passkeyChallengePages(String)</code></td><td>Passkey page</td></tr>
-    <tr><td><code>configurePageUrl(String)</code></td><td>MFA configuration page</td></tr>
-    <tr><td><code>failurePageUrl(String)</code></td><td>MFA failure page</td></tr>
-  </tbody>
-</table>
-<pre><code class="language-java">registry
-        .mfa(mfa -&gt; mfa
-                .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
-                .ott(Customizer.withDefaults())
-                .mfaPage(page -&gt; page
-                        .selectFactorPage("/mfa/select")
-                        .ottPages("/mfa/ott/request", "/mfa/ott/verify")
-                        .failurePageUrl("/mfa/failed")))
-        .session(Customizer.withDefaults())
-        .build();</code></pre>
-<h3 id="custom-login">Your own primary login page</h3>
 <ul>
-  <li>With <code>loginPage</code>, as in <code>formLogin(form -&gt; form.loginPage("/login"))</code>, CONTEXA does not generate a login page. The application makes that page, and the page posts to <code>POST /mfa/login</code>.</li>
-  <li><code>defaultLoginUrl("/signin")</code> changes the processing path only: CONTEXA's page stays at <code>/mfa/login</code> and posts to <code>POST /signin</code>.</li>
-  <li>With <code>restLogin</code>, CONTEXA always generates the primary login page at <code>contexa.auth.urls.primary.form-login-page</code> (by default <code>/mfa/login</code>, under the flow's prefix), and the page posts JSON to the REST processing path.</li>
-  <li><code>rawFormLogin(...)</code> cannot be used in the MFA primary <code>formLogin</code>: the primary login is handled by CONTEXA's own filter, and startup stops. Use the form options instead.</li>
-</ul>
-<h3 id="custom-pages">Rules for your own MFA pages</h3>
-<p>The look (CSS, layout, logo, wording) can change freely. CONTEXA's scripts look for the elements below, so keep them.</p>
-<table>
-  <thead><tr><th>Required element</th><th>Value</th></tr></thead>
-  <tbody>
-    <tr><td>Scripts</td><td><code>/js/contexa-mfa-sdk.js</code> (every page) and per page <code>/js/contexa-login-page.js</code>, <code>/js/contexa-ott-request-page.js</code>, <code>/js/contexa-ott-verify-page.js</code>, <code>/js/contexa-passkey-page.js</code></td></tr>
-    <tr><td>CSRF meta tags</td><td><code>&lt;meta name="_csrf"&gt;</code> and <code>&lt;meta name="_csrf_header"&gt;</code> with Spring Security's CSRF token value and header name</td></tr>
-    <tr><td>Page configuration element</td><td><code>id="contexa-page-config"</code> and its <code>data-*</code> attributes (<code>data-token-persistence</code>, <code>data-select-factor-url</code>, <code>data-failure-url</code>, <code>data-max-attempts</code>, <code>data-attempts-made</code>)</td></tr>
-    <tr><td>Input ids</td><td>Login page <code>username</code> · <code>password</code>, code entry page <code>token</code>, message areas <code>message-area</code> · <code>errorMessage</code></td></tr>
-    <tr><td>Hidden input names</td><td><code>_csrf</code> (CSRF token), <code>mfaSessionId</code> (MFA session). Pages CONTEXA generates add both automatically</td></tr>
-    <tr><td>Form ids</td><td><code>ottRequestForm</code>, <code>verifyForm</code>, <code>resendForm</code></td></tr>
-    <tr><td>Button ids</td><td><code>loginButton</code>, <code>sendCodeButton</code>, <code>verifyButton</code>, <code>resendButton</code>, <code>authButton</code></td></tr>
-    <tr><td>Factor selection page</td><td>There is no page script for it. The page loads the SDK and calls <code>mfa.selectFactor('MFA_OTT')</code> or <code>mfa.selectFactor('MFA_PASSKEY')</code> (the names in <code>availableFactors</code> of the primary login's answer), then the page script moves to the answer's <code>nextStepUrl</code> itself. The SDK's <code>selectFactor</code> only returns the result and does not move pages</td></tr>
-  </tbody>
-</table>
-<ul>
-  <li><strong>The account name and the MFA session.</strong> The SDK keeps both in <code>sessionStorage</code> (<code>mfaUsername</code>, <code>mfaSessionId</code>) after the primary login through it. The code request form posts <code>username</code> and <code>_csrf</code>; a page fills <code>username</code> from <code>sessionStorage.getItem('mfaUsername')</code>. Pages CONTEXA generates fill both themselves.</li>
-  <li>Without the page configuration element, a page script shows in its message area that the element is missing and stops (its buttons do nothing). The code request script only writes it to the browser console, and that page's form still posts.</li>
-  <li>The code entry script counts only a wrong code as an attempt (<code>MFA_FACTOR_VERIFICATION_FAILED</code>). At the attempt limit it disables the form; while another request of the same session is handled (429 <code>MFA_BUSY_RETRY</code>) it asks to try again; when the login has ended (time limit, session gone) it says so and moves to the answer's <code>redirectUrl</code>.</li>
-  <li>When a passkey cannot be used, the passkey script moves to <code>data-failure-url</code> with <code>?error=passkey_failed</code>; the browser's own message goes to the console only.</li>
-  <li>When the password has expired, the login script moves to the answer's <code>nextStepUrl</code> (the password change page).</li>
+<li><strong>Without the passkey library:</strong> if webauthn4j is missing, the passkey factor is left out. Startup stops if the remaining factors cannot reach the required number.</li>
+<li><strong>Passkey of another account:</strong> from the <em class="since">release after 0.3.0</em>, only a passkey of the account that is signing in or authenticating is accepted. A passkey of another account is refused with 401 before anything is stored, and it counts as a failed attempt.</li>
 </ul>
 
-<h2 id="policy">The policy that decides whether MFA is needed</h2>
-<p>When the primary login succeeds, the MFA policy provider decides. The default provider is the AI adaptive provider (<code>AIAdaptiveMfaPolicyProvider</code>), and among the registered <strong>evaluators</strong> the one with the highest priority that covers this user decides.</p>
+<h2 id="policy">MFA policy</h2>
+<p>The MFA policy decides whether MFA is needed after the primary login succeeds. The default policy requires MFA at a new login even when the stored decision is allow. A stored allow was made for the session, IP address and browser of another request, so it does not vouch for the user who entered the password now.</p>
 <table>
-  <thead><tr><th>Evaluator</th><th>Priority</th><th>Users it covers</th><th>Decision</th></tr></thead>
-  <tbody>
-    <tr><td><code>AgentAccountMfaPolicyEvaluator</code></td><td>1000</td><td>Accounts of approved agents</td><td>Never sends them to factors made for people; follows only CONTEXA's decision. From the release after 0.3.0 it also recognizes an agent registered in the tenant of the request, follows the stricter of the decisions stored for the account name and for the agent ID, and leaves the console's admin flow to the policy for people</td></tr>
-    <tr><td><code>ZeroTrustPolicyEvaluator</code></td><td>100</td><td>Every other user</td><td>A stored ALLOW still requires MFA at a new sign-in: it was reached for the context (session, IP, browser) of another request and says nothing about who holds the password now. CHALLENGE → MFA (blocked when no factor is available, or when the account is not found among CONTEXA's accounts; from the release after 0.3.0, a flow that signs in your application's own users asks for MFA even when the account is not among CONTEXA's accounts). BLOCK → blocked. ESCALATE → held for review (blocked). No decision (PENDING_ANALYSIS) → MFA, even when the last verified decision was ALLOW (that value is kept for the audit only). No decision record, or an old one (<code>contexa.security.zerotrust.analysis.max-age-ms</code>, 1 hour) → MFA. A BLOCK or an ESCALATE stays in force however old it is. From the release after 0.3.0 a login to the console follows the decision of the console account, not the one of your application's user of the same name</td></tr>
-    <tr><td><code>DefaultMfaPolicyEvaluator</code></td><td>-100</td><td>A fallback for when an earlier evaluator throws</td><td>Asks for MFA in an MFA flow. The built-in evaluators turn their own errors into "MFA needed", so it is rarely used</td></tr>
-  </tbody>
+<thead><tr><th>Stored decision</th><th>Result for a new login</th></tr></thead>
+<tbody>
+<tr><td><span class="st allow">allow</span></td><td>MFA is required.</td></tr>
+<tr><td><span class="st challenge">step-up</span></td><td>MFA is required.</td></tr>
+<tr><td><span class="st pending">pending analysis</span> or no record</td><td>MFA is required, even when the last verified decision was allow. That value is stored only in the audit record.</td></tr>
+<tr><td>Old decision (more than 1 hour by default)</td><td>MFA is required. The limit is <code>contexa.security.zerotrust.analysis.max-age-ms</code>. It does not apply to block and hold for review.</td></tr>
+<tr><td><span class="st block">block</span></td><td>The login is blocked, however old the decision is.</td></tr>
+<tr><td><span class="st escalate">hold for review</span></td><td>Access is blocked until the review ends, however old the decision is.</td></tr>
+</tbody>
 </table>
-<p>The policy has four decisions: <code>NO_MFA_REQUIRED</code> (not needed), <code>CHALLENGED</code> (needed), <code>BLOCKED</code> (blocked) and <code>ESCALATED</code> (held for review, access blocked). Blocked and held for review both answer the primary login with 403 <code>AUTHENTICATION_BLOCKED</code>.</p>
-<p>The AI adaptive provider adjusts the evaluator's decision with the AI analysis results (block mark, decision type, risk score). Without the AI feature (<code>AICoreOperations</code>) it uses the evaluator's decision as it is, without this adjustment. The decision for an approved agent account is never adjusted.</p>
+<ul>
+<li><strong>Block instead of MFA:</strong> the login is blocked when the flow has no usable factor or when the user is not found among the CONTEXA accounts. From the <em class="since">release after 0.3.0</em>, a flow that signs in the application's users requires MFA even for a user who is not among the CONTEXA accounts.</li>
+<li><strong>Accounts of approved agents:</strong> no second factor for users is required, and only the CONTEXA decision applies.</li>
+<li><strong>Login to the admin console (<code>/contexa/admin</code>):</strong> administrators sign in with an administrator flow separate from the application's users. This flow is also a CONTEXA MFA that requires a passkey or a mail code after the password, and it is used under <code>SANDBOX</code> as well. There is no separate administrator flow when <code>FULL</code> and <code>CONTEXA_OWNED</code> are used together.</li>
+<li><strong>Decision for a console administrator:</strong> from the <em class="since">release after 0.3.0</em>, the decision of the console administrator account applies, not the one of an application user with the same name.</li>
+</ul>
+<p>Block and hold for review respond to the primary login with 403 <code>AUTHENTICATION_BLOCKED</code>.</p>
+<details class="more" id="evaluators"><summary>Policy provider and evaluators<small>Priority, users covered, decision names, adjustment by AI results</small></summary><div>
+<p>The default provider is the AI adaptive provider (<code>AIAdaptiveMfaPolicyProvider</code>). Among the registered evaluators that cover the user, the one with the highest priority decides.</p>
+<table>
+<thead><tr><th>Evaluator</th><th>Priority</th><th>Covers</th><th>Behavior</th></tr></thead>
+<tbody>
+<tr><td><code>AgentAccountMfaPolicyEvaluator</code></td><td>1000</td><td>Accounts of approved agents</td><td>Applies only the CONTEXA decision. Changes in the release after 0.3.0 are listed below.</td></tr>
+<tr><td><code>ZeroTrustPolicyEvaluator</code></td><td>100</td><td>All other users</td><td>Decides according to the table above.</td></tr>
+<tr><td><code>DefaultMfaPolicyEvaluator</code></td><td>-100</td><td>When an earlier evaluator throws an exception</td><td>Requires MFA in an MFA flow. The built-in evaluators treat evaluation errors as MFA needed, so this one is rarely used.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Decision names:</strong> <code>NO_MFA_REQUIRED</code> (not needed), <code>CHALLENGED</code> (needed), <code>BLOCKED</code> (blocked) and <code>ESCALATED</code> (held for review).</li>
+<li><strong>Agent accounts (from the release after 0.3.0):</strong> agents registered in the tenant of the request are also identified. The stricter of the decisions stored for the account name and for the agent ID applies. The administrator flow of the console is excluded and uses the policy for users.</li>
+<li><strong>Adjustment by AI results:</strong> the provider adjusts the evaluator's decision with the block mark and the decision type recorded during the login. For approved agent accounts, only the block mark applies. The risk score does not change the decision; it is used in the log and the audit record when a login is blocked.</li>
+<li><strong>No adjustment:</strong> when the AI feature (<code>AICoreOperations</code>) is absent, or when the flow has its own provider.</li>
+</ul>
+</div></details>
 <h3 id="custom-policy">Changing the policy</h3>
-<ul>
-  <li><strong>Add an evaluator:</strong> a <code>MfaPolicyEvaluator</code> bean is considered by priority together with the built-in evaluators. Narrow the users it covers with <code>supports(...)</code>. An evaluator that covers every user with a priority above 100 takes over the decision based on the Zero Trust decision.</li>
-  <li><strong>For one flow only:</strong> <code>.mfa(mfa -&gt; mfa.policyProvider(myProvider))</code> changes that flow's provider.</li>
-  <li><strong>The whole provider:</strong> a <code>MfaPolicyProvider</code> bean named <code>contexaAiAdaptiveMfaPolicyProvider</code> replaces the default provider. Adding a bean of the same type under another name leaves the <code>@Primary</code> default in use. A provider implements four methods: <code>evaluateInitialMfaRequirement</code>, <code>evaluateNextFactor</code>, <code>isFactorAvailableForUser</code> and <code>getRequiredFactorCount</code>.</li>
-</ul>
+<table>
+<thead><tr><th>Scope</th><th>Method</th></tr></thead>
+<tbody>
+<tr><td>Some users or conditions</td><td>Add an <code>MfaPolicyEvaluator</code> bean. It applies in priority order together with the built-in evaluators, and <code>supports(...)</code> limits the users it covers.</td></tr>
+<tr><td>One flow</td><td>Set the provider of that flow with <code>.mfa(mfa -&gt; mfa.policyProvider(myProvider))</code>.</td></tr>
+<tr><td>The whole provider</td><td>Register an <code>MfaPolicyProvider</code> bean named <code>contexaAiAdaptiveMfaPolicyProvider</code>. With another name, the default provider, which is <code>@Primary</code>, remains in use.</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>Evaluators with a priority above 100</b><p>If an evaluator that covers all users has a priority above 100, the result based on the stored decision no longer applies.</p></div>
+<p>The following evaluator always requires MFA in the <code>admin</code> flow.</p>
 <pre><code class="language-java">@Bean
 public MfaPolicyEvaluator adminFlowAlwaysMfa() {
     return new MfaPolicyEvaluator() {
@@ -185,79 +147,131 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
         }
     };
 }</code></pre>
-<p>Inside an evaluator, request information comes from the <code>FactorContext</code> attributes. For example the IP of the primary login request is <code>context.getAttribute(FactorContextAttributes.DeviceAndSession.CLIENT_IP)</code>.</p>
-
-<h2 id="step-up">Extra verification after login</h2>
-<p>When the next request of a logged-in user finds a stored CHALLENGE decision, the request-time challenge filter starts MFA again (step-up). A browser goes to the <code>/contexa/zero-trust/challenge-required?mfaUrl=…</code> notice page, and an API gets 401 <code>MFA_CHALLENGE_REQUIRED</code> (body <code>mfaUrl</code>, <code>challengeNoticeUrl</code>). When this MFA succeeds, the decision changes to ALLOW. A new sign-in completed with a factor after the decision releases it as well, for the session it opens. The full responses are in <a href="zero-trust-filters.html#responses">Request-Time Enforcement</a>.</p>
-<p>On a page that loads the JavaScript SDK, the SDK looks at <code>fetch</code> and <code>XMLHttpRequest</code> responses and handles them as follows.</p>
-<table>
-  <thead><tr><th>Response</th><th>What the SDK does</th></tr></thead>
-  <tbody>
-    <tr><td>401 <code>MFA_CHALLENGE_REQUIRED</code> · <code>BLOCK_MFA_REQUIRED</code></td><td>Moves to <code>challengeNoticeUrl</code> (or <code>mfaUrl</code>)</td></tr>
-    <tr><td>Any other 401 (expired access token)</td><td><code>fetch</code>: refreshes the token once and sends the same request again. <code>XMLHttpRequest</code>: a request sent when the token is known to have run out waits for the refresh first; a request already answered 401 keeps that answer (it cannot be sent again behind the application's back), and the token is refreshed so that the next request goes through</td></tr>
-    <tr><td>403 <code>ACCOUNT_BLOCKED</code> · <code>BLOCK_MFA_FAILED</code></td><td>Moves to <code>redirectUrl</code> (blocked page). <code>BLOCK_MFA_FAILED</code> with <code>fetch</code> only</td></tr>
-    <tr><td>423 <code>SECURITY_REVIEW_IN_PROGRESS</code></td><td>Moves to <code>redirectUrl</code> (analysis pending page)</td></tr>
-    <tr><td>403 with the response-cut marker</td><td>Moves to the blocked page</td></tr>
-  </tbody>
-</table>
-<p>From the release after 0.3.0 the SDK handles the 401, 403 and 423 answers of requests to the page's own origin only, and moves only to addresses of that origin. <code>fetch</code> then also handles the answers given when there is no MFA flow to start: 401 <code>ZERO_TRUST_CHALLENGE</code> moves to <code>challengeNoticeUrl</code> (without it, <code>/contexa/zero-trust/challenge-required?stepUp=none</code>), 403 <code>ZERO_TRUST_BLOCK</code> to <code>redirectUrl</code> (without it, <code>/contexa/zero-trust/blocked</code>) and 423 <code>ZERO_TRUST_ESCALATE</code> to <code>redirectUrl</code> (without it, <code>/contexa/zero-trust/analysis-pending</code>).</p>
-<p>After MFA the original request is not sent again automatically. A request is resent only after an expired token is refreshed.</p>
-
-<h2 id="responses">Response formats and endpoints</h2>
-<table>
-  <thead><tr><th>When</th><th>Response body (JSON)</th></tr></thead>
-  <tbody>
-    <tr><td>MFA needed after the primary login</td><td><code>status</code> (<code>MFA_REQUIRED</code>), <code>message</code>, <code>mfaSessionId</code>, <code>nextStepUrl</code>, <code>progress</code>, <code>nextFactorType</code>, <code>nextStepId</code>. When a factor must be chosen, <code>status</code> is <code>MFA_REQUIRED_SELECT_FACTOR</code> with <code>availableFactors</code></td></tr>
-    <tr><td>MFA complete</td><td><code>authenticated</code> (<code>true</code>), <code>status</code> (<code>MFA_COMPLETED</code>), <code>message</code>, <code>redirectUrl</code>, <code>stateType</code>. In the token state the token fields are added, and <code>nextAction</code> appears when passkey registration is suggested. When the chain uses CSRF, the token the login changed it to is added too: <code>csrfToken</code>, <code>csrfHeader</code>, <code>csrfParameter</code> (the SDK takes it over for its next requests)</td></tr>
-    <tr><td>The password is right and has expired</td><td>A browser moves to <code>/contexa/password-change?expired=true</code>. A script gets 401 <code>CREDENTIALS_EXPIRED</code> with <code>nextStepUrl</code> (that page). The account name is kept in the session for that page, not put in the address</td></tr>
-    <tr><td>Primary login blocked</td><td>403 <code>AUTHENTICATION_BLOCKED</code></td></tr>
-    <tr><td>Primary login failed</td><td>401 <code>PRIMARY_AUTH_FAILED</code> (API). A browser moves to the flow's login page with <code>?error=primary_auth_failed</code> (by default <code>/mfa/login?error=primary_auth_failed</code>, under the flow's prefix), or to the <code>failureUrl</code> of the primary login when one is set</td></tr>
-    <tr><td>Factor check failed</td><td>401 <code>MFA_FACTOR_VERIFICATION_FAILED</code>: <code>timestamp</code>, <code>status</code>, <code>error</code>, <code>message</code>, <code>path</code> + <code>mfaSessionId</code>, <code>failedFactor</code>, <code>attemptsMade</code>, <code>maxAttempts</code>, <code>currentState</code></td></tr>
-    <tr><td>Factor submitted after its time limit or after the attempt limit</td><td>403 <code>MFA_SESSION_EXPIRED</code> · <code>MFA_RETRY_LIMIT_EXCEEDED</code>: <code>message</code>, <code>mfaSessionId</code>, <code>currentState</code>, <code>redirectUrl</code> (the flow's login page). The login has ended and starts again from the primary login</td></tr>
-    <tr><td>Factor submitted in a state that does not take it</td><td>400 <code>MFA_INVALID_STATE</code></td></tr>
-    <tr><td>No filter is configured for the submitted factor</td><td>500 <code>MFA_FACTOR_MISCONFIGURED</code></td></tr>
-    <tr><td>Request sent to the address of another MFA flow</td><td>400 <code>MFA_FLOW_MISMATCH</code>: <code>flowInProgress</code>, <code>flowOfTheAddress</code>. The login in progress is not touched and goes on at its own addresses</td></tr>
-    <tr><td>Another request of the same MFA session is being handled</td><td>429 <code>MFA_BUSY_RETRY</code> with a <code>Retry-After</code> header and <code>retryAfterMs</code>. Send the request again after that time</td></tr>
-  </tbody>
-</table>
-<p>The <code>redirectUrl</code> of the completion response is the page the browser asked for before it was sent to log in (its path and query, on the same site). Without such a page it is the <code>defaultSuccessUrl</code> of the primary login, <code>formLogin</code> and <code>restLogin</code> alike (default <code>contexa.auth.urls.primary.login-success</code>, <code>/</code>). With <code>defaultSuccessUrl(url, true)</code> it is always <code>url</code>.</p>
-<table>
-  <thead><tr><th>Endpoint</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>GET /contexa/api/mfa/config</code></td><td>MFA addresses and settings (used by the SDK), with the context path. They are the addresses of the MFA flow of the login in progress; without one, of the flow named by <code>?flow=</code> (its name such as <code>admin</code>, or its type name such as <code>mfa_admin</code>); without that, of the only MFA flow when there is one; otherwise the default addresses</td></tr>
-    <tr><td><code>POST /mfa/select-factor</code></td><td>Selects a factor</td></tr>
-    <tr><td><code>POST /mfa/ott/generate-code</code></td><td>Issues a one-time code</td></tr>
-    <tr><td><code>POST /login/mfa-ott</code></td><td>Checks a one-time code</td></tr>
-    <tr><td><code>POST /mfa/challenge/passkey</code></td><td>Starts the passkey check</td></tr>
-    <tr><td><code>POST /login/mfa-webauthn</code></td><td>Checks the passkey</td></tr>
-    <tr><td><code>POST /mfa/cancel</code></td><td>Cancels MFA</td></tr>
-    <tr><td><code>GET /mfa/status</code></td><td>From the release after 0.3.0: the state of the login in progress. <code>active</code>, <code>mfaSessionActive</code>, <code>status</code> (a <a href="#states">progress state</a> name; <code>NONE</code> without a login in progress), <code>flowType</code>, <code>completedFactorCount</code>, <code>availableFactors</code>, <code>remainingFactors</code></td></tr>
-  </tbody>
-</table>
 <ul>
-  <li>The setting <code>contexa.auth.urls.mfa.status</code> (default <code>/mfa/status</code>) changes the address of the state query. In 0.3.0 the setting has an address but nothing handles it.</li>
-  <li>With <code>urlPrefix</code>, the SDK is told <code>/prefix/contexa/api/mfa/config</code>, but nothing receives that address; only <code>/contexa/api/mfa/config</code> answers. While a login is in progress it answers with that login's flow. Before the primary login, a page of one of several MFA flows names its flow: <code>await mfa.init({ configUrl: '/contexa/api/mfa/config?flow=admin' })</code> before its first call.</li>
-  <li>In 0.3.0 this API's address is <code>/api/mfa/config</code>. From the release after 0.3.0 it is <code>/contexa/api/mfa/config</code>, as written above, and the former address goes on working: while the application has no controller, router function or servlet for it, a request to the former address is handled as one to the new address. When the application has one, the application answers and Contexa stays out of it. If a login page of your own names the former address, change it to the new one.</li>
-  <li>With the token state and a prefix, the token refresh address is under the prefix too (<code>/prefix/api/refresh</code>), and the configuration names it as <code>api.refresh</code>.</li>
+<li>Read request information from the attributes of <code>FactorContext</code>. For example, the IP address of the primary login request is <code>context.getAttribute(FactorContextAttributes.DeviceAndSession.CLIENT_IP)</code>.</li>
+<li>A provider implements <code>evaluateInitialMfaRequirement</code>, <code>evaluateNextFactor</code>, <code>isFactorAvailableForUser</code> and <code>getRequiredFactorCount</code>.</li>
 </ul>
+
+<h2 id="step-up">Step-up after login</h2>
+<p>When a step-up decision is stored for a signed-in user, a request-time filter stops the next request and starts MFA again. When the MFA is completed, the decision changes to allow.</p>
+<div class="seq">
+<div><b>Request after login</b><p>The filter stops the request because the stored decision is step-up.</p><span class="st challenge">step-up</span></div>
+<div><b>Notice</b><p>A browser is redirected to <code>/contexa/zero-trust/challenge-required?mfaUrl=…</code>. An API receives 401 <code>MFA_CHALLENGE_REQUIRED</code> with <code>mfaUrl</code> and <code>challengeNoticeUrl</code>.</p></div>
+<div><b>MFA completed</b><p>The decision for that session changes.</p><span class="st allow">allow</span></div>
+</div>
+<ul>
+<li>A new login completed with a second factor after the decision was stored also releases the decision, for the session that the login creates (<a href="zero-trust-filters.html#challenge-release">Release conditions of a step-up</a>).</li>
+<li>The original request that was stopped is not sent again automatically after the MFA.</li>
+<li>The full response formats are in <a href="zero-trust-filters.html#responses">Applying Stored Decisions</a>.</li>
+</ul>
+<h3 id="sdk-responses">How the SDK handles the responses</h3>
+<p>On pages that use the <a href="#sdk">JavaScript SDK</a>, the SDK checks <code>fetch</code> and <code>XMLHttpRequest</code> responses and moves to the notice page.</p>
+<table>
+<thead><tr><th>Response</th><th>SDK behavior</th></tr></thead>
+<tbody>
+<tr><td>401 <code>MFA_CHALLENGE_REQUIRED</code>, <code>BLOCK_MFA_REQUIRED</code></td><td>Moves to <code>challengeNoticeUrl</code>, or to <code>mfaUrl</code> if there is none.</td></tr>
+<tr><td>Other 401 (expired access token)</td><td><code>fetch</code> refreshes the token once and sends the same request again. The behavior of <code>XMLHttpRequest</code> is described below.</td></tr>
+<tr><td>403 <code>ACCOUNT_BLOCKED</code>, <code>BLOCK_MFA_FAILED</code></td><td>Moves to <code>redirectUrl</code> (blocked page). <code>BLOCK_MFA_FAILED</code> is handled only for <code>fetch</code>.</td></tr>
+<tr><td>423 <code>SECURITY_REVIEW_IN_PROGRESS</code></td><td>Moves to <code>redirectUrl</code> (analysis pending page).</td></tr>
+<tr><td>403 with the marker of an ended response</td><td>Moves to the blocked page.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Token refresh and changes in the release after 0.3.0<small><code>XMLHttpRequest</code>, origin of the handled requests, responses without an MFA flow</small></summary><div>
+<ul>
+<li><strong><code>XMLHttpRequest</code>:</strong> a request sent with an expired token waits until the refresh ends. A request that already received 401 cannot be sent again without the application noticing, so its response is passed on unchanged. The token is still refreshed for the next request.</li>
+<li><strong>Handled requests (from the release after 0.3.0):</strong> only 401, 403 and 423 responses to requests with the same origin as the page are handled, and the SDK moves only to addresses of that origin.</li>
+</ul>
+<p>From the release after 0.3.0, <code>fetch</code> also handles the responses sent when there is no MFA flow to start.</p>
+<table>
+<thead><tr><th>Response</th><th>Address to move to</th><th>Without that address</th></tr></thead>
+<tbody>
+<tr><td>401 <code>ZERO_TRUST_CHALLENGE</code></td><td><code>challengeNoticeUrl</code></td><td><code>/contexa/zero-trust/challenge-required?stepUp=none</code></td></tr>
+<tr><td>403 <code>ZERO_TRUST_BLOCK</code></td><td><code>redirectUrl</code></td><td><code>/contexa/zero-trust/blocked</code></td></tr>
+<tr><td>423 <code>ZERO_TRUST_ESCALATE</code></td><td><code>redirectUrl</code></td><td><code>/contexa/zero-trust/analysis-pending</code></td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h2 id="pages">Pages and addresses</h2>
+<p>CONTEXA generates the MFA pages at the following addresses. The addresses can be changed with settings.</p>
+<table>
+<thead><tr><th>Page or processing</th><th>Default address</th><th>Setting</th></tr></thead>
+<tbody>
+<tr><td>Primary login page</td><td><code>/mfa/login</code></td><td><code>contexa.auth.urls.primary.form-login-page</code></td></tr>
+<tr><td>Primary login processing (form)</td><td><code>POST /mfa/login</code></td><td><code>contexa.auth.urls.primary.form-login-processing</code></td></tr>
+<tr><td>Primary login processing (REST)</td><td><code>/api/mfa/login</code></td><td><code>contexa.auth.urls.primary.rest-login-processing</code></td></tr>
+<tr><td>Factor selection page</td><td><code>/mfa/select-factor</code></td><td><code>contexa.auth.urls.mfa.select-factor</code></td></tr>
+<tr><td>One-time code 1. Request page</td><td><code>/mfa/ott/request-code-ui</code></td><td><code>contexa.auth.urls.factors.ott.request-code-ui</code></td></tr>
+<tr><td>One-time code 2. Issue and mail</td><td><code>POST /mfa/ott/generate-code</code></td><td><code>contexa.auth.urls.factors.ott.code-generation</code></td></tr>
+<tr><td>One-time code 3. Entry page</td><td><code>/mfa/challenge/ott</code></td><td><code>contexa.auth.urls.factors.ott.challenge-ui</code></td></tr>
+<tr><td>One-time code 4. Verification</td><td><code>POST /login/mfa-ott</code></td><td><code>contexa.auth.urls.factors.ott.login-processing</code></td></tr>
+<tr><td>Passkey 1. Page</td><td><code>/mfa/challenge/passkey</code></td><td><code>contexa.auth.urls.factors.passkey.challenge-ui</code></td></tr>
+<tr><td>Passkey 2. Verification</td><td><code>POST /login/mfa-webauthn</code></td><td><code>contexa.auth.urls.factors.passkey.login-processing</code></td></tr>
+</tbody>
+</table>
+<h3 id="mfa-page">Changing page addresses</h3>
+<p>The application must provide each page whose address is set with <code>mfaPage(...)</code>. CONTEXA does not generate that page and passes the request to the application.</p>
+<table>
+<thead><tr><th>Method</th><th>Page it changes</th></tr></thead>
+<tbody>
+<tr><td><code>selectFactorPage(String)</code></td><td>Factor selection</td></tr>
+<tr><td><code>ottPages(String requestUrl, String verifyUrl)</code></td><td>One-time code request and entry together</td></tr>
+<tr><td><code>ottRequestPage(String)</code></td><td>One-time code request</td></tr>
+<tr><td><code>ottVerifyPage(String)</code></td><td>One-time code entry</td></tr>
+<tr><td><code>passkeyChallengePages(String)</code></td><td>Passkey</td></tr>
+<tr><td><code>configurePageUrl(String)</code></td><td>MFA configuration</td></tr>
+<tr><td><code>failurePageUrl(String)</code></td><td>MFA failure</td></tr>
+</tbody>
+</table>
+<pre><code class="language-java">registry
+        .mfa(mfa -&gt; mfa
+                .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
+                .ott(Customizer.withDefaults())
+                .mfaPage(page -&gt; page
+                        .selectFactorPage("/mfa/select")
+                        .ottPages("/mfa/ott/request", "/mfa/ott/verify")
+                        .failurePageUrl("/mfa/failed")))
+        .session(Customizer.withDefaults())
+        .build();</code></pre>
+<h3 id="custom-login">Custom primary login page</h3>
+<table>
+<thead><tr><th>Configuration</th><th>Login page</th><th>Address it posts to</th></tr></thead>
+<tbody>
+<tr><td><code>formLogin(form -&gt; form.loginPage("/login"))</code></td><td>Provided by the application. CONTEXA does not generate it.</td><td>The page must post to <code>POST /mfa/login</code>.</td></tr>
+<tr><td><code>defaultLoginUrl("/signin")</code></td><td>Generated by CONTEXA at <code>/mfa/login</code>.</td><td><code>POST /signin</code>. Only the processing path changes.</td></tr>
+<tr><td><code>restLogin</code></td><td>Always generated by CONTEXA at the address in <code>contexa.auth.urls.primary.form-login-page</code>. The default is <code>/mfa/login</code>, and the prefix of the flow applies.</td><td>Posts JSON to the REST processing path.</td></tr>
+</tbody>
+</table>
+<p>Setting <code>rawFormLogin(...)</code> on the primary <code>formLogin</code> stops startup. A CONTEXA filter processes the primary login, so use the form options.</p>
+<h3 id="custom-pages">Custom MFA pages</h3>
+<p>Styles, layout, logo and wording can be changed freely. The following elements must be kept, because the CONTEXA scripts look them up.</p>
+<details class="more"><summary>Required elements of a page<small>Scripts, CSRF tags, page configuration, ids of inputs and buttons</small></summary><div>
+<table>
+<thead><tr><th>Required element</th><th>Value</th></tr></thead>
+<tbody>
+<tr><td>Scripts</td><td>Include <code>/js/contexa-mfa-sdk.js</code> in every page. The scripts per page are <code>/js/contexa-login-page.js</code>, <code>/js/contexa-ott-request-page.js</code>, <code>/js/contexa-ott-verify-page.js</code> and <code>/js/contexa-passkey-page.js</code>.</td></tr>
+<tr><td>CSRF meta tags</td><td><code>&lt;meta name="_csrf"&gt;</code> contains the CSRF token value of Spring Security, and <code>&lt;meta name="_csrf_header"&gt;</code> the header name.</td></tr>
+<tr><td>Page configuration element</td><td>An element with <code>id="contexa-page-config"</code> has these <code>data-*</code> attributes: <code>data-token-persistence</code>, <code>data-select-factor-url</code>, <code>data-failure-url</code>, <code>data-max-attempts</code>, <code>data-attempts-made</code></td></tr>
+<tr><td>Input ids</td><td><code>username</code> and <code>password</code> on the login page, <code>token</code> on the code entry page, and <code>message-area</code> and <code>errorMessage</code> for the message areas.</td></tr>
+<tr><td>Hidden input names</td><td><code>_csrf</code> (CSRF token), <code>mfaSessionId</code> (MFA session). Pages generated by CONTEXA include them automatically.</td></tr>
+<tr><td>Form ids</td><td><code>ottRequestForm</code>, <code>verifyForm</code>, <code>resendForm</code></td></tr>
+<tr><td>Button ids</td><td><code>loginButton</code>, <code>sendCodeButton</code>, <code>verifyButton</code>, <code>resendButton</code>, <code>authButton</code></td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>Behavior of the page scripts<small>Factor selection, passing the account name, attempts, redirects on failure</small></summary><div>
+<ul>
+<li><strong>Factor selection page:</strong> it has no script of its own. The page calls <code>mfa.selectFactor('MFA_OTT')</code> or <code>mfa.selectFactor('MFA_PASSKEY')</code>. The names are in <code>availableFactors</code> of the primary login response. The SDK only returns the result, so the page must move to <code>nextStepUrl</code> of the response.</li>
+<li><strong>Account name and MFA session:</strong> after a primary login with the SDK, <code>sessionStorage</code> contains <code>mfaUsername</code> and <code>mfaSessionId</code>. The code request form sends <code>username</code> and <code>_csrf</code>, and the page fills <code>username</code> from <code>sessionStorage.getItem('mfaUsername')</code>. Pages generated by CONTEXA fill both values automatically.</li>
+<li><strong>Missing page configuration element:</strong> the script reports it in the message area and stops, so the buttons do not work. The code request page writes it only to the browser console, and its form is still sent.</li>
+<li><strong>Code entry:</strong> only a wrong code (<code>MFA_FACTOR_VERIFICATION_FAILED</code>) counts as an attempt, and the input is disabled at the limit. While another request of the same session is being processed (429 <code>MFA_BUSY_RETRY</code>), the page asks the user to try again. If the login has ended because of the time limit or an expired session, the page reports this and moves to <code>redirectUrl</code>.</li>
+<li><strong>Passkey not usable:</strong> the script moves to <code>data-failure-url</code> with <code>?error=passkey_failed</code>. The original browser message is written only to the console.</li>
+<li><strong>Expired password:</strong> the login script moves to <code>nextStepUrl</code> of the response (the password change page).</li>
+</ul>
+</div></details>
 
 <h2 id="multiple">Several MFA flows</h2>
-<p>Each MFA flow can have its own chain, factors and addresses. <code>urlPrefix("/admin")</code> puts the prefix in front of every MFA address of that flow and makes the chain scope <code>/admin/**</code> (<code>securityMatcher</code> set automatically). The prefix is one or more <code>/segment</code> parts of letters, digits, <code>_</code> and <code>-</code>, such as <code>/admin</code> or <code>/admin/area</code>; a trailing or double slash, or <code>/</code> alone, stops startup. A login of another flow in the same state counts under the prefix only when it meets this flow (<a href="dsl.html#shared-login">Flows in the same state share the login</a>).</p>
-<table>
-  <thead><tr><th>Default address</th><th><code>urlPrefix("/admin")</code></th></tr></thead>
-  <tbody>
-    <tr><td><code>/mfa/login</code></td><td><code>/admin/mfa/login</code></td></tr>
-    <tr><td><code>/mfa/select-factor</code></td><td><code>/admin/mfa/select-factor</code></td></tr>
-    <tr><td><code>/login/mfa-ott</code></td><td><code>/admin/login/mfa-ott</code></td></tr>
-    <tr><td><code>/login/mfa-webauthn</code></td><td><code>/admin/login/mfa-webauthn</code></td></tr>
-    <tr><td><code>/mfa/cancel</code></td><td><code>/admin/mfa/cancel</code></td></tr>
-  </tbody>
-</table>
-<ul>
-  <li>Flow names: <code>name("admin")</code> gives <code>mfa_admin</code>; without a name they are <code>mfa</code>, <code>mfa_2</code>, <code>mfa_3</code> in order.</li>
-  <li>An MFA flow without a prefix takes every request, so its chain stands after every flow with a scope, whatever its <code>order</code>. With two flows without a scope, the second one is never reached, and an error is logged at startup.</li>
-  <li><code>.mfa()</code> has no <code>rawHttp</code>; the scope is set with <code>urlPrefix</code>.</li>
-</ul>
+<p>Each MFA flow can have its own security chain, factors and addresses. <code>urlPrefix("/admin")</code> adds the prefix to every MFA address of that flow, and the chain handles only <code>/admin/**</code> (<code>securityMatcher</code> is set automatically). For example, <code>/mfa/login</code> becomes <code>/admin/mfa/login</code>, and <code>/login/mfa-ott</code> becomes <code>/admin/login/mfa-ott</code>.</p>
 <pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa.name("admin").urlPrefix("/admin").order(50)
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
@@ -269,8 +283,15 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
                 .ott(Customizer.withDefaults()))
         .session(Customizer.withDefaults())
         .build();</code></pre>
-<h3 id="with-single">Together with single login</h3>
-<p>MFA flows and single login flows can sit side by side. Requests are split by order and scope, and each flow picks its own state.</p>
+<ul>
+<li><strong>Prefix format:</strong> one or more <code>/segment</code> parts that consist of letters, digits, <code>_</code> and <code>-</code>, such as <code>/admin</code> or <code>/admin/area</code>. A trailing slash, a double slash or <code>/</code> alone stops startup.</li>
+<li><strong>Flow name:</strong> <code>name("admin")</code> becomes <code>mfa_admin</code>. Without a name, the flows are named <code>mfa</code>, <code>mfa_2</code>, <code>mfa_3</code> in order.</li>
+<li><strong>Flow without a prefix:</strong> it matches every request, so it is placed after all flows with a scope, regardless of <code>order</code>. If two flows have no scope, the second one receives no requests, and an error is written to the startup log.</li>
+<li><strong>Setting the scope:</strong> <code>.mfa()</code> has no <code>rawHttp</code>, so set the scope with <code>urlPrefix</code>.</li>
+<li><strong>Shared login:</strong> a login of another flow with the same authentication state is accepted under the prefix only if it meets the requirements of this flow (<a href="dsl.html#shared-login">Shared login between flows</a>).</li>
+</ul>
+<h3 id="with-single">Combining with a single login</h3>
+<p>MFA flows and single login flows can be configured together. Requests are distributed by <code>order</code> and scope, and each flow has its own authentication state.</p>
 <pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa.urlPrefix("/admin").order(50)
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
@@ -281,108 +302,185 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
         .build();</code></pre>
 <h3 id="mfa-options"><code>.mfa()</code> options</h3>
 <table>
-  <thead><tr><th>Option</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>primaryAuthentication(...)</code></td><td>Primary login (<code>formLogin</code> or <code>restLogin</code>; one of them, both stop startup)</td></tr>
-    <tr><td><code>ott(...)</code> · <code>passkey(...)</code></td><td>Second factors, each at most once per flow (a second <code>ott(...)</code> stops startup)</td></tr>
-    <tr><td><code>requiredFactors(int)</code></td><td>How many factors must be completed</td></tr>
-    <tr><td><code>name(String)</code> · <code>urlPrefix(String)</code> · <code>order(int)</code></td><td>Flow name · address prefix and scope · order (default 200)</td></tr>
-    <tr><td><code>policyProvider(...)</code></td><td>This flow's MFA policy provider</td></tr>
-    <tr><td><code>mfaPage(...)</code></td><td>Page addresses</td></tr>
-    <tr><td><code>mfaSuccessHandler(...)</code> · <code>mfaFailureHandler(...)</code></td><td>Success and failure handling of the whole flow (<a href="#results">Changing result handling</a>). Used from the release after 0.3.0; 0.3.0 only accepts the value</td></tr>
-    <tr><td><code>asep(...)</code></td><td>Exception handling of this flow's chain (<a href="asep.html">ASEP Security Exception Handling</a>). Used from the release after 0.3.0; 0.3.0 only accepts the value</td></tr>
-    <tr><td><code>defaultDeviceTrustEnabled(boolean)</code></td><td>Accepts a value but is not used. From the release after 0.3.0, <code>true</code> logs a warning at startup</td></tr>
-  </tbody>
+<thead><tr><th>Option</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>primaryAuthentication(...)</code></td><td>Primary login. Set either <code>formLogin</code> or <code>restLogin</code>; setting both stops startup.</td></tr>
+<tr><td><code>ott(...)</code>, <code>passkey(...)</code></td><td>Second factors. Set each at most once per flow.</td></tr>
+<tr><td><code>requiredFactors(int)</code></td><td>Number of factors that must be verified.</td></tr>
+<tr><td><code>name(String)</code></td><td>Name of the flow.</td></tr>
+<tr><td><code>urlPrefix(String)</code></td><td>Prefix of the addresses and scope of the chain.</td></tr>
+<tr><td><code>order(int)</code></td><td>Order of the chain. The default is 200.</td></tr>
+<tr><td><code>policyProvider(...)</code></td><td>MFA policy provider of this flow.</td></tr>
+<tr><td><code>mfaPage(...)</code></td><td>Addresses of the pages.</td></tr>
+<tr><td><code>mfaSuccessHandler(...)</code>, <code>mfaFailureHandler(...)</code></td><td><em class="since">Release after 0.3.0</em> Handle success and failure of the whole flow (<a href="#results">MFA result handling</a>). They have no effect in 0.3.0.</td></tr>
+<tr><td><code>asep(...)</code></td><td><em class="since">Release after 0.3.0</em> Handles exceptions of this chain (<a href="asep.html">ASEP Security Exception Handling</a>). It has no effect in 0.3.0.</td></tr>
+<tr><td><code>defaultDeviceTrustEnabled(boolean)</code></td><td><em class="off">No effect</em> From the release after 0.3.0, <code>true</code> writes a warning to the log at startup.</td></tr>
+</tbody>
 </table>
 
+<h2 id="responses">Response formats and endpoints</h2>
+<p>MFA responses are JSON, and the page moves to <code>nextStepUrl</code> or <code>redirectUrl</code> of the response. The responses during normal progress are as follows.</p>
+<table>
+<thead><tr><th>Situation</th><th><code>status</code></th><th>Other fields</th></tr></thead>
+<tbody>
+<tr><td>MFA needed after the primary login</td><td><code>MFA_REQUIRED</code></td><td><code>message</code>, <code>mfaSessionId</code>, <code>nextStepUrl</code>, <code>progress</code>, <code>nextFactorType</code>, <code>nextStepId</code></td></tr>
+<tr><td>A factor must be selected</td><td><code>MFA_REQUIRED_SELECT_FACTOR</code></td><td><code>message</code>, <code>mfaSessionId</code>, <code>nextStepUrl</code>, <code>progress</code>, <code>availableFactors</code></td></tr>
+<tr><td>MFA completed</td><td><code>MFA_COMPLETED</code></td><td><ul><li><code>authenticated</code> (<code>true</code>), <code>message</code>, <code>redirectUrl</code>, <code>stateType</code></li><li>With the token state, the token fields</li><li>When passkey registration is suggested, <code>nextAction</code></li><li>If the chain uses CSRF, the token changed by the login: <code>csrfToken</code>, <code>csrfHeader</code>, <code>csrfParameter</code>. The SDK uses these values from its next request.</li></ul></td></tr>
+</tbody>
+</table>
+<p>The <code>redirectUrl</code> of the completion response is the page that the browser requested before the redirect to login (path and query on the same site). If there is no such page, it is the <code>defaultSuccessUrl</code> of the primary login, whose default is <code>contexa.auth.urls.primary.login-success</code> (<code>/</code>). With <code>defaultSuccessUrl(url, true)</code>, it is always <code>url</code>. <code>formLogin</code> and <code>restLogin</code> behave the same.</p>
+<p>The error responses are as follows.</p>
+<table>
+<thead><tr><th>Situation</th><th>Status and code</th><th>Body and redirect</th></tr></thead>
+<tbody>
+<tr><td>Primary login failed</td><td>401 <code>PRIMARY_AUTH_FAILED</code></td><td>A browser is redirected to the login page of the flow with <code>?error=primary_auth_failed</code> (by default <code>/mfa/login?error=primary_auth_failed</code>). If the primary login has a <code>failureUrl</code>, it is redirected there.</td></tr>
+<tr><td>Primary login blocked</td><td>403 <code>AUTHENTICATION_BLOCKED</code></td><td>The policy decided on block or hold for review.</td></tr>
+<tr><td>Password expired (the password matches)</td><td>401 <code>CREDENTIALS_EXPIRED</code></td><td><code>nextStepUrl</code> is the password change page. A browser is redirected to <code>/contexa/password-change?expired=true</code>. The account name is passed in the session, not in the address.</td></tr>
+<tr><td>Factor verification failed</td><td>401 <code>MFA_FACTOR_VERIFICATION_FAILED</code></td><td><code>timestamp</code>, <code>status</code>, <code>error</code>, <code>message</code>, <code>path</code>, <code>mfaSessionId</code>, <code>failedFactor</code>, <code>attemptsMade</code>, <code>maxAttempts</code>, <code>currentState</code></td></tr>
+<tr><td>Factor submitted after the time limit or the attempt limit</td><td>403 <code>MFA_SESSION_EXPIRED</code>, <code>MFA_RETRY_LIMIT_EXCEEDED</code></td><td><code>message</code>, <code>mfaSessionId</code>, <code>currentState</code>, <code>redirectUrl</code> (login page of the flow). The login has ended, so start again from the primary login.</td></tr>
+<tr><td>Factor submitted in a state that does not accept it</td><td>400 <code>MFA_INVALID_STATE</code></td><td>None</td></tr>
+<tr><td>Request sent to the address of another MFA flow</td><td>400 <code>MFA_FLOW_MISMATCH</code></td><td><code>flowInProgress</code>, <code>flowOfTheAddress</code>. The login in progress can continue at its own addresses.</td></tr>
+<tr><td>Another request of the same MFA session is being processed</td><td>429 <code>MFA_BUSY_RETRY</code></td><td><code>Retry-After</code> header and <code>retryAfterMs</code>. Send the request again after this time.</td></tr>
+<tr><td>No filter for the submitted factor</td><td>500 <code>MFA_FACTOR_MISCONFIGURED</code></td><td>Check the configuration of the flow.</td></tr>
+</tbody>
+</table>
+<h3 id="endpoints">Endpoints</h3>
+<p>The addresses that issue and verify one-time codes and passkeys are in <a href="#pages">Pages and addresses</a>. The other endpoints are as follows.</p>
+<table>
+<thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>GET /contexa/api/mfa/config</code></td><td>Returns the MFA addresses and settings. The SDK uses it, and the addresses include the context path.</td></tr>
+<tr><td><code>POST /mfa/select-factor</code></td><td>Selects a factor.</td></tr>
+<tr><td><code>POST /mfa/challenge/passkey</code></td><td>Starts the passkey verification.</td></tr>
+<tr><td><code>POST /mfa/cancel</code></td><td>Cancels the MFA.</td></tr>
+<tr><td><code>GET /mfa/status</code></td><td><em class="since">Release after 0.3.0</em> Returns the state of the login in progress. The fields are <code>active</code>, <code>mfaSessionActive</code>, <code>status</code>, <code>flowType</code>, <code>completedFactorCount</code>, <code>availableFactors</code> and <code>remainingFactors</code>.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Details of the configuration API and the status query<small>Order of flow selection, prefix, previous address in 0.3.0</small></summary><div>
+<ul>
+<li><strong>Order of flow selection:</strong> the API selects the flow of the login in progress, then the flow named by <code>?flow=</code>, then the only MFA flow, and returns its addresses. Without such a flow, it returns the default addresses. <code>?flow=</code> takes a name (<code>admin</code>) or a type name (<code>mfa_admin</code>).</li>
+<li><strong>Flow with a prefix:</strong> the SDK receives <code>/prefix/contexa/api/mfa/config</code>, but no component handles that address; only <code>/contexa/api/mfa/config</code> responds. With several MFA flows, the page must name its flow before the primary login. Run <code>await mfa.init({ configUrl: '/contexa/api/mfa/config?flow=admin' })</code> before the first SDK call.</li>
+<li><strong>Previous address:</strong> the address is <code>/api/mfa/config</code> in 0.3.0 and <code>/contexa/api/mfa/config</code> from the release after 0.3.0. Requests to the previous address are handled as requests to the new one. If the application has a controller, a router function or a servlet for the previous address, the application responds. Change custom login pages to the new address.</li>
+<li><strong>Token refresh address:</strong> with the token state and a prefix, it is <code>/prefix/api/refresh</code>. The configuration response contains it as <code>api.refresh</code>.</li>
+<li><strong>Status query:</strong> <code>status</code> is <code>NONE</code> without a login in progress, and otherwise the name of a <a href="#states">progress state</a>. Change the address with <code>contexa.auth.urls.mfa.status</code> (default <code>/mfa/status</code>). 0.3.0 has only this setting and no component that handles the request.</li>
+</ul>
+</div></details>
+<h3 id="states">Progress states</h3>
+<p>A state machine (<code>MfaState</code>) manages the progress of an MFA. It publishes no state change events.</p>
+<details class="more"><summary>End states and event classes<small>Meaning of the 8 end states, <code>MfaStateMachineEvents</code></small></summary><div>
+<table>
+<thead><tr><th>State</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>MFA_SUCCESSFUL</code></td><td>MFA succeeded</td></tr>
+<tr><td><code>MFA_NOT_REQUIRED</code></td><td>MFA not needed</td></tr>
+<tr><td><code>MFA_FAILED_TERMINAL</code></td><td>Final failure</td></tr>
+<tr><td><code>MFA_CANCELLED</code></td><td>Cancelled by the user</td></tr>
+<tr><td><code>MFA_SESSION_EXPIRED</code></td><td>MFA session expired</td></tr>
+<tr><td><code>MFA_SESSION_INVALIDATED</code></td><td>MFA session invalidated</td></tr>
+<tr><td><code>MFA_RETRY_LIMIT_EXCEEDED</code></td><td>Attempt limit (<code>contexa.auth.mfa.max-retry-attempts</code>) exceeded</td></tr>
+<tr><td><code>MFA_SYSTEM_ERROR</code></td><td>System error</td></tr>
+</tbody>
+</table>
+<p>The event classes (<code>MfaStateMachineEvents</code>) exist in the code, but the current version does not publish them, so <code>@EventListener</code> cannot receive them.</p>
+</div></details>
+<h3 id="results">MFA result handling</h3>
+<p>Handle the result of an MFA on the server with a handler, or in the page with the JSON responses and redirect addresses above. For the handlers of a single login, see <a href="authentication.html#handlers">Success and failure handling</a>.</p>
+<table>
+<thead><tr><th>Handler</th><th>Set on</th><th>When it is called</th></tr></thead>
+<tbody>
+<tr><td><code>successHandler</code>, <code>failureHandler</code></td><td>Primary login or second factor</td><td>Called for that step of that flow.</td></tr>
+<tr><td><code>mfaSuccessHandler</code></td><td><code>.mfa()</code></td><td><em class="since">Release after 0.3.0</em> Called when the step that completed the login has no <code>successHandler</code>.</td></tr>
+<tr><td><code>mfaFailureHandler</code></td><td><code>.mfa()</code></td><td><em class="since">Release after 0.3.0</em> Called when a step without a <code>failureHandler</code> fails.</td></tr>
+</tbody>
+</table>
+<ul>
+<li>If a handler sends no response, the default response of CONTEXA is sent.</li>
+<li>In 0.3.0, <code>mfaSuccessHandler</code> and <code>mfaFailureHandler</code> can be set but are not called.</li>
+<li><code>PrimaryAuthenticationSuccessHandler</code>, <code>MfaFactorProcessingSuccessHandler</code> and <code>UnifiedAuthenticationFailureHandler</code>, which create the default responses, are <code>final</code> classes and cannot be extended.</li>
+</ul>
+
 <h2 id="sdk">JavaScript SDK</h2>
-<p>Loading <code>/js/contexa-mfa-sdk.js</code> creates <code>window.ContexaMFA</code> (version 2.2.0). The MFA pages CONTEXA generates use this SDK. In your own pages or an SPA, use <code>new ContexaMFA.Client(options)</code>.</p>
+<p>The SDK is the library that page scripts use to call the MFA server. Including <code>/js/contexa-mfa-sdk.js</code> provides <code>window.ContexaMFA</code> (version 2.2.0). The MFA pages generated by CONTEXA use this SDK as well; in custom pages or an SPA, create it with <code>new ContexaMFA.Client(options)</code>.</p>
 <pre><code class="language-html">&lt;script src="/js/contexa-mfa-sdk.js"&gt;&lt;/script&gt;
 &lt;script&gt;
   const mfa = new ContexaMFA.Client({ tokenPersistence: 'sessionStorage' });
 
   async function signIn(username, password) {
-    // The primary login goes through apiClient. Then call selectFactor, verifyOtt or verifyPasskey depending on the response.
+    // The primary login goes through apiClient. Depending on the response, call selectFactor, verifyOtt or verifyPasskey next.
     const result = await mfa.apiClient.loginForm(username, password);
     console.log(result);
   }
 &lt;/script&gt;</code></pre>
 <table>
-  <thead><tr><th>Constructor option</th><th>Default</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>autoInit</code></td><td><code>true</code></td><td>Restores the stored MFA progress and tokens</td></tr>
-    <tr><td><code>autoRedirect</code></td><td><code>true</code></td><td>Not read in the current version. Moving between MFA step pages is done by the calling page, with the answer's <code>nextStepUrl</code> or <code>redirectUrl</code></td></tr>
-    <tr><td><code>tokenPersistence</code></td><td><code>'memory'</code></td><td>Token storage: <code>'memory'</code> (gone on reload), <code>'sessionStorage'</code>, <code>'localStorage'</code></td></tr>
-    <tr><td><code>attachAuthorization</code></td><td>none</td><td>When on, the SDK attaches the access token to <code>fetch</code> and <code>XMLHttpRequest</code> requests</td></tr>
-  </tbody>
+<thead><tr><th>Constructor option</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>autoInit</code></td><td><code>true</code></td><td>Restores the stored MFA progress and tokens.</td></tr>
+<tr><td><code>autoRedirect</code></td><td><code>true</code></td><td><em class="off">No effect</em> The page itself moves between MFA steps with <code>nextStepUrl</code> and <code>redirectUrl</code> of the response.</td></tr>
+<tr><td><code>tokenPersistence</code></td><td><code>'memory'</code></td><td>Where tokens are stored. Tokens in <code>'memory'</code> are deleted when the page is reloaded. <code>'sessionStorage'</code> and <code>'localStorage'</code> are also available.</td></tr>
+<tr><td><code>attachAuthorization</code></td><td>None</td><td>With <code>true</code>, the SDK adds the access token to <code>fetch</code> and <code>XMLHttpRequest</code> requests.</td></tr>
+</tbody>
 </table>
+<div class="note warn"><b>Tokens sent in a header</b><p>With the <code>HEADER</code> or <code>HEADER_COOKIE</code> transport, the access token is added to the page's requests only if <code>attachAuthorization: true</code> is set. The example above does not set it, so its requests after login are anonymous. The token is never added to page navigation.</p></div>
 <table>
-  <thead><tr><th>Method</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>init(options)</code></td><td>Reads the server configuration and initializes</td></tr>
-    <tr><td><code>selectFactor(factorType)</code></td><td>Selects a factor</td></tr>
-    <tr><td><code>verifyOtt(code, username)</code></td><td>Checks a one-time code (without <code>username</code>, the SDK's stored value)</td></tr>
-    <tr><td><code>verifyPasskey()</code></td><td>Passkey check: gets the options → <code>navigator.credentials.get()</code> → server check, in order</td></tr>
-    <tr><td><code>performWebAuthnAuthentication(headers, contextPath)</code></td><td>Low-level passkey flow for embedded pages</td></tr>
-    <tr><td><code>handleAuthenticationResult(result)</code></td><td>Puts the response's CSRF token into the page, stores the tokens, and resets the progress state for a completed response. It does not move pages</td></tr>
-    <tr><td><code>persistTokensToStorage(result)</code></td><td>Stores tokens as <code>tokenPersistence</code> says</td></tr>
-    <tr><td><code>logout()</code></td><td>Logs out and clears the client state and tokens</td></tr>
-    <tr><td><code>clearClientState()</code> · <code>clearPersistedTokens()</code></td><td>Clears the in-memory state or the stored tokens without a server call</td></tr>
-    <tr><td><code>apiClient.login(username, password)</code> · <code>apiClient.loginForm(username, password)</code></td><td>Primary login (REST JSON or form). When the answer is already complete (the policy asked for no factor), its tokens are kept as after a factor</td></tr>
-    <tr><td><code>apiClient.init(options)</code> · <code>apiClient.selectFactor(factorType)</code> · <code>apiClient.verifyOtt(code, username)</code> · <code>apiClient.logout()</code></td><td>The server calls behind <code>init</code>, <code>selectFactor</code>, <code>verifyOtt</code> and <code>logout</code>, without the client's state handling and page moves</td></tr>
-    <tr><td><code>apiClient.requestOttCode()</code></td><td>Gets a one-time code again</td></tr>
-    <tr><td><code>apiClient.getPasskeyOptions()</code> · <code>apiClient.verifyPasskey(credential)</code></td><td>Gets passkey options · checks the passkey</td></tr>
-    <tr><td><code>window.ContexaMFA.refreshTokens()</code></td><td>Refreshes the access token</td></tr>
-  </tbody>
+<thead><tr><th>Main method</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>init(options)</code></td><td>Reads the server configuration and initializes the SDK.</td></tr>
+<tr><td><code>apiClient.loginForm(username, password)</code>, <code>apiClient.login(username, password)</code></td><td>Sends the primary login as a form or as REST JSON. If the policy requires no factor and the response is already complete, the tokens are stored as well.</td></tr>
+<tr><td><code>selectFactor(factorType)</code></td><td>Selects a factor.</td></tr>
+<tr><td><code>apiClient.requestOttCode()</code></td><td>Requests a one-time code again.</td></tr>
+<tr><td><code>verifyOtt(code, username)</code></td><td>Verifies a one-time code. Without <code>username</code>, the value stored in the SDK is used.</td></tr>
+<tr><td><code>verifyPasskey()</code></td><td>Verifies a passkey. It gets the options, calls <code>navigator.credentials.get()</code> and has the server verify the result, in this order.</td></tr>
+<tr><td><code>window.ContexaMFA.refreshTokens()</code></td><td>Refreshes the access token.</td></tr>
+<tr><td><code>logout()</code></td><td>Logs out and deletes the client state and tokens.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Other methods and behavior<small><code>apiClient</code> for server calls only, token storage, CSRF token update</small></summary><div>
+<table>
+<thead><tr><th>Method</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>performWebAuthnAuthentication(headers, contextPath)</code></td><td>Low-level procedure of a passkey verification embedded in a page.</td></tr>
+<tr><td><code>handleAuthenticationResult(result)</code></td><td>Puts the CSRF token of the response into the page and stores the tokens. For a completed response, it resets the progress state; it does not move to another page.</td></tr>
+<tr><td><code>persistTokensToStorage(result)</code></td><td>Stores the tokens according to <code>tokenPersistence</code>.</td></tr>
+<tr><td><code>clearClientState()</code>, <code>clearPersistedTokens()</code></td><td>Delete the state in memory or the stored tokens without a server call.</td></tr>
+<tr><td><code>apiClient.init(options)</code>, <code>apiClient.selectFactor(factorType)</code>, <code>apiClient.verifyOtt(code, username)</code>, <code>apiClient.logout()</code></td><td>Make only the server call of the method with the same name. They do not handle the client state or move to another page.</td></tr>
+<tr><td><code>apiClient.getPasskeyOptions()</code>, <code>apiClient.verifyPasskey(credential)</code></td><td>Get the passkey options and verify a passkey.</td></tr>
+</tbody>
 </table>
 <ul>
-  <li>A login changes the CSRF token. When a login answer carries the new one (<code>csrfToken</code>, <code>csrfHeader</code>), the SDK writes it to the page's <code>_csrf</code> · <code>_csrf_header</code> meta tags, so a page that stays open after a script login can still log out and refresh tokens.</li>
-  <li>With the <code>HEADER</code> or <code>HEADER_COOKIE</code> transport the page's own requests carry the access token only with <code>attachAuthorization: true</code>; the example above leaves it off, so its requests after the login are anonymous. A page navigation never carries it.</li>
-  <li>The SDK's console messages hide token fields.</li>
+<li><strong>CSRF token:</strong> a login changes the CSRF token. If the response contains the new token (<code>csrfToken</code>, <code>csrfHeader</code>), the SDK writes it to the <code>_csrf</code> and <code>_csrf_header</code> meta tags. A page that stays open after a script login can therefore still log out and refresh tokens.</li>
+<li><strong>Console messages:</strong> token fields are masked.</li>
 </ul>
+</div></details>
 
-<h2 id="states">Progress states</h2>
-<p>A state machine (<code>MfaState</code>) manages MFA progress. Its end states are:</p>
+<h2 id="settings">Key settings</h2>
 <table>
-  <thead><tr><th>State</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>MFA_SUCCESSFUL</code></td><td>MFA succeeded</td></tr>
-    <tr><td><code>MFA_NOT_REQUIRED</code></td><td>MFA not needed</td></tr>
-    <tr><td><code>MFA_FAILED_TERMINAL</code></td><td>Final failure</td></tr>
-    <tr><td><code>MFA_CANCELLED</code></td><td>Cancelled by the user</td></tr>
-    <tr><td><code>MFA_SESSION_EXPIRED</code></td><td>MFA session expired</td></tr>
-    <tr><td><code>MFA_SESSION_INVALIDATED</code></td><td>MFA session invalidated</td></tr>
-    <tr><td><code>MFA_RETRY_LIMIT_EXCEEDED</code></td><td>Attempt limit (<code>contexa.auth.mfa.max-retry-attempts</code>) exceeded</td></tr>
-    <tr><td><code>MFA_SYSTEM_ERROR</code></td><td>System error</td></tr>
-  </tbody>
-</table>
-<div class="note">
-  <strong>No state change events are published.</strong> The state machine event classes (<code>MfaStateMachineEvents</code>) are in the code, but nothing publishes them in the current version, so <code>@EventListener</code> cannot receive them.
-</div>
-
-<h2 id="results">Changing result handling</h2>
-<ul>
-  <li>From the release after 0.3.0, <code>.mfa()</code>'s <code>mfaSuccessHandler</code> is called when a login of that flow completes and the step that completed it has no <code>successHandler</code>, and <code>mfaFailureHandler</code> when a step without a <code>failureHandler</code> fails. When the handler sends no response, CONTEXA's own answer follows. In 0.3.0 both accept a value but are not used.</li>
-  <li>A <code>successHandler</code> or <code>failureHandler</code> given to the primary login or to a factor is called for that step of that flow (<a href="authentication.html#handlers">Success and failure handling</a>).</li>
-  <li>The handlers that write MFA responses (<code>PrimaryAuthenticationSuccessHandler</code>, <code>MfaFactorProcessingSuccessHandler</code>, <code>UnifiedAuthenticationFailureHandler</code>) are classes that cannot be extended (final).</li>
-  <li>So MFA results are handled in the handlers above, or in the page or the SDK from the JSON and redirects in <a href="#responses">Response formats</a>. For single login flows see <a href="authentication.html#handlers">Success and failure handling</a>.</li>
-</ul>
-
-<h2 id="settings">Settings</h2>
-<table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning · when to change</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.auth.mfa.session-timeout-ms</code></td><td><code>600000</code></td><td>How long an MFA session lasts (ms). When users need more time to finish the factors</td></tr>
-    <tr><td><code>contexa.auth.mfa.challenge-timeout-ms</code></td><td><code>300000</code></td><td>Time limit of one factor's check (ms). Used for the expiry time in responses, and a factor submitted after it is refused with 403 <code>MFA_SESSION_EXPIRED</code></td></tr>
-    <tr><td><code>contexa.auth.mfa.max-retry-attempts</code></td><td><code>5</code></td><td>Attempt limit of a factor check. The <code>maxAttempts</code> of failure responses. Below 1 stops startup</td></tr>
-    <tr><td><code>contexa.auth.mfa.minimum-delay-ms</code></td><td><code>500</code></td><td>Minimum delay of login failure responses (ms)</td></tr>
-    <tr><td><code>contexa.auth.mfa.otp-token-validity-seconds</code></td><td><code>300</code></td><td>How long a one-time code inside MFA is valid (seconds)</td></tr>
-    <tr><td><code>contexa.auth.mfa.email-resend-interval-seconds</code></td><td><code>120</code></td><td>How long to wait before a code mail goes to the same address again (seconds)</td></tr>
-    <tr><td><code>contexa.identity.mfa.enabled</code></td><td><code>true</code></td><td>Off turns off the MFA policy auto-configuration</td></tr>
-  </tbody>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.auth.mfa.session-timeout-ms</code></td><td><code>600000</code></td><td>How long an MFA session lasts after it is created or after its last MFA step (ms). The default is 10 minutes.</td><td>Raise it when users do not have enough time to complete the MFA.</td></tr>
+<tr><td><code>contexa.auth.mfa.challenge-timeout-ms</code></td><td><code>300000</code></td><td>Time in which a started factor verification must be completed (ms). The default is 5 minutes, and later verifications are refused with 403 <code>MFA_SESSION_EXPIRED</code>. It also sets the expiry time in responses.</td><td>Raise it when users do not have enough time to verify a factor.</td></tr>
+<tr><td><code>contexa.auth.mfa.max-retry-attempts</code></td><td><code>5</code></td><td>Number of verification failures allowed for each authentication factor. It is <code>maxAttempts</code> in failure responses, and a value below 1 stops startup.</td><td>Adjust it to the security policy of your organization.</td></tr>
+<tr><td><code>contexa.auth.mfa.minimum-delay-ms</code></td><td><code>500</code></td><td>Minimum time before the response to a sign-in or a factor verification is sent (ms).</td><td>Not usually changed.</td></tr>
+<tr><td><code>contexa.auth.mfa.otp-token-validity-seconds</code></td><td><code>300</code></td><td>Validity of the six-digit one-time code that an MFA sends by mail (seconds).</td><td>Raise it when codes often expire because mail arrives late.</td></tr>
+<tr><td><code>contexa.auth.mfa.email-resend-interval-seconds</code></td><td><code>120</code></td><td>Minimum interval before a code mail is sent to the same address again (seconds).</td><td>Adjust it to the mail volume and to how soon users request a new code.</td></tr>
+<tr><td><code>contexa.identity.mfa.enabled</code></td><td><code>true</code></td><td>Whether the auto-configuration of MFA policies and pages is enabled. With <code>false</code>, the MFA policy evaluators, the policy provider and the MFA pages are not created.</td><td>Set <code>false</code> only when you register the MFA policies and pages yourself.</td></tr>
+</tbody>
 </table>
 <ul>
-  <li><strong>Where MFA sessions are kept</strong> is decided by <code>contexa.infrastructure.mode</code>: <code>standalone</code> (default) uses the HTTP session, <code>distributed</code> (with Redis) uses Redis, with the fixed Redis key prefix <code>mfa:session:v2:</code> and cookie name <code>MFA_SID</code>. The repository selection and Redis settings under <code>contexa.auth.mfa</code> are not read.</li>
-  <li>A user who needs to register a passkey after MFA is pointed to the registration page by the <code>nextAction</code> of the completion response.</li>
+<li><strong>Storage of MFA sessions:</strong> <code>contexa.infrastructure.mode</code> determines it. <code>standalone</code> (default) uses the HTTP session, and <code>distributed</code> with Redis uses Redis. The Redis key prefix <code>mfa:session:v2:</code> and the cookie name <code>MFA_SID</code> cannot be changed.</li>
+<li><strong>Settings without effect:</strong> the store selection and the Redis settings under <code>contexa.auth.mfa</code> are not used.</li>
 </ul>
-<p>All settings are in <a href="../../install/configuration/identity.html">Authentication and sign-in settings</a>.</p>
+<p>All settings are in <a href="../../install/configuration/identity.html">Authentication and Login Settings</a>.</p>
+
+<h2 id="summary">Summary</h2>
+<ul>
+<li>The default policy requires MFA at every new login, and a stored block or hold for review blocks the login.</li>
+<li>The second factors are a one-time code sent by mail and a passkey. Without <code>requiredFactors</code>, all registered factors are verified.</li>
+<li>A step-up decision after login also requires MFA again, and completing it changes the decision for that session to allow.</li>
+</ul>
+
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="authentication.html">Login Methods</a><span>Primary login, and detailed options of one-time codes and passkeys</span></li>
+<li><a href="zero-trust-filters.html">Applying Stored Decisions</a><span>Filters that require a step-up, and their responses</span></li>
+<li><a href="dsl.html">Identity DSL</a><span>Declaring authentication flows and configuring several chains</span></li>
+</ul>
