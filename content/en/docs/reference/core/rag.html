@@ -1,97 +1,144 @@
 <h1>RAG: Storing and Searching Documents</h1>
-  <p class="lead">How to store documents in CONTEXA's vector store (pgvector), find documents similar in meaning and send them to the AI model with the prompt (RAG). You will learn what to prepare, how storing, searching and failures work, how to build a domain-specific service, and how the decision engine's past decision records use the same store.</p>
+<p class="lead">Store documents in CONTEXA's vector store (pgvector), search for documents with a similar meaning, and use them in the prompt of the AI model. Storing and searching each take one method call.</p>
 
-<h2 id="overview">Overview</h2>
-<p>When a document is stored, the embedding model turns its text into a list of numbers (a vector) that goes into a pgvector table. A search turns the query text into a vector too and finds the nearest documents.</p>
+<h2 id="overview">API by task</h2>
+<table>
+<thead><tr><th>Task</th><th>API to use</th><th>Section</th></tr></thead>
+<tbody>
+<tr><td>Store documents</td><td><code>UnifiedVectorService.storeDocument()</code>, <code>storeDocuments()</code></td><td><a href="#store">Storing documents</a></td></tr>
+<tr><td>Search for similar documents</td><td><code>UnifiedVectorService.searchSimilar()</code></td><td><a href="#search">Searching documents</a></td></tr>
+<tr><td>Implement a dedicated service for one kind of document</td><td>Extend <code>AbstractVectorLabService</code></td><td><a href="#lab">Implementing a dedicated service</a></td></tr>
+<tr><td>Add the documents that were found to a model call automatically</td><td>Retrieval step of the pipeline, RAG advisor beans</td><td><a href="#pipeline">Pipeline and RAG advisors</a></td></tr>
+</tbody>
+</table>
 <figure class="dia">
-  <figcaption><strong>Storing and searching</strong>Shown for the general service (<code>UnifiedVectorService</code>). The two flows meet at the pgvector table.</figcaption>
-  <div class="lanes">
-    <section><h4>Store<small>storeDocument · storeDocuments</small></h4>
-      <ol class="flow">
-        <li class="request"><b>Document</b><span>Text and metadata</span></li>
-        <li><b>Fill in metadata</b><span>id · timestamp · documentType · version</span></li>
-        <li class="model"><b>Embedding</b><span>The embedding model turns the text into a vector</span></li>
-        <li><b>On failure</b><span>Put in the retry queue; the error is returned</span></li>
-      </ol>
-    </section>
-    <div class="bridge">
-      <i>write →</i>
-      <div class="store"><b>pgvector table</b><span>public.ctxa_vector_store by default</span></div>
-      <i>← read</i>
-    </div>
-    <section><h4>Search<small>searchSimilar</small></h4>
-      <ol class="flow">
-        <li class="request"><b>Query text</b><span>Filters can be given too</span></li>
-        <li><b>Check the search cache</b><span>The same search within 5 minutes returns its result</span></li>
-        <li class="model"><b>Embed the query</b><span>The query text becomes a vector</span></li>
-        <li><b>Nearest documents</b><span>Top 100 by default, relevance 0.5 or more</span></li>
-      </ol>
-    </section>
-  </div>
+<figcaption><strong>Processing order of storing and searching</strong>For the general service (<code>UnifiedVectorService</code>). The first row is storing, the second row is searching.</figcaption>
+<ol class="flow row">
+<li class="request"><b>Document to store</b><span>Text and metadata</span></li>
+<li class="contexa"><b>Complete the metadata</b><span>id, timestamp, documentType, version</span></li>
+<li class="model"><b>Embedding</b><span>Text converted to a vector</span></li>
+<li class="store"><b>pgvector table</b><span><code>ctxa_vector_store</code> by default</span></li>
+</ol>
+<ol class="flow row">
+<li class="request"><b>Query</b><span>Filters are optional</span></li>
+<li class="contexa"><b>Check the search cache</b><span>The same search within 5 minutes reuses the result</span></li>
+<li class="model"><b>Query embedding</b><span>Query converted to a vector</span></li>
+<li class="store"><b>Similar documents</b><span>Top 100 with relevance 0.5 or more by default</span></li>
+</ol>
 </figure>
+<details class="more"><summary>Difference between the general service and a dedicated service<small><code>UnifiedVectorService</code>, <code>AbstractVectorLabService</code>, <code>VectorOperations</code></small></summary><div>
 <ul>
-  <li><strong>General service (<code>UnifiedVectorService</code>):</strong> stores, searches and deletes any document. It has a search cache, a busy retry and a retry of failed stores. The decision engine's past decision records use this service too.</li>
-  <li><strong>Domain-specific service (Lab):</strong> extends <code>AbstractVectorLabService</code> for one kind of document and adds metadata enrichment, validation and metrics. Examples: <code>BehaviorVectorService</code> (core), <code>PolicyGenerationVectorService</code> (iam).</li>
-  <li>Both implement the same contract, <code>VectorOperations</code>.</li>
+<li><strong>General service (<code>UnifiedVectorService</code>):</strong> stores, searches and deletes any document. It provides a search cache, an overload retry and a retry of failed stores. The past decision records of the decision engine use this service too.</li>
+<li><strong>Dedicated service (Lab):</strong> extends <code>AbstractVectorLabService</code> for one kind of document. It adds metadata enrichment, validation and metrics. Examples: <code>BehaviorVectorService</code> (core), <code>PolicyGenerationVectorService</code> (iam)</li>
+<li>Both services implement the same interface, <code>VectorOperations</code>.</li>
 </ul>
+</div></details>
 
-<h2 id="prepare">Before you start</h2>
-<ul>
-  <li><strong>Vector store:</strong> with the Spring AI pgvector starter (<code>spring-ai-starter-vector-store-pgvector</code>) and an embedding model, CONTEXA builds its own vector store bean (<code>contexaVectorStore</code>) on the dedicated CONTEXA database. From the release after 0.3.0 the pgvector library that the CONTEXA starter brings is enough, and this bean does not need the Spring AI starter. It does not use your application's <code>VectorStore</code> bean. This bean is not a default injection candidate (<code>defaultCandidate = false</code>), so injecting a plain <code>VectorStore</code> does not give it; add <code>@Qualifier("contexaVectorStore")</code> to use it directly. Without this bean the general and behavior services are not created, and the pipeline's context retrieval returns nothing.</li>
-  <li><strong>Embedding model:</strong> one Spring AI embedding model (fixed to one provider). How it is chosen is in <a href="model-provider.html#embedding">Choosing the embedding model</a>. CONTEXA follows your application's model: OpenAI with no model named is Spring AI's default <code>text-embedding-ada-002</code>.</li>
-  <li><strong>Table:</strong> CONTEXA turns on <code>contexa.vectorstore.pgvector.initialize-schema</code> by default. The first start creates, in the dedicated CONTEXA database, the vector extension, the table (<code>public.ctxa_vector_store</code>), its HNSW index and the metadata index used by per-user searches.</li>
-  <li><strong>If migrations manage your schema,</strong> turn <code>initialize-schema</code> off and create the table, the vector index and the metadata index yourself. Off, nothing is created or changed at start.</li>
-  <li>CONTEXA's store reads the keys under <code>contexa.vectorstore.pgvector.*</code>. <code>spring.ai.vectorstore.pgvector.*</code> belongs to your application's own Spring AI store and is not used for CONTEXA's (the dimension is the one exception, read in the order below). The index type <code>contexa.vectorstore.pgvector.index-type</code> (default <code>HNSW</code>) and the distance <code>contexa.vectorstore.pgvector.distance-type</code> (default <code>COSINE_DISTANCE</code>) are not used by CONTEXA itself; they are handed to the Spring AI store builder when this store is made.</li>
-  <li>Leave <code>contexa.rag.enabled</code> on. With only this setting at <code>false</code> the application does not start, because other parts need its beans (<a href="../../install/configuration/infrastructure.html#switches">Turning features on and off</a>).</li>
-</ul>
-<pre><code class="language-yaml"># When migrations manage the production schema
+<h2 id="prepare">Prerequisites</h2>
+<p>With pgvector and an embedding model, CONTEXA creates the vector store bean (<code>contexaVectorStore</code>) and the table in its dedicated database.</p>
+<table>
+<thead><tr><th>Item</th><th>Required configuration</th></tr></thead>
+<tbody>
+<tr><td>pgvector library</td><td>0.3.0 needs the Spring AI pgvector starter (<code>spring-ai-starter-vector-store-pgvector</code>). From the release after 0.3.0, the library included in the CONTEXA starter is sufficient.</td></tr>
+<tr><td>Embedding model</td><td>One Spring AI embedding model. The provider is fixed to one (<a href="model-provider.html#embedding">selecting the embedding model</a>).</td></tr>
+<tr><td>Table</td><td>Created automatically at the first startup (<code>contexa.vectorstore.pgvector.initialize-schema</code>, default <code>true</code>).</td></tr>
+<tr><td><code>contexa.rag.enabled</code></td><td>Keep the default <code>true</code>. If only this setting is <code>false</code>, a required bean is missing and startup fails (<a href="../../install/configuration/infrastructure.html#switches">feature activation settings</a>).</td></tr>
+</tbody>
+</table>
+<p>When no model is set for OpenAI, the embedding model is <code>text-embedding-ada-002</code>, the default of Spring AI. CONTEXA uses the model that the application configures.</p>
+<p>If migrations manage your database schema, disable the automatic creation and create the table, the vector index and the metadata index yourself. Startup then creates and changes nothing.</p>
+<pre data-title="application.yml"><code class="language-yaml"># When migrations manage the schema of the production database
 contexa:
   vectorstore:
     pgvector:
-      initialize-schema: false   # read by Contexa's vector store (default true)</code></pre>
+      initialize-schema: false   # default true</code></pre>
+<details class="more"><summary>Vector store bean and what is created automatically<small>Bean injection, table and indexes, setting prefix, index type</small></summary><div>
+<ul>
+<li><strong>Created automatically:</strong> the vector extension, the table (<code>public.ctxa_vector_store</code>), the HNSW index and the metadata index used by searches per user, all in the dedicated CONTEXA database.</li>
+<li><strong><code>VectorStore</code> bean of the application:</strong> CONTEXA does not use it.</li>
+<li><strong>Bean injection:</strong> <code>contexaVectorStore</code> is not a default injection candidate (<code>defaultCandidate = false</code>). To use it directly, specify <code>@Qualifier("contexaVectorStore")</code>.</li>
+<li><strong>Without the bean:</strong> the general service and the behavior record service are not created, and the context retrieval of the pipeline returns an empty result.</li>
+<li><strong>Setting prefix:</strong> CONTEXA's store reads <code>contexa.vectorstore.pgvector.*</code>. <code>spring.ai.vectorstore.pgvector.*</code> applies to the Spring AI store of the application. The dimension is the only exception that CONTEXA also reads.</li>
+<li><strong>Index and distance:</strong> <code>contexa.vectorstore.pgvector.index-type</code> (default <code>HNSW</code>) and <code>contexa.vectorstore.pgvector.distance-type</code> (default <code>COSINE_DISTANCE</code>) are passed to the Spring AI store builder when the store is created.</li>
+</ul>
+</div></details>
 
-<h3 id="dimensions">Matching the dimension</h3>
-<p>The dimension of the pgvector table must equal the length of the vectors the embedding model produces. CONTEXA decides the dimension in the order below and puts the result in as a default setting. A new database gets a vector column of that size.</p>
-<ol>
-  <li><code>contexa.vectorstore.pgvector.dimensions</code> (or <code>spring.ai.vectorstore.pgvector.dimensions</code>)</li>
-  <li><code>contexa.llm.embedding.dimensions</code></li>
-  <li>The provider setting: <code>spring.ai.openai.embedding.dimensions</code> for OpenAI; <code>contexa.llm.embedding.ollama.dimensions</code> · <code>spring.ai.ollama.embedding.options.dimensions</code> for Ollama (Spring AI 2.1.0 has no Ollama embedding dimension setting, so CONTEXA reads the second only as the declared dimension)</li>
-  <li>The value of a model CONTEXA knows: 1536 for <code>text-embedding-ada-002</code> and <code>text-embedding-3-small</code>, 3072 for <code>text-embedding-3-large</code>, 1024 for <code>mxbai-embed-large</code> and <code>bge-m3</code>. From the release after 0.3.0 also 768 for Ollama <code>nomic-embed-text</code>, 384 for <code>all-minilm</code>, and 1024 for <code>snowflake-arctic-embed</code> and <code>bge-large</code>, and an Ollama model name with a tag (such as <code>:latest</code>) is known as well</li>
-  <li>For any other model, one of 1 to 3 must be set (otherwise the application does not start).</li>
-</ol>
-<pre><code class="language-yaml"># A smaller output (OpenAI): text-embedding-3-large gives 3072 dimensions by itself
+<h3 id="dimensions">Vector dimension</h3>
+<p>The dimension of the table must equal the length of the vectors that the embedding model produces. CONTEXA sets the dimension automatically for the following models. For any other model, startup requires <code>contexa.vectorstore.pgvector.dimensions</code>.</p>
+<table>
+<thead><tr><th>Dimension</th><th>Models set automatically</th></tr></thead>
+<tbody>
+<tr><td>1536</td><td><code>text-embedding-ada-002</code>, <code>text-embedding-3-small</code></td></tr>
+<tr><td>3072</td><td><code>text-embedding-3-large</code></td></tr>
+<tr><td>1024</td><td><code>mxbai-embed-large</code>, <code>bge-m3</code>. From the release after 0.3.0, also Ollama <code>snowflake-arctic-embed</code> and <code>bge-large</code></td></tr>
+<tr><td>768</td><td>From the release after 0.3.0, Ollama <code>nomic-embed-text</code></td></tr>
+<tr><td>384</td><td>From the release after 0.3.0, Ollama <code>all-minilm</code></td></tr>
+</tbody>
+</table>
+<p>From the release after 0.3.0, Ollama model names with a tag such as <code>:latest</code> are also recognized. An OpenAI model can be set to a smaller output dimension.</p>
+<pre data-title="application.yml"><code class="language-yaml"># A smaller output dimension (OpenAI): the default of text-embedding-3-large is 3072
 spring:
   ai:
     openai:
       embedding:
         model: text-embedding-3-large
         dimensions: 1536</code></pre>
-<p>The dimension is checked at start, and start stops in these cases:</p>
+<div class="note warn"><b>The application does not start when the dimension does not match</b><ul>
+<li>No dimension is set for an embedding model that is not in the list: <code>Unknown embedding model dimension</code></li>
+<li>The pgvector dimension setting differs from the length of the vectors that the model produces: <code>The embedding model's vectors do not fit the vector store</code></li>
+<li>The pgvector dimension setting differs from the dimension of the embedding settings: <code>Embedding dimension mismatch</code></li>
+<li>The dimension of the <code>embedding</code> column in an existing table differs from the setting</li>
+<li>The dimension of a table that CONTEXA creates exceeds 2000</li>
+</ul></div>
+<details class="more"><summary>Order that determines the dimension<small>Setting names and their priority, OpenAI, Ollama</small></summary><div>
+<p>The dimension is determined in this order and applied as a default setting. The vector column of a new database is also created with this size.</p>
+<ol>
+<li><code>contexa.vectorstore.pgvector.dimensions</code> or <code>spring.ai.vectorstore.pgvector.dimensions</code></li>
+<li><code>contexa.llm.embedding.dimensions</code></li>
+<li><code>spring.ai.openai.embedding.dimensions</code> for OpenAI, <code>contexa.llm.embedding.ollama.dimensions</code> and <code>spring.ai.ollama.embedding.options.dimensions</code> for Ollama</li>
+<li>The dimension of a model in the table above</li>
+<li>For a model that is not in the list, one of 1 to 3 is required. Without it, the application does not start.</li>
+</ol>
+<p>Spring AI 2.1.0 has no dimension setting for Ollama embedding. CONTEXA uses <code>spring.ai.ollama.embedding.options.dimensions</code> only to determine the dimension.</p>
+</div></details>
+<details class="more"><summary>Actions when an existing table has another dimension or the dimension exceeds 2000<small>Recreating the table, 1024 table of an earlier version, limit of the HNSW index</small></summary><div>
 <ul>
-  <li>An unknown embedding model without a dimension set (<code>Unknown embedding model dimension</code>)</li>
-  <li>The pgvector dimension setting differs from the length of the vectors the model produces (<code>The embedding model's vectors do not fit the vector store</code>), or from the dimension the embedding settings give (<code>Embedding dimension mismatch</code>)</li>
-  <li>The <code>embedding</code> column of an existing table has another dimension than the setting. Recreate the table or embed the documents again. An OpenAI installation from an earlier version (a 1024 table) stays as it is with <a href="../../install/configuration/ai.html#dimensions">two lines</a>, with nothing embedded again.</li>
-  <li>Above 2000 dimensions while CONTEXA creates the table: a pgvector HNSW index holds up to 2000. Configure a smaller output, or create the table yourself and set <code>contexa.vectorstore.pgvector.initialize-schema=false</code>.</li>
+<li><strong>Existing table with another dimension:</strong> recreate the table or embed the documents again. A 1024-dimension table that an earlier version created with OpenAI can stay as it is with <a href="../../install/configuration/ai.html#dimensions">two lines of settings</a>, without a new embedding.</li>
+<li><strong>More than 2000 dimensions:</strong> the HNSW index of pgvector supports up to 2000 dimensions. Set a smaller output dimension, or create the table yourself and set <code>contexa.vectorstore.pgvector.initialize-schema=false</code>.</li>
 </ul>
-<p>When the check passes, INFO <code>Embedding vector dimension verified: provider=…, model=…, dimension=…, source=…</code> is logged.</p>
+</div></details>
 
 <h2 id="store">Storing documents</h2>
-<pre><code class="language-java">// Assumes UnifiedVectorService was injected
+<p>Inject <code>UnifiedVectorService</code> and call <code>storeDocument()</code>. An empty text causes a <code>VectorStoreException</code>.</p>
+<pre><code class="language-java">// unifiedVectorService: the injected UnifiedVectorService bean
 Document policyDoc = new Document(
         "Users must use MFA for admin operations",
         Map.of("documentType", "policy", "category", "auth"));
 
 unifiedVectorService.storeDocument(policyDoc);</code></pre>
+<div class="note warn"><b><code>documentType</code> values not to use for application documents</b><p><code>behavior</code>, <code>behavior_analysis</code>, <code>suspicious</code>, <code>threat</code> and <code>ambiguous</code> are names of decision records. Documents with these names are deleted together with the decision records after the retention period (default 90 days).</p></div>
+<table>
+<thead><tr><th>Required behavior</th><th>Method</th></tr></thead>
+<tbody>
+<tr><td>Store several documents</td><td><code>storeDocuments(list)</code>. They are stored in batches of <code>contexa.vectorstore.pgvector.batch-size</code> (default 100).</td></tr>
+<tr><td>Overwrite the document of the same event</td><td>Set both <code>eventId</code> and <code>documentType</code> in the metadata. The id is derived from the two values, so the existing row is overwritten and no row is added.</td></tr>
+<tr><td>Store later</td><td><code>storeLater(document)</code>. The document goes to the retry queue, or is stored immediately when the retry is disabled.</td></tr>
+<tr><td>Delete documents</td><td><code>deleteDocuments(ids)</code></td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Metadata added automatically and the time limit<small>id, timestamp, documentType, version, embeddingModel, 15 seconds</small></summary><div>
 <ul>
-  <li><strong>Metadata filled in:</strong> <code>id</code> (the document's id), <code>timestamp</code> (now, when missing), <code>documentType</code> (<code>standard</code>, when missing), <code>version</code> (<code>1.0</code>, when missing). When the embedding model is known, <code>embeddingModel</code> (<code>provider/model</code>) is added too and kept out of the embedded text.</li>
-  <li><strong>Same event, overwritten:</strong> when the metadata has both <code>eventId</code> and <code>documentType</code>, the id is made from the two (<code>UnifiedVectorService.documentId()</code>). Storing the same event again overwrites the row instead of adding one.</li>
-  <li><strong>Several:</strong> <code>storeDocuments(list)</code> stores them in batches of <code>contexa.vectorstore.pgvector.batch-size</code> (default 100).</li>
-  <li><strong>Later:</strong> <code>storeLater(document)</code> does not store now but leaves the document to the retry queue (with the retry off, it is stored at once).</li>
-  <li>An empty text fails with <code>VectorStoreException</code>. The store time limit is <code>contexa.vectorstore.pgvector.store-timeout-ms</code> (default 15000 ms).</li>
-  <li>A <code>documentType</code> of <code>behavior</code>, <code>behavior_analysis</code>, <code>suspicious</code>, <code>threat</code> or <code>ambiguous</code> is deleted with the decision records once their retention passes (<a href="#decision-records">below</a>). Use other names for application documents.</li>
+<li><code>id</code>: the id of the document</li>
+<li><code>timestamp</code>: the current time, when missing</li>
+<li><code>documentType</code>: <code>standard</code>, when missing</li>
+<li><code>version</code>: <code>1.0</code>, when missing</li>
+<li><code>embeddingModel</code>: added as <code>provider/model</code> when the embedding model is known. This value is not part of the text that is embedded.</li>
 </ul>
+<p>The time limit of a store is <code>contexa.vectorstore.pgvector.store-timeout-ms</code> (default 15000 ms). <code>UnifiedVectorService.documentId()</code> calculates the id of an event document.</p>
+</div></details>
 
-<h2 id="search">Searching</h2>
+<h2 id="search">Searching documents</h2>
+<p>With only a query, the search returns up to 100 documents with a relevance of 0.5 or more. Application documents and decision records are in the same table, so limit the search with a filter on <code>documentType</code> or a business category.</p>
 <pre><code class="language-java">// Filter by equality (==)
 List&lt;Document&gt; docs = unifiedVectorService.searchSimilar(
         "multi-factor authentication requirements",
@@ -104,33 +151,68 @@ List&lt;Document&gt; top5 = unifiedVectorService.searchSimilar(SearchRequest.bui
         .similarityThreshold(0.7)
         .filterExpression("category == 'auth' &amp;&amp; version == '1.0'")
         .build());</code></pre>
-<ul>
-  <li><strong>Defaults:</strong> with only a query, the top <code>contexa.vectorstore.pgvector.top-k</code> (100) documents with relevance <code>contexa.vectorstore.pgvector.similarity-threshold</code> (0.5) or more. The search time limit is <code>contexa.vectorstore.pgvector.search-timeout-ms</code> (15000 ms) and the HNSW search width <code>contexa.vectorstore.pgvector.hnsw.ef-search</code> (100).</li>
-  <li><strong>Search cache:</strong> results of the same search are kept for <code>contexa.security.tiered.vector-cache.expire-minutes</code> (5 minutes), at most <code>max-size</code> (10000). A write clears the searches it can change (the writer's, its organization's and unscoped ones; <code>invalidate-on-write</code>). Turn it off with <code>contexa.security.tiered.vector-cache.enabled=false</code>.</li>
-</ul>
 <table>
-  <thead><tr><th>Filter value</th><th>General service <code>searchSimilar(query, filters)</code></th><th>Lab service</th></tr></thead>
-  <tbody>
-    <tr><td>Text, number</td><td>Equality (<code>==</code>)</td><td>Equality</td></tr>
-    <tr><td>True, false</td><td>Equality</td><td>Ignored</td></tr>
-    <tr><td>List (<code>List</code>)</td><td>Not supported (the value becomes text and is compared for equality)</td><td>Membership (<code>IN</code>)</td></tr>
-    <tr><td>Map with <code>gte</code> · <code>lte</code></td><td>Not supported</td><td>Range (both needed)</td></tr>
-  </tbody>
+<thead><tr><th>Filter value</th><th>General service <code>searchSimilar(query, filters)</code></th><th>Dedicated service (Lab)</th></tr></thead>
+<tbody>
+<tr><td>String, number</td><td>Equality (<code>==</code>)</td><td>Equality</td></tr>
+<tr><td>True, false</td><td>Equality</td><td>Ignored</td></tr>
+<tr><td>List (<code>List</code>)</td><td>Not supported. The value is converted to a string and compared for equality.</td><td>Membership (<code>IN</code>)</td></tr>
+<tr><td>Map with <code>gte</code> and <code>lte</code></td><td>Not supported</td><td>Range. Both values are required.</td></tr>
+</tbody>
 </table>
-<p>Filter keys of the general service start with a letter or <code>_</code> and may use only letters, digits, <code>_</code>, <code>.</code> and <code>-</code> (otherwise <code>IllegalArgumentException: Unsafe vector filter key</code>). Several conditions must all match (AND).</p>
-
-<h2 id="failures">Preparing for failures</h2>
 <ul>
-  <li><strong>Busy retry:</strong> when the store answers "busy" (<code>maximum pending requests exceeded</code>, <code>server busy, please try again</code>, HTTP 503, a Spring AI transient error), it is tried up to 5 times in all, waiting from 250 ms and doubling (at most 2 seconds). Change the count with the JVM system property <code>contexa.vector.busy-retry-attempts</code>.</li>
-  <li><strong>Retry of failed stores (on by default):</strong> a document whose store failed goes into a queue while the error is returned to the caller, and is stored again in the background. It is set with <code>contexa.vectorstore.retry.*</code>: a queue of 2000 (when full, the oldest document is dropped), at most 20 tries per document and up to 1 hour from its first failure, a first wait of 10 seconds doubling up to 5 minutes, and 20 documents per retry (halved while retries fail, growing back after they succeed). With <code>contexa.vectorstore.retry.enabled=false</code> the failure is only returned.</li>
-  <li><strong>To survive a restart:</strong> the queue is in memory by default and is lost on restart. If it must survive, provide your own <code>FailedDocumentSink</code> bean (for example an outbox table).</li>
-  <li><strong>Deletion and account purge:</strong> <code>deleteDocuments(ids)</code> also removes the same documents waiting in the queue. When an account is deleted, that user's waiting documents are dropped (<code>discardPendingStores(userId)</code>).</li>
-  <li>To learn about documents stored late, register <code>addRetriedStoreListener(listener)</code>.</li>
+<li>With several conditions, only documents that match all of them are returned (AND).</li>
+<li>A filter key of the general service starts with a letter or <code>_</code> and contains only letters, digits, <code>_</code>, <code>.</code> and <code>-</code>. Any other character causes <code>IllegalArgumentException: Unsafe vector filter key</code>.</li>
 </ul>
+<details class="more"><summary>Default values of the search and the search cache<small>Number of results, relevance, time limit, HNSW search width, 5-minute cache</small></summary><div>
+<ul>
+<li><strong>Number of results:</strong> <code>contexa.vectorstore.pgvector.top-k</code> (default 100)</li>
+<li><strong>Relevance:</strong> <code>contexa.vectorstore.pgvector.similarity-threshold</code> (default 0.5)</li>
+<li><strong>Time limit:</strong> <code>contexa.vectorstore.pgvector.search-timeout-ms</code> (default 15000 ms)</li>
+<li><strong>HNSW search width:</strong> <code>contexa.vectorstore.pgvector.hnsw.ef-search</code> (default 100)</li>
+<li><strong>Search cache:</strong> the result of a search is kept for <code>contexa.security.tiered.vector-cache.expire-minutes</code> (default 5 minutes). The cache holds at most <code>max-size</code> (default 10000) results. Disable it with <code>contexa.security.tiered.vector-cache.enabled=false</code>.</li>
+<li><strong>Clearing the cache:</strong> storing a document clears the cached searches that it affects (<code>invalidate-on-write</code>). These are the searches of the storing user, of that user's organization, and searches without a scope.</li>
+</ul>
+</div></details>
 
-<h2 id="lab">Building a domain-specific service (Lab)</h2>
-<p>For a service that handles only one kind of document, extend <code>AbstractVectorLabService</code>. Fill in four methods and storing gets metadata enrichment and validation, and searching gets the service's own filters.</p>
-<pre><code class="language-java">public class FaqVectorService extends AbstractVectorLabService {
+<h2 id="failures">Failure handling and verification</h2>
+<p>The general service retries transient errors immediately and stores failed documents again in the background. A failed store also returns the error to the calling code.</p>
+<table>
+<thead><tr><th>Item</th><th>Overload retry</th><th>Retry of failed stores (enabled by default)</th></tr></thead>
+<tbody>
+<tr><td>Target</td><td>Stores and searches that the store answers with an overload</td><td>Documents that could not be stored</td></tr>
+<tr><td>Count</td><td>Up to 5 attempts in total</td><td>Up to 20 retries for each document, within 1 hour of its first failure</td></tr>
+<tr><td>Wait</td><td>From 250 ms, doubled each time, at most 2 seconds</td><td>From 10 seconds, doubled each time, at most 5 minutes</td></tr>
+<tr><td>Setting</td><td>JVM system property <code>contexa.vector.busy-retry-attempts</code> (count)</td><td><code>contexa.vectorstore.retry.*</code></td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>A restart deletes the retry queue</b><p>The queue is in memory by default. To keep it across restarts, register your own <code>FailedDocumentSink</code> bean (for example an outbox table).</p></div>
+<details class="more"><summary>What counts as an overload, and behavior of the retry queue<small>Error messages, queue of 2000, batches of 20, deletion and account cleanup, notification</small></summary><div>
+<ul>
+<li><strong>Responses treated as an overload:</strong> <code>maximum pending requests exceeded</code>, <code>server busy, please try again</code>, HTTP 503, a transient error of Spring AI</li>
+<li><strong>Size of the queue:</strong> 2000 documents. When it is full, the oldest document is discarded.</li>
+<li><strong>Retry batch:</strong> 20 documents at a time. The number is halved while failures continue and grows again after a success.</li>
+<li><strong>Disabling:</strong> with <code>contexa.vectorstore.retry.enabled=false</code>, only the error is returned.</li>
+<li><strong>Deleting documents:</strong> <code>deleteDocuments(ids)</code> also deletes the same documents in the queue.</li>
+<li><strong>Deleting an account:</strong> the waiting documents of that user are discarded (<code>discardPendingStores(userId)</code>).</li>
+<li><strong>Notification:</strong> register <code>addRetriedStoreListener(listener)</code> to learn which documents a retry stored.</li>
+</ul>
+</div></details>
+<h3 id="check">Verifying operation</h3>
+<table>
+<thead><tr><th>Information</th><th>Method</th></tr></thead>
+<tbody>
+<tr><td>Dimension check passed</td><td>INFO log at startup: <code>Embedding vector dimension verified: provider=…, model=…, dimension=…, source=…</code></td></tr>
+<tr><td>Number of failed stores</td><td>The <code>StoreFailureStats</code> returned by <code>unifiedVectorService.storeFailureStats()</code>. With Micrometer, the meters <code>contexa.vector.store.*</code> also record them.</td></tr>
+<tr><td>Hits and misses of the search cache</td><td><code>VectorStoreCacheLayer.getStatistics()</code> (when <code>record-stats</code> is enabled)</td></tr>
+<tr><td>Overload retry</td><td>WARN log <code>[UnifiedVectorService] Retrying … after busy failure (attempt=…, backoff=…ms, …)</code></td></tr>
+</tbody>
+</table>
+<p>The items of the statistics and the meters are <code>failed</code>, <code>pending</code> (waiting), <code>retried</code> (stored by a retry), <code>dropped</code> (discarded) and <code>deferred</code> (stored later).</p>
+
+<h2 id="lab">Implementing a dedicated service (Lab)</h2>
+<p>A service for only one kind of document extends <code>AbstractVectorLabService</code>. When you implement four methods, metadata enrichment and validation apply to every store.</p>
+<pre data-title="FaqVectorService.java"><code class="language-java">public class FaqVectorService extends AbstractVectorLabService {
 
     public FaqVectorService(@Qualifier("contexaVectorStore") VectorStore vectorStore,
                             ContexaRagProperties ragProperties) {
@@ -157,15 +239,13 @@ List&lt;Document&gt; top5 = unifiedVectorService.searchSimilar(SearchRequest.bui
         }
     }
 }</code></pre>
+<div class="note warn"><b>The search is not limited automatically</b><p>The default implementation of <code>getLabSpecificFilters()</code> returns an empty filter, so the results also include other kinds of documents. To search only the documents of your service, override this method and return a <code>documentType</code> condition.</p></div>
 <ul>
-  <li><strong>On store:</strong> <code>id</code> (random when missing), <code>timestamp</code>, <code>documentType</code> (<code>getDocumentType()</code> when missing), <code>labName</code> and <code>processingTimestamp</code> are added; then validation (<code>contexa.rag.lab.validation-enabled</code>) and enrichment (<code>contexa.rag.lab.enrichment-enabled</code>) run in that order, and metadata with <code>null</code> values is removed. Several documents go in batches of <code>contexa.rag.lab.batch-size</code>.</li>
-  <li><strong>On search:</strong> the filters returned by <code>getLabSpecificFilters()</code> are added. A <code>topK</code> entry in the filters sets the count, otherwise <code>contexa.rag.lab.top-k</code>. The relevance is <code>contexa.rag.lab.similarity-threshold</code>.</li>
-  <li>A Lab service uses the <code>VectorStore</code> directly; it has no search cache, busy retry or store retry.</li>
-  <li>Its delete method runs in a transaction of CONTEXA's transaction manager (<code>contexaTransactionManager</code>) when it is a Spring bean. In 0.3.0 the store methods do too; from the release after 0.3.0 they do not.</li>
-  <li>With a <code>VectorStoreMetrics</code> bean, counts, times and errors of stores, searches and deletes are recorded per service name. OSS has no implementation of this bean.</li>
-  <li>To act after a store or search, override <code>postProcessDocument(document, operationType)</code>.</li>
+<li><strong>Number of results and relevance:</strong> <code>topK</code> in the filters sets the number of results, otherwise <code>contexa.rag.lab.top-k</code> applies. The relevance is <code>contexa.rag.lab.similarity-threshold</code>.</li>
+<li><strong>Difference from the general service:</strong> it uses the <code>VectorStore</code> directly, so there is no search cache, no overload retry and no retry of failed stores.</li>
+<li><strong>Processing after a store:</strong> override <code>postProcessDocument(document, operationType)</code>. This method is called only after a document is stored.</li>
 </ul>
-<pre><code class="language-yaml"># Settings shared by Lab services (the defaults)
+<pre data-title="application.yml"><code class="language-yaml"># Common settings of dedicated services (Lab) and their defaults
 contexa:
   rag:
     lab:
@@ -174,17 +254,31 @@ contexa:
       similarity-threshold: 0.75
       validation-enabled: true
       enrichment-enabled: true</code></pre>
+<details class="more"><summary>Processing order of a store, transaction, metrics<small>Added metadata, validation and enrichment, <code>contexaTransactionManager</code>, <code>VectorStoreMetrics</code></small></summary><div>
+<ol>
+<li>Adds <code>id</code> (a random value when missing), <code>timestamp</code>, <code>documentType</code> (<code>getDocumentType()</code> when missing), <code>labName</code> and <code>processingTimestamp</code>.</li>
+<li>Validates the document when <code>contexa.rag.lab.validation-enabled</code> is enabled.</li>
+<li>Enriches the metadata when <code>contexa.rag.lab.enrichment-enabled</code> is enabled.</li>
+<li>Removes metadata with the value <code>null</code> and stores the document. Several documents are stored in batches of <code>contexa.rag.lab.batch-size</code>.</li>
+</ol>
+<ul>
+<li><strong>Transaction:</strong> when the service is a Spring bean, its delete method runs in a transaction of CONTEXA's transaction manager (<code>contexaTransactionManager</code>). In 0.3.0 the store methods do too. From the release after 0.3.0, the store methods do not.</li>
+<li><strong>Metrics:</strong> with a <code>VectorStoreMetrics</code> bean, the number, time and errors of stores, searches and deletions are recorded by service name. The OSS edition has no implementation of this bean.</li>
+</ul>
+</div></details>
 
-<h2 id="behavior">Behavior record service (BehaviorVectorService)</h2>
-<p>A Lab service that stores user behavior as documents and finds similar behavior (name <code>BehavioralAnalysis</code>, document type <code>behavior</code>, bean <code>contexaBehaviorVectorService</code>). It is created when the <code>contexaVectorStore</code> bean exists. No OSS code calls its methods; the decision engine stores and searches its past decision records through the general service, not this one (<a href="#decision-records">below</a>).</p>
+<h3 id="behavior">Behavior record service (BehaviorVectorService)</h3>
+<p>This built-in dedicated service stores user behavior as documents and searches for similar behavior. No OSS code calls it. The decision engine stores and searches its past decision records with the general service, not with this one.</p>
+<details class="more"><summary>Methods and example of the behavior record service<small>Bean name, stored format, validation, enrichment, retention</small></summary><div>
+<p>The service name is <code>BehavioralAnalysis</code>, the document type is <code>behavior</code> and the bean name is <code>contexaBehaviorVectorService</code>. It is created when the <code>contexaVectorStore</code> bean exists.</p>
 <table>
-  <thead><tr><th>Method</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>storeBehavior(context)</code></td><td>Stores user, IP (<code>remoteIp</code>), session (a random ID when missing), browser, OS, new device and new location as metadata, with the text <code>User: …, IP: …, Path: …, Activity: …</code>. The path is the context metadata <code>requestPath</code></td></tr>
-    <tr><td><code>storeThreatPattern(context, response)</code></td><td>Stores a threat pattern as document type <code>threat</code>. A failure is only logged, not thrown</td></tr>
-    <tr><td><code>storeAnalysisResult(context, response)</code></td><td>Stores an analysis result as document type <code>behavior_analysis</code> (<code>analysisId</code>)</td></tr>
-    <tr><td><code>findSimilarBehaviors(userId, ip, path, topK)</code></td><td>Similar behavior among that user's documents of this service; an empty list on failure</td></tr>
-  </tbody>
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>storeBehavior(context)</code></td><td>Stores the behavior of a user. The text has the form <code>User: …, IP: …, Path: …, Activity: …</code>, and the path is <code>requestPath</code> of the context metadata.</td></tr>
+<tr><td><code>storeThreatPattern(context, response)</code></td><td>Stores a threat pattern with the document type <code>threat</code>. A failure is only logged, without an exception.</td></tr>
+<tr><td><code>storeAnalysisResult(context, response)</code></td><td>Stores an analysis result with the document type <code>behavior_analysis</code> (<code>analysisId</code>).</td></tr>
+<tr><td><code>findSimilarBehaviors(userId, ip, path, topK)</code></td><td>Searches for similar behavior in the documents of that user that this service stored. Returns an empty list on failure.</td></tr>
+</tbody>
 </table>
 <pre><code class="language-java">BehavioralAnalysisContext context = new BehavioralAnalysisContext("user-123", "session-abc");
 context.setRemoteIp("192.168.1.100");
@@ -197,78 +291,114 @@ behaviorVectorService.storeBehavior(context);
 List&lt;Document&gt; similar = behaviorVectorService
         .findSimilarBehaviors("user-123", "192.168.1.100", "/api/reports", 5);</code></pre>
 <ul>
-  <li><strong>Validation:</strong> the metadata must have one of <code>userId</code>, <code>sessionId</code> or <code>ipAddress</code>, and the text must be at least 10 characters.</li>
-  <li><strong>Enrichment:</strong> adds <code>hour</code>, <code>dayOfWeek</code> and <code>isWeekend</code> of the storing time, and <code>networkSegment</code>, the part of <code>remoteIp</code> before its last dot.</li>
-  <li>The <code>behavior</code>, <code>threat</code> and <code>behavior_analysis</code> documents of this service are also deleted with the decision records once their retention passes.</li>
+<li><strong>Stored metadata:</strong> user, IP (<code>remoteIp</code>), session (a random ID when missing), browser, operating system, new device, new location</li>
+<li><strong>Validation:</strong> the metadata must contain <code>userId</code>, <code>sessionId</code> or <code>ipAddress</code>, and the text must have at least 10 characters.</li>
+<li><strong>Enrichment:</strong> adds <code>hour</code>, <code>dayOfWeek</code> and <code>isWeekend</code> of the store time, and <code>networkSegment</code>. <code>networkSegment</code> is the part of <code>remoteIp</code> before the last dot.</li>
+<li><strong>Retention:</strong> <code>behavior</code>, <code>threat</code> and <code>behavior_analysis</code> documents are deleted together with the decision records after the retention period.</li>
 </ul>
+</div></details>
 
-<h2 id="decision-records">The decision engine's past decision records</h2>
-<p>The security decision engine keeps no store of its own: it uses the same general service (<code>UnifiedVectorService</code>) and the same pgvector table. The engine's side is in <a href="../architecture/decision-engine.html#learning">Decision Engine: what is learned</a>.</p>
-<ul>
-  <li><strong>Storing:</strong> a decision document is stored only for a decision that actually stands: in enforce mode the one applied, in shadow mode the one CONTEXA remembered. A decision kept out by a stricter one in force is not stored. The document type follows the decision: ALLOW → <code>behavior</code>, BLOCK → <code>threat</code>, CHALLENGE → <code>suspicious</code>, ESCALATE and pending analysis → <code>ambiguous</code>. The id comes from the event ID and the document type, and a failed store goes through the retry queue above.</li>
-  <li><strong>Reading:</strong> the decision prompt looks the person's records up directly in the pgvector table's metadata, without an embedding (exact lookup, <code>PgVectorPastRecordQuery</code>), and joins a similarity search whose finds are drawn as similar cases (<code>SimilarCase</code> lines). A prompt version that deletes the part "Similar case reading" turns the similarity search off. An event without a user ID looks up no past records. From the release after 0.3.0 the exact lookup leaves out the records of an action taken because the analysis failed.</li>
-  <li><strong>Retention:</strong> <code>behavior</code>, <code>behavior_analysis</code>, <code>suspicious</code>, <code>threat</code> and <code>ambiguous</code> documents older than <code>contexa.rag.etl.behavior.retention-days</code> (90 days) are deleted every day at 03:45 (<code>contexa.rag.etl.behavior.retention-cleanup-cron</code>). Zero or less keeps them. The search cache is cleared after a deletion.</li>
-  <li><strong>Because the table is shared,</strong> application documents and decision records live in one table. Keep the <code>documentType</code> of application documents different from the five names above.</li>
-</ul>
-
-<h2 id="pipeline">The pipeline and the RAG advisors</h2>
-<ul>
-  <li><strong>The pipeline's context retrieval step (<code>CONTEXT_RETRIEVAL</code>):</strong> the default retriever (<code>AuthorizedContextRetriever</code>) searches through the general service. The query is the request parameter <code>naturalLanguageQuery</code>, otherwise the text of the domain context. It finds the top <code>contexa.rag.defaults.top-k</code> (10) documents with relevance <code>contexa.rag.defaults.similarity-threshold</code> (0.7) or more, and puts into the prompt only those that fit the request's user, organization, tenant and retrieval purpose (<code>PromptContextAuthorizationService</code>). A document that holds a prompt-injection phrase (such as <code>ignore previous instructions</code>) is left out as well; from the release after 0.3.0 Korean phrases are checked too. The pipeline is in <a href="pipeline.html">AI pipeline</a>.</li>
-  <li><strong>RAG retrieval advisor beans:</strong> with the <code>contexaVectorStore</code> and <code>contexaChatClientBuilder</code> (made when there is a primary chat model) beans, Spring AI <code>RetrievalAugmentationAdvisor</code> beans are created: <code>contexaRiskAssessmentRagAdvisor</code> (<code>risk_assessment</code> documents with <code>riskScore</code> 0.5 or more, <code>contexa.rag.risk.top-k</code> 50 · <code>similarity-threshold</code> 0.8) and <code>contexaPolicyGenerationRagAdvisor</code> (<code>policy_evolution</code> documents, 20 · 0.7). Both first refine the query with the chat model.</li>
-  <li><code>contexaBehaviorAnalysisRagAdvisor</code> is created only with <code>contexa.rag.behavior.shared-advisor-enabled=true</code> (off by default). It uses <code>contexa.rag.defaults.top-k</code> (10) and <code>similarity-threshold</code> (0.7) for the count and the relevance. It searches the <code>behavior</code> documents of <strong>every user</strong> from the last <code>contexa.rag.behavior.lookback-days</code> (30) days, so for per-user retrieval write your own advisor with a user condition.</li>
-  <li>No OSS code uses these advisor beans, and they do not enter the registry automatically. To use one, add it to a call with <code>ExecutionContext.addAdvisor(…)</code>, which attaches it only to the <code>execute()</code> family and not to <code>stream()</code> (<a href="advisor.html#overview">Advisors</a>).</li>
-  <li><code>contexa.rag.vocabulary-reindex-on-start</code> (default <code>true</code>): after start, in the background, past-record documents stored under an older classification vocabulary are moved to the current one.</li>
-</ul>
-
-<h2 id="check">Checking</h2>
-<ul>
-  <li><strong>Start log:</strong> INFO <code>Embedding vector dimension verified: …</code> means the dimension check passed.</li>
-  <li><strong>Store failures:</strong> <code>unifiedVectorService.storeFailureStats()</code> returns a <code>StoreFailureStats</code> (<code>failed</code>, <code>pending</code>, <code>retried</code>, <code>dropped</code>, <code>deferred</code>). With Micrometer present, the same values are published as the meters <code>contexa.vector.store.*</code> (<code>failed</code>, <code>pending</code>, <code>retried</code>, <code>dropped</code>, <code>deferred</code>).</li>
-  <li><strong>Search cache:</strong> <code>VectorStoreCacheLayer.getStatistics()</code> (hit and miss counts, when <code>record-stats</code> is on).</li>
-  <li><strong>Busy retry:</strong> WARN <code>[UnifiedVectorService] Retrying … after busy failure (attempt=…, backoff=…ms, …)</code>.</li>
-</ul>
-
-<h2 id="settings">Settings you will change most</h2>
+<h2 id="decision-records">Storage of past decision records</h2>
+<p>The decision engine stores past decision records with the same general service and in the same pgvector table. How the model uses the records is described in <a href="../architecture/decision-engine.html#past-records">Search for past decision records</a>. The recorded decisions and the retention are in <a href="../architecture/decision-engine.html#learning">Learning targets</a>.</p>
 <table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.vectorstore.pgvector.dimensions</code></td><td>the embedding model's size</td><td>Vector dimension (set automatically from the embedding model)</td><td>When you use an embedding model CONTEXA does not know</td></tr>
-    <tr><td><code>contexa.vectorstore.pgvector.top-k</code></td><td><code>100</code></td><td>Default count of a general search</td><td>To put fewer documents into the prompt</td></tr>
-    <tr><td><code>contexa.vectorstore.pgvector.similarity-threshold</code></td><td><code>0.5</code></td><td>Minimum relevance of a general search (0 to 1)</td><td>Raise it when unrelated documents come in</td></tr>
-    <tr><td><code>contexa.vectorstore.retry.enabled</code></td><td><code>true</code></td><td>Store failed documents again in the background</td><td>When the application handles failures itself</td></tr>
-    <tr><td><code>contexa.rag.etl.behavior.retention-days</code></td><td><code>90</code></td><td>Retention days of decision and behavior records (0 or less: kept)</td><td>When your retention policy differs</td></tr>
-  </tbody>
+<thead><tr><th>Decision</th><th>Stored <code>documentType</code></th></tr></thead>
+<tbody>
+<tr><td>Allow (<code>ALLOW</code>)</td><td><code>behavior</code></td></tr>
+<tr><td>Step-up (<code>CHALLENGE</code>)</td><td><code>suspicious</code></td></tr>
+<tr><td>Hold for review (<code>ESCALATE</code>), pending analysis</td><td><code>ambiguous</code></td></tr>
+<tr><td>Block (<code>BLOCK</code>)</td><td><code>threat</code></td></tr>
+</tbody>
 </table>
-<p>All RAG and pgvector settings are in <a href="../../install/configuration/ai.html">AI model settings</a>. <code>contexa.vectorstore.pgvector.hnsw.m</code>, <code>contexa.vectorstore.pgvector.hnsw.ef-construction</code>, <code>contexa.vectorstore.pgvector.ivfflat.*</code> and <code>contexa.vectorstore.pgvector.document.*</code> are read by nothing and have no effect.</p>
+<p>Documents older than <code>contexa.rag.etl.behavior.retention-days</code> (default 90 days) are deleted every day at 03:45 (<code>contexa.rag.etl.behavior.retention-cleanup-cron</code>), and the search cache is cleared. This covers the four types above and <code>behavior_analysis</code>. With 0 or less, they are not deleted.</p>
+<details class="more"><summary>Storage conditions and lookup of the records<small>Decisions that are kept, exact lookup, similarity search, earlier classification vocabulary</small></summary><div>
+<ul>
+<li><strong>Storage condition:</strong> only decisions that are kept are stored: the applied decision in enforce mode, and the decision in the shadow store in shadow mode. A decision that a stricter decision keeps out is not stored.</li>
+<li><strong>id and retry:</strong> the id is derived from the event ID and the document type. A failed store goes to the <a href="#failures">retry queue</a>.</li>
+<li><strong>Exact lookup (<code>PgVectorPastRecordQuery</code>):</strong> reads the user's records from the metadata of the table, without an embedding. From the release after 0.3.0, it leaves out records of an action that was applied because the analysis failed.</li>
+<li><strong>Similarity search:</strong> adds the records it finds as similar cases (<code>SimilarCase</code> lines). It does not run for a prompt version without the part "Similar case reading".</li>
+<li><strong>Event without a user ID:</strong> no past decision records are looked up.</li>
+<li><strong>Conversion of the earlier classification vocabulary:</strong> with <code>contexa.rag.vocabulary-reindex-on-start</code> (default <code>true</code>), records stored under an earlier vocabulary are converted to the current one in the background after startup.</li>
+</ul>
+</div></details>
 
-<h2 id="reference">Reference</h2>
-<details>
-  <summary><strong><code>VectorOperations</code></strong> — the store and search contract</summary>
-  <table>
-    <thead><tr><th>Method</th><th>What it does</th></tr></thead>
-    <tbody>
-      <tr><td><code>storeDocument(Document)</code></td><td>Stores one document</td></tr>
-      <tr><td><code>storeDocuments(List&lt;Document&gt;)</code></td><td>Stores several, split into batches</td></tr>
-      <tr><td><code>searchSimilar(String query)</code></td><td>Searches with the default count and relevance</td></tr>
-      <tr><td><code>searchSimilar(String query, Map&lt;String, Object&gt; filters)</code></td><td>Searches with metadata filters (<a href="#search">filter rules</a>)</td></tr>
-      <tr><td><code>searchSimilar(SearchRequest)</code></td><td>Searches with count, relevance and filter expression set through Spring AI's <code>SearchRequest</code></td></tr>
-      <tr><td><code>deleteDocuments(List&lt;String&gt; ids)</code></td><td>Deletes by id</td></tr>
-    </tbody>
-  </table>
-  <p>Failures are reported as <code>VectorOperations.VectorStoreException</code>.</p>
-</details>
-<details>
-  <summary><strong><code>UnifiedVectorService</code></strong> — further methods of the general implementation (<code>VectorOperations</code>, <code>DisposableBean</code>)</summary>
-  <table>
-    <thead><tr><th>Method</th><th>What it does</th></tr></thead>
-    <tbody>
-      <tr><td><code>storeLater(Document)</code></td><td>Leaves the store to the retry queue</td></tr>
-      <tr><td><code>storeFailureStats()</code></td><td>Counts of failed, waiting, retried, dropped and deferred stores</td></tr>
-      <tr><td><code>addRetriedStoreListener(listener)</code></td><td>Get told about documents a retry stored</td></tr>
-      <tr><td><code>discardPendingStores(userId)</code></td><td>Drops that user's waiting documents (returns how many)</td></tr>
-      <tr><td><code>UnifiedVectorService.documentId(documentType, eventId)</code></td><td>The fixed id of an event's document (static)</td></tr>
-      <tr><td><code>pastRecordQuery()</code></td><td>The exact past-record lookup the decision engine uses (<code>PastRecordQuery</code>)</td></tr>
-      <tr><td><code>embeddingModel()</code></td><td>The embedding model written on stored documents (<code>provider/model</code>, <code>null</code> when unknown)</td></tr>
-    </tbody>
-  </table>
-</details>
+<h2 id="pipeline">Pipeline and RAG advisors</h2>
+<p>With the <a href="pipeline.html">pipeline</a>, the default retriever (<code>AuthorizedContextRetriever</code>) of the retrieval step (<code>CONTEXT_RETRIEVAL</code>) adds related documents to the prompt. The query is the request parameter <code>naturalLanguageQuery</code>, or the text of the domain context when the parameter is missing.</p>
+<ul>
+<li><strong>Search criteria:</strong> up to <code>contexa.rag.defaults.top-k</code> (default 10) documents with a relevance of <code>contexa.rag.defaults.similarity-threshold</code> (default 0.7) or more.</li>
+<li><strong>Authorization:</strong> only documents that fit the user, organization, tenant and retrieval purpose of the request are added to the prompt (<code>PromptContextAuthorizationService</code>).</li>
+<li><strong>Protection against prompt injection:</strong> documents with a prompt injection phrase such as <code>ignore previous instructions</code> are left out. From the release after 0.3.0, Korean phrases are checked too.</li>
+</ul>
+<details class="more"><summary>RAG advisor beans that you add to a call<small>Search criteria and creation conditions of the risk assessment, policy generation and behavior analysis advisors</small></summary><div>
+<p>These beans are Spring AI <code>RetrievalAugmentationAdvisor</code> objects. No OSS code uses them, and they are not registered in the registry automatically. To use one, add it to a call with <code>ExecutionContext.addAdvisor(…)</code>. It applies only to the <code>execute()</code> family, not to <code>stream()</code> (<a href="advisor.html#overview">Advisors</a>).</p>
+<table>
+<thead><tr><th>Bean</th><th>Documents searched</th><th>Number, relevance</th></tr></thead>
+<tbody>
+<tr><td><code>contexaRiskAssessmentRagAdvisor</code></td><td><code>risk_assessment</code> documents with <code>riskScore</code> 0.5 or more</td><td>50 (<code>contexa.rag.risk.top-k</code>), 0.8 (<code>similarity-threshold</code>)</td></tr>
+<tr><td><code>contexaPolicyGenerationRagAdvisor</code></td><td><code>policy_evolution</code> documents</td><td>20, 0.7</td></tr>
+<tr><td><code>contexaBehaviorAnalysisRagAdvisor</code></td><td><code>behavior</code> documents of all users from the last <code>contexa.rag.behavior.lookback-days</code> (default 30) days</td><td>10 (<code>contexa.rag.defaults.top-k</code>), 0.7 (<code>similarity-threshold</code>)</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Creation conditions:</strong> the beans <code>contexaVectorStore</code> and <code>contexaChatClientBuilder</code> are required. <code>contexaChatClientBuilder</code> is created when there is a primary chat model.</li>
+<li><strong>Query conversion:</strong> the risk assessment and policy generation advisors first refine the query with the chat model.</li>
+<li><strong>Behavior analysis advisor:</strong> created only with <code>contexa.rag.behavior.shared-advisor-enabled=true</code> (disabled by default). It searches the documents of <strong>all users</strong>. To search per user, implement an advisor with a user condition.</li>
+</ul>
+</div></details>
+
+<h2 id="settings">Key settings</h2>
+<p>All RAG and pgvector settings are in <a href="../../install/configuration/ai.html">AI Model Connection</a>.</p>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.vectorstore.pgvector.dimensions</code></td><td>Dimension of the embedding model</td><td>Dimension of the vector store. Without a value, it is determined automatically from the embedding model.</td><td>Set it for an embedding model whose dimension CONTEXA does not set automatically.</td></tr>
+<tr><td><code>contexa.vectorstore.pgvector.top-k</code></td><td><code>100</code></td><td>Default maximum number of results of a general vector store search.</td><td>Lower it to add fewer documents to the prompt.</td></tr>
+<tr><td><code>contexa.vectorstore.pgvector.similarity-threshold</code></td><td><code>0.5</code></td><td>Minimum relevance (0 to 1) of a general vector store search.</td><td>Raise it when unrelated documents are found.</td></tr>
+<tr><td><code>contexa.vectorstore.retry.enabled</code></td><td><code>true</code></td><td>Whether the background retry of documents that could not be stored in the vector store is enabled. With <code>false</code>, only the error is returned.</td><td>Set it to <code>false</code> when the application handles store failures itself.</td></tr>
+<tr><td><code>contexa.rag.etl.behavior.retention-days</code></td><td><code>90</code></td><td>Retention of decision records and behavior records in days. With 0 or less, they are not deleted.</td><td>Change it when your organization has another retention policy.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Settings without effect<small>Four kinds of pgvector settings that no code reads</small></summary><div>
+<ul>
+<li><code>contexa.vectorstore.pgvector.hnsw.m</code> <em class="off">No effect</em></li>
+<li><code>contexa.vectorstore.pgvector.hnsw.ef-construction</code> <em class="off">No effect</em></li>
+<li><code>contexa.vectorstore.pgvector.ivfflat.*</code> <em class="off">No effect</em></li>
+<li><code>contexa.vectorstore.pgvector.document.*</code> <em class="off">No effect</em></li>
+</ul>
+</div></details>
+
+<h2 id="reference">API summary</h2>
+<details class="more"><summary>VectorOperations<small>Common interface for storing, searching and deleting</small></summary><div>
+<table>
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>storeDocument(Document)</code></td><td>Stores one document.</td></tr>
+<tr><td><code>storeDocuments(List&lt;Document&gt;)</code></td><td>Stores several documents in batches.</td></tr>
+<tr><td><code>searchSimilar(String query)</code></td><td>Searches with the default number of results and relevance.</td></tr>
+<tr><td><code>searchSimilar(String query, Map&lt;String, Object&gt; filters)</code></td><td>Searches with metadata filters (<a href="#search">filter rules</a>).</td></tr>
+<tr><td><code>searchSimilar(SearchRequest)</code></td><td>Searches with the number of results, relevance and filter expression of a Spring AI <code>SearchRequest</code>.</td></tr>
+<tr><td><code>deleteDocuments(List&lt;String&gt; ids)</code></td><td>Deletes by id.</td></tr>
+</tbody>
+</table>
+<p>A failure throws <code>VectorOperations.VectorStoreException</code>.</p>
+</div></details>
+<details class="more"><summary>UnifiedVectorService<small>Additional methods of the general implementation (<code>VectorOperations</code>, <code>DisposableBean</code>)</small></summary><div>
+<table>
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>storeLater(Document)</code></td><td>Puts the document into the retry queue.</td></tr>
+<tr><td><code>storeFailureStats()</code></td><td>Returns the numbers of failed, waiting, retried, discarded and deferred stores.</td></tr>
+<tr><td><code>addRetriedStoreListener(listener)</code></td><td>Receives a notification about documents that a retry stored.</td></tr>
+<tr><td><code>discardPendingStores(userId)</code></td><td>Discards the waiting documents of that user and returns their number.</td></tr>
+<tr><td><code>UnifiedVectorService.documentId(documentType, eventId)</code></td><td>Returns the fixed id of an event document (static method).</td></tr>
+<tr><td><code>pastRecordQuery()</code></td><td>Returns the exact lookup of past decision records (<code>PastRecordQuery</code>) that the decision engine uses.</td></tr>
+<tr><td><code>embeddingModel()</code></td><td>Returns the embedding model recorded in stored documents (<code>provider/model</code>, or <code>null</code> when unknown).</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="../../install/configuration/ai.html">AI Model Connection</a><span>All settings of the embedding model and the vector store</span></li>
+<li><a href="pipeline.html">Pipeline</a><span>Behavior and replacement of the retrieval step</span></li>
+<li><a href="../architecture/decision-engine.html">Decision Engine</a><span>How past decision records are used in a decision</span></li>
+</ul>

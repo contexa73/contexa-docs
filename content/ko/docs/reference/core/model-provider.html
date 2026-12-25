@@ -1,28 +1,40 @@
 <h1>모델 연결과 선택</h1>
-  <p class="lead">CONTEXA가 쓸 AI 모델 공급자(OpenAI · Anthropic · Ollama 등)를 연결하고, 기본 모델과 층(1차 · 2차)별 모델을 정하는 방법을 설명합니다. 요청마다 어느 모델이 쓰였는지 확인하는 방법과 임베딩 모델 고르기도 다룹니다.</p>
+<p class="lead">AI 모델 공급자를 연결하고 새 공급자를 연동하는 방법, 호출마다 사용할 모델을 선택하는 규칙입니다. 채팅 모델 빈을 등록하면 CONTEXA가 찾아서 사용합니다.</p>
 
-<h2 id="overview">개요</h2>
-<p>이 페이지에서 쓰는 말입니다.</p>
-<ul>
-  <li><strong>공급자(provider):</strong> 모델을 제공하는 곳. <code>openai</code> · <code>anthropic</code> · <code>ollama</code> 같은 이름으로 부릅니다.</li>
-  <li><strong>연결(바인딩):</strong> Spring 빈으로 만들어진 채팅 모델 · 임베딩 모델 하나와 그것을 찾는 이름들(빈 이름 · 런타임 ID · 모델 ID · 별칭). 연결 목록을 카탈로그(<code>LlmRuntimeCatalog</code>)라고 합니다.</li>
-  <li><strong>기본 채팅 모델:</strong> 다른 모델을 고르지 못했을 때 늘 쓰는 채팅 모델(빈 이름 <code>contexaPrimaryChatModel</code>).</li>
-  <li><strong>층 모델:</strong> 1층 · 2층에 정한 모델. 보안 판정 엔진의 1차 · 2차 분석과 층을 지정한 호출이 씁니다.</li>
-</ul>
+<h2 id="overview">작업별 방법</h2>
+<table>
+<thead><tr><th>작업</th><th>사용할 API와 설정</th><th>해당 절</th></tr></thead>
+<tbody>
+<tr><td>OpenAI, Anthropic, Ollama 연결</td><td>Spring AI 스타터와 <code>spring.ai.&lt;공급자&gt;.*</code></td><td><a href="#connect">공급자 연결</a></td></tr>
+<tr><td>새 공급자 연동</td><td>Spring AI <code>ChatModel</code> 빈과 <code>contexa.llm.bindings.chat</code></td><td><a href="#new-provider">새 공급자 연동</a></td></tr>
+<tr><td>여러 공급자 중 기본 채팅 모델 선택</td><td><code>contexa.llm.selection.chat</code></td><td><a href="#primary">기본 채팅 모델 선택</a></td></tr>
+<tr><td>1차 분석과 2차 분석에 서로 다른 모델 지정</td><td><code>contexa.security.tiered.llm.layer1.model</code>, <code>layer2.model</code></td><td><a href="#layer-models">모델 이름의 해석 규칙</a></td></tr>
+<tr><td>호출 하나에 사용할 모델 지정</td><td><code>ExecutionContext</code>의 <code>preferredModel</code></td><td><a href="#request-order">호출별 모델 선택 순서</a></td></tr>
+<tr><td>모델 선택 규칙 교체</td><td><code>ModelSelectionStrategy</code> 빈</td><td><a href="#extension">확장 지점</a></td></tr>
+</tbody>
+</table>
 <figure class="dia">
-  <figcaption><strong>설정에서 호출까지</strong>위 단계는 시작할 때 한 번, 마지막 단계는 호출마다 일어납니다.</figcaption>
-  <ol class="flow">
-    <li class="host"><small>앱 설정</small><b>공급자 연결</b><span>Spring AI 스타터와 <code>spring.ai.*</code>, 또는 CONTEXA 전용 Ollama</span></li>
-    <li class="model"><small>Spring 빈</small><b>채팅 · 임베딩 모델</b><span>공급자마다 모델 빈이 만들어집니다</span></li>
-    <li><small>시작할 때</small><b>연결 목록 만들기</b><span>빈마다 공급자 · 모델 ID를 알아내고, <code>contexa.llm.bindings</code>로 이름을 덧붙입니다</span></li>
-    <li><small>시작할 때</small><b>기본 채팅 모델 · 층 모델 정하기</b><span><code>contexa.llm.selection.chat</code>, <code>contexa.security.tiered.llm.layer1.model</code> · <code>layer2.model</code></span></li>
-    <li class="request"><small>호출마다</small><b>모델 고르기</b><span>명시한 모델 → 층 모델 → 백업 모델 → 기본 채팅 모델</span></li>
-  </ol>
+<figcaption><strong>설정부터 호출까지</strong>1~4단계는 기동할 때 한 번, 5단계는 호출마다 실행됩니다.</figcaption>
+<ol class="flow num">
+<li class="host"><b>공급자 설정</b><span>Spring AI 스타터와 <code>spring.ai.*</code>, 또는 CONTEXA 전용 Ollama 설정</span></li>
+<li class="model"><b>모델 빈 생성</b><span>공급자마다 채팅 모델과 임베딩 모델 빈이 생성됩니다</span></li>
+<li class="contexa"><b>연결 목록 생성</b><span>빈마다 공급자와 모델 ID를 확인하고 <code>contexa.llm.bindings</code>의 이름을 추가합니다</span></li>
+<li class="contexa"><b>기본 채팅 모델과 분석 단계별 모델 결정</b><span><code>contexa.llm.selection.chat</code>, <code>contexa.security.tiered.llm.layer1.model</code>, <code>layer2.model</code></span></li>
+<li class="request"><b>호출별 모델 선택</b><span>명시한 모델, 분석 단계의 모델, 백업 모델, 기본 채팅 모델의 순서</span></li>
+</ol>
 </figure>
+<details class="more"><summary>기본 용어<small>공급자, 연결, 기본 채팅 모델, 분석 단계의 모델</small></summary><div>
+<ul>
+<li><strong>공급자(provider):</strong> 모델을 제공하는 서비스입니다. <code>openai</code>, <code>anthropic</code>, <code>ollama</code> 같은 이름으로 구분합니다.</li>
+<li><strong>연결(binding):</strong> 채팅 모델이나 임베딩 모델 빈 하나와 그 빈을 찾는 이름(빈 이름, 런타임 ID, 모델 ID, 별칭)입니다. 연결 목록을 카탈로그(<code>LlmRuntimeCatalog</code>)라고 합니다.</li>
+<li><strong>기본 채팅 모델:</strong> 다른 모델을 선택하지 못한 경우에 항상 사용하는 채팅 모델입니다. 빈 이름은 <code>contexaPrimaryChatModel</code>입니다.</li>
+<li><strong>분석 단계의 모델:</strong> 1차 분석과 2차 분석에 지정한 모델입니다. 보안 판정과, 분석 단계를 지정한 호출이 사용합니다.</li>
+</ul>
+</div></details>
 
-<h2 id="connect">공급자 연결하기</h2>
-<p>모델 연결은 Spring AI가 합니다. 공급자 스타터를 넣고 <code>spring.ai.&lt;공급자&gt;.*</code>를 설정하면 그 공급자의 모델 빈이 생기고, CONTEXA는 그 빈을 찾아 씁니다. CONTEXA에는 <code>contexa.llm.openai.*</code> 같은 공급자 키가 따로 없습니다.</p>
-<pre><code class="language-yaml"># 의존성: org.springframework.ai:spring-ai-starter-model-openai
+<h2 id="connect">공급자 연결</h2>
+<p>모델 연결은 Spring AI가 담당합니다. 공급자 스타터를 추가하고 <code>spring.ai.&lt;공급자&gt;.*</code>를 설정하면 모델 빈이 생성되고 CONTEXA가 이 빈을 사용합니다. <code>contexa.llm.openai.*</code> 같은 CONTEXA 전용 공급자 설정은 없습니다.</p>
+<pre data-title="application.yml"><code class="language-yaml"># 의존성: org.springframework.ai:spring-ai-starter-model-openai
 # 그 밖의 필수 설정(contexa.datasource.url 등)은 빠른 시작을 따릅니다.
 spring:
   ai:
@@ -30,90 +42,163 @@ spring:
       api-key: ${OPENAI_API_KEY}
       chat:
         model: gpt-4o-mini</code></pre>
+<p>채팅 모델이 하나도 없으면 CONTEXA의 LLM 빈(기본 채팅 모델, 오케스트레이터)이 생성되지 않습니다. 공급자별 설정과 확인 방법은 <a href="../../install/configuration/ai.html">AI 모델 연결</a>에 있습니다.</p>
+<details class="more"><summary>생성할 공급자의 자동 제한과 LLM 비활성화<small><code>spring.ai.model.chat</code>, <code>spring.ai.model.embedding</code>, <code>contexa.llm.enabled</code></small></summary><div>
 <ul>
-  <li>채팅 모델이 하나도 없으면 CONTEXA의 LLM 빈(기본 채팅 모델 · 오케스트레이터)이 만들어지지 않습니다.</li>
-  <li><code>contexa.llm.selection.chat.priority</code>에 공급자를 하나만 적으면(<code>openai</code> · <code>anthropic</code> · <code>ollama</code>), CONTEXA가 <code>spring.ai.model.chat</code>을 그 공급자로 기본 설정해 Spring AI가 그 공급자의 채팅 모델만 만들게 합니다. <code>contexa.llm.selection.embedding.priority</code>를 적었으면 그 첫 공급자(<code>openai</code> · <code>ollama</code>)가 <code>spring.ai.model.embedding</code>이 됩니다. 두 설정 모두 설정 파일 등에 직접 적었을 때만 이렇게 하며, 기본값만으로는 하지 않습니다. <code>spring.ai.model.*</code>을 직접 적으면 그 값이 늘 이깁니다.</li>
-  <li><code>contexa.llm.enabled=false</code>면 CONTEXA의 LLM 자동 구성 전체가 꺼집니다.</li>
+<li><strong>채팅 모델:</strong> <code>contexa.llm.selection.chat.priority</code>에 공급자를 하나만 지정하면(<code>openai</code>, <code>anthropic</code>, <code>ollama</code>) CONTEXA가 <code>spring.ai.model.chat</code>의 기본값을 해당 공급자로 설정합니다. Spring AI는 해당 공급자의 채팅 모델만 생성합니다.</li>
+<li><strong>임베딩 모델:</strong> <code>contexa.llm.selection.embedding.priority</code>를 지정하면 첫 공급자(<code>openai</code>, <code>ollama</code>)가 <code>spring.ai.model.embedding</code>의 기본값이 됩니다.</li>
+<li>두 설정 모두 설정 파일 등에 직접 지정한 경우에만 적용됩니다. 기본값만으로는 적용되지 않습니다. <code>spring.ai.model.*</code>을 직접 지정하면 항상 그 값이 우선 적용됩니다.</li>
+<li><code>contexa.llm.enabled=false</code>이면 CONTEXA의 LLM 자동 구성 전체가 비활성화됩니다.</li>
+</ul>
+</div></details>
+<details class="more"><summary>OpenAI와 Anthropic 호출의 기본 옵션<small>temperature 0.7, 최대 출력 500토큰, 시스템 프롬프트 캐시</small></summary><div>
+<p>CONTEXA는 OpenAI와 Anthropic 채팅 모델 빈의 복사본을 만들어 호출합니다. 다음 기본값은 복사본에만 적용되며 애플리케이션의 빈은 변경하지 않습니다.</p>
+<ul>
+<li><strong>OpenAI:</strong> <code>spring.ai.openai.chat.temperature</code>를 설정하지 않으면 temperature 0.7을 사용합니다.</li>
+<li><strong>Anthropic:</strong> <code>spring.ai.anthropic.chat.max-tokens</code>를 설정하지 않으면 최대 출력은 500토큰입니다. 캐시 전략을 설정하지 않으면 시스템 프롬프트를 캐시합니다.</li>
+</ul>
+<p>그 밖의 채팅 모델은 등록한 빈을 그대로 호출합니다.</p>
+</div></details>
+
+<h3 id="new-provider">새 공급자 연동</h3>
+<p>Spring AI의 <code>ChatModel</code>을 구현하여 빈으로 등록합니다. 다음은 사내 모델 서버를 <code>company</code> 공급자로 연동하는 예시입니다. <code>CompanyChatModel</code>은 애플리케이션이 구현하는 클래스입니다.</p>
+<pre data-title="CompanyModelConfig.java"><code class="language-java">@Configuration
+public class CompanyModelConfig {
+
+    @Bean
+    public ChatModel companyChatModel() {
+        return new CompanyChatModel();   // org.springframework.ai.chat.model.ChatModel 구현
+    }
+}</code></pre>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
+  llm:
+    bindings:
+      chat:
+        companyChatModel:             # 빈 이름
+          provider: company           # 공급자 이름
+          model-id: company-llm-v1    # 모델을 지정할 때 사용하는 이름
+    selection:
+      chat:
+        priority: company,openai      # company를 기본 채팅 모델로 사용</code></pre>
+<ul>
+<li><strong>공급자 이름:</strong> 임의의 이름을 지정할 수 있습니다. 지정하지 않으면 빈 클래스와 빈 이름으로 추정하며, 일치하는 이름이 없으면 <code>spring</code>이 됩니다.</li>
+<li><strong>모델 ID:</strong> 지정하지 않으면 빈 이름이 모델 ID가 됩니다. 분석 단계별 모델이나 <code>preferredModel</code>에 이 ID를 지정하면 연동한 모델을 사용합니다.</li>
+<li><strong>전달되는 옵션:</strong> 모델 이름, <code>temperature</code>, <code>topP</code>, <code>maxTokens</code>는 Spring AI 공통 <code>ChatOptions</code>로 전달됩니다(<a href="llm-orchestrator.html#provider-options">공급자별 옵션 변환</a>).</li>
 </ul>
 
 <h3 id="dedicated-ollama">CONTEXA 전용 Ollama 연결</h3>
-<p>Spring AI 스타터 설정 없이 CONTEXA 설정만으로 Ollama 채팅 모델을 만들 수 있습니다. 클래스패스에 Spring AI Ollama 라이브러리(<code>OllamaChatModel</code>)가 있어야 합니다.</p>
-<pre><code class="language-yaml">contexa:
+<p>Spring AI 스타터 설정 없이 CONTEXA 설정만으로 Ollama 채팅 모델을 생성합니다. <code>base-url</code>을 지정하면 활성화되며, 클래스패스에 Spring AI Ollama 라이브러리(<code>OllamaChatModel</code>)가 필요합니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   llm:
     chat:
       ollama:
-        base-url: http://localhost:11434   # 넣으면 켜짐
+        base-url: http://localhost:11434   # 지정하면 활성화
         model: qwen2.5:7b                  # 비우면 qwen3:8b
-        keep-alive: 10m                    # 비우면 Ollama 기본</code></pre>
+        keep-alive: 10m                    # 비우면 Ollama 기본값</code></pre>
+<details class="more"><summary>생성되는 빈과 임베딩 서버 분리<small>빈 이름 2개, 임베딩 모델 기본값, 모델 ID</small></summary><div>
 <ul>
-  <li><code>base-url</code>을 넣는 것이 사용 조건입니다. 채팅 모델 빈 <code>contexaOllamaChatModel</code>과, 같은 서버를 쓰는 임베딩 모델 빈 <code>contexaSharedOllamaEmbeddingModel</code>이 함께 생깁니다.</li>
-  <li>임베딩 모델 이름은 <code>contexa.llm.embedding.ollama.model</code>(비우면 <code>mxbai-embed-large</code>)입니다. 임베딩을 다른 서버에서 돌리려면 <code>contexa.llm.embedding.ollama.dedicated-runtime-enabled=true</code>와 <code>contexa.llm.embedding.ollama.base-url</code>을 넣습니다.</li>
-  <li><strong>주의:</strong> 이 빈의 연결 모델 ID는 이 빈이 돌리는 모델인 <code>contexa.llm.chat.ollama.model</code>(비면 <code>qwen3:8b</code>)입니다. 층 모델 이름으로 이 빈을 가리키려면 <a href="#bindings">연결에 이름 붙이기</a>로 모델 ID를 적습니다.</li>
+<li>채팅 모델 빈 <code>contexaOllamaChatModel</code>과, 같은 서버를 사용하는 임베딩 모델 빈 <code>contexaSharedOllamaEmbeddingModel</code>이 함께 생성됩니다.</li>
+<li>임베딩 모델 이름은 <code>contexa.llm.embedding.ollama.model</code>로 지정합니다. 비우면 <code>mxbai-embed-large</code>를 사용합니다.</li>
+<li>임베딩을 다른 서버에서 실행하려면 <code>contexa.llm.embedding.ollama.dedicated-runtime-enabled=true</code>와 <code>contexa.llm.embedding.ollama.base-url</code>을 지정합니다.</li>
+<li>이 연결의 모델 ID는 <code>contexa.llm.chat.ollama.model</code>의 값입니다. 비어 있으면 <code>qwen3:8b</code>입니다. 다른 이름으로 지정하려면 <a href="#bindings">연결 이름 설정</a>을 사용합니다.</li>
 </ul>
+</div></details>
 
-<h2 id="primary">기본 채팅 모델 고르기</h2>
-<p>공급자를 여럿 넣었을 때 어느 모델을 기본 채팅 모델로 쓸지 <code>contexa.llm.selection.chat.mode</code>로 정합니다.</p>
+<h2 id="primary">기본 채팅 모델 선택</h2>
+<p>여러 공급자를 연결하면 기본적으로 OpenAI, Anthropic, Ollama의 순서로 준비된 첫 모델을 기본 채팅 모델로 사용합니다. 선택 방법은 <code>contexa.llm.selection.chat.mode</code>로 변경합니다.</p>
 <table>
-  <thead><tr><th><code>mode</code> 값</th><th>고르는 방법</th><th>언제 쓰나</th></tr></thead>
-  <tbody>
-    <tr><td><code>dynamic-priority</code>(기본)</td><td><code>priority</code>(기본 <code>openai,anthropic,ollama</code>)의 순서대로, 빈이 준비된 첫 공급자의 모델. 목록의 공급자가 하나도 준비되지 않았으면 아무 연결이나 씁니다.</td><td>여러 공급자를 두고 순서만 정할 때</td></tr>
-    <tr><td><code>fixed</code></td><td><code>priority</code>에 적은 공급자 하나의 모델만. 둘 이상 적으면 시작하지 않고, 그 공급자가 준비되지 않았으면 다른 공급자로 바꾸지 않고 시작이 실패합니다.</td><td>반드시 한 공급자만 써야 할 때</td></tr>
-    <tr><td><code>spring-primary</code></td><td>Spring <code>@Primary</code> 표시가 된 연결. 연결이 하나뿐이면 그것. <code>@Primary</code>가 둘 이상이거나, 연결이 여럿인데 하나도 없으면 시작하지 않습니다.</td><td>앱이 이미 <code>@Primary</code> 채팅 모델을 정해 두었을 때</td></tr>
-  </tbody>
+<thead><tr><th><code>mode</code> 값</th><th>선택 방법</th><th>사용할 모델이 없는 경우</th></tr></thead>
+<tbody>
+<tr><td><code>dynamic-priority</code>(기본)</td><td><code>priority</code>(기본 <code>openai,anthropic,ollama</code>)의 순서대로 준비된 첫 공급자의 모델</td><td>목록에 없는 다른 연결을 사용합니다.</td></tr>
+<tr><td><code>fixed</code></td><td><code>priority</code>에 지정한 공급자 하나의 모델</td><td>다른 공급자로 대체하지 않고 기동에 실패합니다. 공급자를 둘 이상 지정해도 기동하지 않습니다.</td></tr>
+<tr><td><code>spring-primary</code></td><td>Spring <code>@Primary</code>를 지정한 연결. 연결이 하나이면 그 연결</td><td><code>@Primary</code>가 둘 이상이거나, 연결이 여러 개인데 <code>@Primary</code>가 없으면 기동하지 않습니다.</td></tr>
+</tbody>
 </table>
-<div class="note warn">
-  <strong>값은 소문자와 하이픈으로 씁니다.</strong> 기본 채팅 모델 빈을 만드는 조건이 <code>dynamic-priority</code> · <code>fixed</code> · <code>spring-primary</code> 표기와 비교합니다. 대문자 열거형 이름(<code>DYNAMIC_PRIORITY</code>, <code>SPRING_PRIMARY</code>)으로 쓰면 설정은 받아들여지지만 조건이 맞지 않아 기본 채팅 모델 빈이 만들어지지 않습니다.
-</div>
-<pre><code class="language-yaml">contexa:
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   llm:
     selection:
       chat:
         mode: fixed
         priority: anthropic</code></pre>
-<p><code>priority</code>가 비어 있을 때만 옛 설정 <code>contexa.llm.chat-model-priority</code>를 읽습니다(폐기 예정).</p>
+<div class="note warn"><b>값은 소문자와 하이픈으로 지정합니다</b><p>기본 채팅 모델 빈의 생성 조건은 <code>dynamic-priority</code>, <code>fixed</code>, <code>spring-primary</code> 표기만 비교합니다. 대문자 열거형 이름(<code>DYNAMIC_PRIORITY</code>, <code>SPRING_PRIMARY</code>)은 설정 값으로는 허용되지만 기본 채팅 모델 빈이 생성되지 않습니다.</p></div>
+<p><code>priority</code>가 비어 있을 때만 이전 설정 <code>contexa.llm.chat-model-priority</code>(사용 중단 예정)를 적용합니다.</p>
 
-<h2 id="bindings">연결에 이름 붙이기(bindings)</h2>
-<p>CONTEXA는 시작할 때 채팅 · 임베딩 모델 빈마다 연결을 하나씩 만듭니다. 설정이 없어도 아래처럼 알아냅니다.</p>
-<ul>
-  <li><strong>공급자:</strong> 빈 클래스와 빈 이름에 든 말로 정합니다. <code>ollama</code> → ollama, <code>anthropic</code> · <code>claude</code> → anthropic, <code>openai</code> · <code>azureopenai</code> → openai, <code>gemini</code> · <code>vertex</code> → gemini, <code>mistral</code> → mistral, <code>bedrock</code> → bedrock, <code>huggingface</code> · <code>hf</code> → huggingface, 그 밖은 <code>spring</code>.</li>
-  <li><strong>모델 ID:</strong> 채팅은 <code>spring.ai.openai.chat.model</code>(OpenAI 모듈이 Azure OpenAI를 부를 때는 <code>spring.ai.openai.chat.deployment-name</code> 같은 배포 이름이 먼저), <code>spring.ai.anthropic.chat.model</code>, <code>spring.ai.ollama.chat.model</code>. 임베딩은 <code>spring.ai.openai.embedding.model</code>(Azure OpenAI면 <code>spring.ai.openai.embedding.deployment-name</code> 같은 배포 이름이 먼저) · <code>spring.ai.ollama.embedding.model</code>. 각 키 다음에 <code>.options</code>가 든 이름을 읽습니다. 값이 없으면 빈 이름입니다.</li>
-  <li>연결은 빈 이름 · 런타임 ID · 모델 ID · 별칭 가운데 어느 것으로도 찾을 수 있습니다.</li>
-</ul>
-<p>이름을 바꾸거나 더하려면 <code>contexa.llm.bindings.chat.&lt;ID&gt;</code>(임베딩은 <code>.embedding.&lt;ID&gt;</code>)를 씁니다. <code>&lt;ID&gt;</code>가 빈 이름과 같거나 <code>bean-name</code>이 빈 이름과 같으면 그 빈의 연결이 되고, <code>&lt;ID&gt;</code>가 런타임 ID가 됩니다.</p>
-<pre><code class="language-yaml">contexa:
+<h3 id="embedding">임베딩 모델 선택</h3>
+<p>임베딩 모델은 문서를 벡터로 변환할 때 사용합니다(<a href="rag.html">RAG</a>). 벡터 저장소의 차원이 임베딩 모델 하나에 맞춰지므로 공급자를 하나로 고정합니다.</p>
+<table>
+<thead><tr><th><code>contexa.llm.selection.embedding.mode</code> 값</th><th>선택 방법</th></tr></thead>
+<tbody>
+<tr><td><code>fixed</code>(기본)</td><td><code>priority</code>(기본 <code>openai</code>)에 지정한 공급자 하나. 둘 이상 지정하면 기동하지 않으며, 해당 공급자의 연결이 준비되지 않았으면 다른 임베딩 연결을 사용합니다.</td></tr>
+<tr><td><code>spring-primary</code></td><td><code>@Primary</code>를 지정한 임베딩 연결. 규칙은 채팅 모델과 같습니다.</td></tr>
+<tr><td><code>dynamic-priority</code></td><td>지원하지 않습니다. 지정하면 기동에 실패합니다.</td></tr>
+</tbody>
+</table>
+<p>차원을 맞추는 방법과 기동 시의 차원 검사는 <a href="rag.html#prepare">RAG의 사전 조건</a>에 있습니다.</p>
+
+<h2 id="bindings">연결 이름 설정</h2>
+<p>CONTEXA는 채팅 모델과 임베딩 모델 빈마다 연결을 하나씩 자동으로 생성합니다. 빈 이름, 런타임 ID, 모델 ID, 별칭 중 어느 이름으로도 연결을 찾을 수 있습니다. 이름을 변경하거나 추가하려면 <code>contexa.llm.bindings.chat.&lt;ID&gt;</code>를 설정합니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   llm:
     bindings:
       chat:
         contexaOllamaChatModel:        # 키 = 빈 이름
-          model-id: qwen2.5:7b         # 이 이름으로 찾게 함
-          aliases: [local-small]       # 더 붙일 이름
-          # provider: ollama             # 비우면 위 규칙으로 정함
-          # primary: true                # spring-primary 선택에서 이 연결을 고름
-          # enabled: false               # 이 설정을 쓰지 않음</code></pre>
+          model-id: qwen2.5:7b         # 이 이름으로 조회
+          aliases: [local-small]       # 추가 이름
+          # provider: ollama             # 비우면 자동으로 결정
+          # primary: true                # spring-primary 선택에서 이 연결을 사용
+          # enabled: false               # 이 설정을 사용하지 않음</code></pre>
+<p>임베딩 모델은 <code>contexa.llm.bindings.embedding.&lt;ID&gt;</code>를 사용합니다. <code>&lt;ID&gt;</code>나 <code>bean-name</code>이 빈 이름과 같으면 해당 빈의 연결이 되며, <code>&lt;ID&gt;</code>가 런타임 ID가 됩니다.</p>
+<div class="note warn"><b>연결의 이름은 중복되지 않아야 합니다</b><p>한 연결의 빈 이름, 런타임 ID, 별칭이 다른 연결의 이름과 같으면 기동하지 않습니다(<code>Duplicate chat runtime selector '…'</code>).</p></div>
+<details class="more"><summary>공급자와 모델 ID의 자동 결정<small>빈 이름의 키워드, <code>spring.ai.*</code> 설정, Azure OpenAI 배포 이름</small></summary><div>
+<p>공급자는 빈 클래스와 빈 이름에 포함된 키워드로 결정합니다.</p>
+<table>
+<thead><tr><th>포함된 키워드</th><th>공급자</th></tr></thead>
+<tbody>
+<tr><td><code>ollama</code></td><td>ollama</td></tr>
+<tr><td><code>anthropic</code>, <code>claude</code></td><td>anthropic</td></tr>
+<tr><td><code>openai</code>, <code>azureopenai</code></td><td>openai</td></tr>
+<tr><td><code>gemini</code>, <code>vertex</code></td><td>gemini</td></tr>
+<tr><td><code>mistral</code></td><td>mistral</td></tr>
+<tr><td><code>bedrock</code></td><td>bedrock</td></tr>
+<tr><td><code>huggingface</code>, <code>hf</code></td><td>huggingface</td></tr>
+<tr><td>그 밖의 이름</td><td><code>spring</code></td></tr>
+</tbody>
+</table>
+<p>모델 ID는 다음 설정에서 읽습니다. 설정마다 <code>.options</code>가 포함된 이전 이름도 이어서 확인하며, 값이 없으면 빈 이름을 사용합니다.</p>
 <ul>
-  <li>한 연결의 빈 이름 · 런타임 ID · 별칭이 다른 연결의 이름과 같으면 시작하지 않습니다(<code>Duplicate chat runtime selector '…'</code>). 이 이름들은 겹치지 않게 둡니다.</li>
-  <li>앱의 빈 두 개는 모델 ID가 같아도 됩니다. 이때 그 모델 ID는 어느 쪽도 가리키지 않습니다. 층 모델이나 백업 모델을 그 모델 ID로 두면 같은 오류로 시작하지 않고, 그 모델 ID를 명시한 요청은 다음 후보로 내려갑니다. 둘 중 하나의 빈 이름이나 런타임 ID를 대신 씁니다. 둘 중 하나가 CONTEXA 전용 Ollama 빈이면 그 모델 ID는 CONTEXA의 빈을 가리킵니다.</li>
-  <li><code>bean-name</code>이 가리키는 빈이 없으면 WARN 로그를 남기고 그 설정을 건너뜁니다.</li>
+<li><strong>채팅:</strong> <code>spring.ai.openai.chat.model</code>, <code>spring.ai.anthropic.chat.model</code>, <code>spring.ai.ollama.chat.model</code></li>
+<li><strong>임베딩:</strong> <code>spring.ai.openai.embedding.model</code>, <code>spring.ai.ollama.embedding.model</code></li>
+<li><strong>Azure OpenAI:</strong> OpenAI 모듈이 Azure OpenAI를 호출하면 <code>spring.ai.openai.chat.deployment-name</code>, <code>spring.ai.openai.embedding.deployment-name</code> 같은 배포 이름을 먼저 확인합니다.</li>
 </ul>
+</div></details>
+<details class="more"><summary>같은 모델 ID를 사용하는 빈이 두 개인 경우<small>기동 실패 조건, 대신 사용할 이름, 존재하지 않는 <code>bean-name</code></small></summary><div>
+<ul>
+<li>애플리케이션의 빈 두 개는 모델 ID가 같아도 됩니다. 단, 그 모델 ID로는 어느 빈도 선택할 수 없습니다.</li>
+<li>분석 단계의 모델이나 백업 모델을 그 모델 ID로 지정하면 기동하지 않습니다. 오류 문구는 <code>Duplicate chat runtime selector '…'</code>로 시작합니다. 그 모델 ID를 명시한 호출은 다음 순서의 모델을 사용합니다.</li>
+<li>이 경우 빈 이름이나 런타임 ID를 지정합니다.</li>
+<li>둘 중 하나가 CONTEXA 전용 Ollama 빈이면 그 모델 ID는 CONTEXA의 빈을 가리킵니다.</li>
+<li><code>bean-name</code>에 해당하는 빈이 없으면 WARN 로그를 기록하고 해당 설정을 제외합니다.</li>
+</ul>
+</div></details>
 
-<h2 id="layer-models">층(1차 · 2차) 모델 정하기</h2>
-<p>층 모델은 <code>contexa.security.tiered.llm.layer1.model</code> · <code>layer2.model</code>로 정하고, 비워 두면 기본 채팅 모델을 씁니다. 층마다 <code>backup.model</code>도 둘 수 있습니다. 보안 판정 엔진에서 쓰는 방법은 <a href="../architecture/decision-engine.html#layer-models">판정 엔진: 층마다 다른 모델 쓰기</a>에 있고, 여기서는 이름이 실제 모델이 되는 규칙을 설명합니다.</p>
+<h2 id="layer-models">모델 이름의 해석 규칙</h2>
+<p>모델 이름은 같은 이름의 연결을 먼저 찾습니다. 연결이 없으면 기본 채팅 모델의 복사본에 그 이름을 적용합니다. 분석 단계의 모델, 명시한 모델, 백업 모델에 같은 규칙을 적용합니다.</p>
 <figure class="dia">
-  <figcaption><strong>모델 이름이 실제 모델이 되는 규칙</strong>층 모델 · 명시한 모델 · 백업 모델 모두 같습니다.</figcaption>
-  <ol class="flow">
-    <li class="request"><b>모델 이름</b><span>예: <code>gpt-4o</code></span></li>
-    <li><small>질문 1</small><b>같은 이름을 가진 연결이 있나?</b><span>빈 이름 · 런타임 ID · 모델 ID · 별칭 가운데 하나라도 같으면 있음</span></li>
-    <li class="edge">없을 때만 ↓</li>
-    <li><small>질문 2</small><b>기본 채팅 모델을 복사할 수 있나?</b><span>Spring AI 2.1.0의 채팅 모델은 자기 복사본을 주지 않으므로, OpenAI · Anthropic 채팅 모델은 CONTEXA가 같은 공급자 · 연결 설정 · 기본 옵션으로 모델 이름만 바꾼 새 모델을 만듭니다. Ollama 채팅 모델은 안 됩니다</span></li>
-  </ol>
-  <div class="compare">
-    <div class="model"><b>연결이 있으면</b><ul><li>그 연결의 모델(그 공급자)로 보냅니다</li></ul></div>
-    <div class="model"><b>복사할 수 있으면</b><ul><li>기본 채팅 모델과 같은 공급자 · 설정으로 모델 이름만 바꿔 보냅니다</li></ul></div>
-    <div><b>둘 다 아니면</b><ul><li>층 모델: 시작은 계속되고 ERROR 로그 한 줄로 알립니다. 호출에서는 다음 후보(백업 모델, 기본 채팅 모델)로 내려갑니다</li><li>명시한 모델 · 백업 모델: 다음 후보로 내려갑니다</li></ul></div>
-  </div>
+<figcaption><strong>모델 이름에서 모델을 결정하는 순서</strong>예: <code>gpt-4o</code></figcaption>
+<ol class="flow">
+<li class="request"><b>모델 이름</b><span>분석 단계의 모델, 명시한 모델, 백업 모델</span></li>
+<li class="contexa"><b>같은 이름의 연결 확인</b><span>빈 이름, 런타임 ID, 모델 ID, 별칭 중 하나와 일치하는지 확인합니다</span></li>
+<li class="edge">일치하는 연결이 없는 경우</li>
+<li class="contexa"><b>기본 채팅 모델의 복사 가능 여부 확인</b><span>OpenAI와 Anthropic 채팅 모델은 복사할 수 있고 Ollama 채팅 모델은 복사할 수 없습니다</span></li>
+</ol>
+<div class="compare">
+<div class="model"><b>연결이 있음</b><ul><li>해당 연결의 모델과 공급자를 사용합니다</li></ul></div>
+<div class="model"><b>복사할 수 있음</b><ul><li>기본 채팅 모델과 같은 공급자, 연결 설정, 기본 옵션에 모델 이름만 바꾼 새 모델을 사용합니다</li></ul></div>
+<div><b>둘 다 해당하지 않음</b><ul><li>다음 순서의 모델(백업 모델, 기본 채팅 모델)을 사용합니다</li><li>분석 단계의 모델이면 기동 시 ERROR 로그를 기록합니다</li></ul></div>
+</div>
 </figure>
-<p>공급자를 섞으려면 층 모델 이름을 각 연결의 모델 ID와 같게 둡니다. 아래는 1층은 Ollama, 2층과 기본 채팅 모델은 OpenAI로 두는 예입니다(스타터 <code>spring-ai-starter-model-openai</code> · <code>spring-ai-starter-model-ollama</code>를 함께 넣음).</p>
-<pre><code class="language-yaml">spring:
+<p>분석 단계마다 다른 공급자를 사용하려면 모델 이름을 각 연결의 모델 ID와 같게 지정합니다. 다음은 1차 분석에 Ollama, 2차 분석과 기본 채팅 모델에 OpenAI를 사용하는 예시입니다. 스타터 <code>spring-ai-starter-model-openai</code>와 <code>spring-ai-starter-model-ollama</code>를 모두 추가합니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">spring:
   ai:
     openai:
       api-key: ${OPENAI_API_KEY}
@@ -135,177 +220,190 @@ contexa:
           model: qwen2.5:7b         # Ollama 연결과 같은 이름 → Ollama
         layer2:
           model: gpt-4o-mini        # OpenAI 연결과 같은 이름 → OpenAI</code></pre>
+<div class="note warn"><b>이름이 일치하는 연결이 없으면 기본 채팅 모델의 공급자에 요청합니다</b><p>예를 들어 기본 채팅 모델이 OpenAI이고 1차 분석의 모델이 <code>qwen2.5:7b</code>인데 일치하는 연결이 없으면, OpenAI에 <code>qwen2.5:7b</code>를 요청합니다.</p></div>
+<p>보안 판정에서의 사용 방법과 백업 모델(<code>backup.model</code>)은 <a href="../architecture/decision-engine.html#layer-models">분석 단계별 모델 지정</a>에 있습니다.</p>
+<details class="more"><summary>기본 채팅 모델이 Anthropic인 경우와 기동 시 검사<small>복사하지 않는 이름, ERROR 로그 문구, 검사 조건</small></summary><div>
 <ul>
-  <li><strong>이름이 어느 연결과도 맞지 않으면</strong> 기본 채팅 모델의 복사본이 그 이름을 그대로 그 공급자에 보냅니다. 예를 들어 기본 채팅 모델이 OpenAI인데 층 모델을 <code>qwen2.5:7b</code>로 두고 맞는 연결이 없으면, OpenAI에 <code>qwen2.5:7b</code>를 요청하게 됩니다. 단, 기본 채팅 모델이 Anthropic이면 이름이 다른 공급자를 가리킬 때(이름에 <code>gpt</code> · <code>llama</code> · <code>qwen</code> 등이 들어 있을 때) 복사본을 만들지 않습니다. Claude API는 Claude 모델만 받으므로 모든 호출이 실패하기 때문입니다. 그 이름은 만들 수 없는 모델로 처리되어 다음 후보로 내려갑니다.</li>
-  <li><strong>시작할 때 검사합니다.</strong> Zero Trust 모드가 층으로 요청을 보내는 모드(SHADOW · ENFORCE)일 때, 층 모델(<code>layer1.model</code> · <code>layer2.model</code>)을 만들 수 없으면 <code>… cannot be used, so layer N runs on …: no chat runtime binding has this model id and the primary chat model cannot be copied with it …</code>로 ERROR 로그를 한 줄 남깁니다. 시작은 멈추지 않고, 그 층은 백업 모델이 있으면 백업 모델로, 없으면 기본 채팅 모델로 돕니다. 백업 모델은 시작할 때 검사하지 않습니다.</li>
-  <li><code>contexa.security.tiered.llm.tiered.layer1.timeout-ms</code> · <code>layer2.timeout-ms</code>는 <code>stream()</code>의 층 제한 시간에만 쓰입니다(<a href="llm-orchestrator.html#limits">LLM 호출하기</a>). 보안 판정의 1차 · 2차 제한 시간은 다른 설정입니다(<a href="../architecture/decision-engine.html#settings">판정 엔진 설정</a>).</li>
+<li><strong>Anthropic의 예외:</strong> 기본 채팅 모델이 Anthropic이면 다른 공급자의 이름(<code>gpt</code>, <code>llama</code>, <code>qwen</code> 등을 포함한 이름)으로는 복사본을 생성하지 않습니다. Claude API는 Claude 모델만 지원하여 모든 호출이 실패하기 때문입니다. 이 경우 다음 순서의 모델을 사용합니다.</li>
+<li><strong>복사 방식:</strong> Spring AI 2.1.0의 채팅 모델은 복사 기능을 제공하지 않으므로 CONTEXA가 새 모델을 생성합니다.</li>
+<li><strong>기동 시 검사:</strong> 관찰 모드(<code>SHADOW</code>)나 적용 모드(<code>ENFORCE</code>)이면 <code>layer1.model</code>과 <code>layer2.model</code>을 생성할 수 있는지 검사합니다. 백업 모델은 검사하지 않습니다.</li>
+<li><strong>검사에 실패한 경우:</strong> 기동은 계속되며 ERROR 로그 한 줄을 기록합니다. 문구는 <code>… cannot be used, so layer N runs on …: no chat runtime binding has this model id and the primary chat model cannot be copied with it …</code>입니다. 해당 분석 단계는 백업 모델을 사용하고, 백업 모델이 없으면 기본 채팅 모델을 사용합니다.</li>
+<li><strong>제한 시간 설정과의 구분:</strong> <code>contexa.security.tiered.llm.tiered.layer1.timeout-ms</code>와 <code>layer2.timeout-ms</code>는 <code>stream()</code>에만 적용됩니다(<a href="llm-orchestrator.html#limits">제한 시간과 재시도</a>). 보안 판정의 제한 시간은 별도의 설정입니다(<a href="../architecture/decision-engine.html#settings">판정 엔진의 주요 설정</a>).</li>
 </ul>
+</div></details>
 
-<h2 id="request-order">요청마다 모델이 정해지는 순서</h2>
-<p>호출마다 모델 고르기 전략(<code>DynamicModelSelectionStrategy</code>)이 아래 순서로 정합니다.</p>
-<ol>
-  <li><strong>명시한 모델:</strong> <code>ExecutionContext.preferredModel</code>, 없으면 메타데이터 <code>requestedModelId</code> → <code>preferredModel</code> → <code>modelId</code>. 메타데이터 <code>runtimeModelId</code>는 고르기 전에 지워지므로 입력으로 쓰이지 않습니다. 만들 수 없는 모델이면 실패를 기록하고 다음 단계로 내려갑니다.</li>
-  <li><strong>층 모델:</strong> <code>analysisLevel</code> → <code>securityTaskType</code> → <code>tier</code> 순서로 층을 정합니다. 1 이하는 1층, 2 이상은 2층입니다. 그 층의 모델이 비어 있으면 4로 갑니다.</li>
-  <li><strong>백업 모델:</strong> 층 모델을 만들 수 없을 때 그 층의 <code>backup.model</code></li>
-  <li><strong>기본 채팅 모델:</strong> 늘 마지막 후보. 아무 모델도 없으면 <code>null</code>을 돌려주고 호출은 오류로 끝납니다. 고르는 중 예외가 나면 <code>ModelSelectionException</code>입니다.</li>
-</ol>
+<h2 id="request-order">호출별 모델 선택 순서</h2>
+<p>호출마다 다음 순서로 확인하고, 앞에서 선택되면 이후 항목은 확인하지 않습니다. 선택 결과는 메타데이터 <code>modelSelectionSource</code>에 기록됩니다.</p>
 <table>
-  <thead><tr><th><code>modelSelectionSource</code> 값</th><th>뜻</th></tr></thead>
-  <tbody>
-    <tr><td><code>explicit_model</code></td><td>명시한 모델</td></tr>
-    <tr><td><code>analysis_level:NORMAL</code> 등</td><td><code>analysisLevel</code>로 정한 층 모델</td></tr>
-    <tr><td><code>security_task_type:FORENSIC_ANALYSIS</code> 등</td><td>작업 종류로 정한 층 모델</td></tr>
-    <tr><td><code>tier:2</code> 등</td><td><code>tier</code>로 정한 층 모델</td></tr>
-    <tr><td>위 값 뒤에 <code>:backup</code></td><td>그 층의 백업 모델</td></tr>
-    <tr><td><code>primary_chat_model</code></td><td>기본 채팅 모델</td></tr>
-  </tbody>
-</table>
-
-<h2 id="check">확인하기</h2>
-<p>모델을 고르면 그 호출의 <code>ExecutionContext</code> 메타데이터에 결과가 남습니다(<a href="llm-orchestrator.html#check">호출 결과 확인하기</a>에는 호출 시간 · 토큰 수도 있습니다).</p>
-<table>
-  <thead><tr><th>키</th><th>뜻</th></tr></thead>
-  <tbody>
-    <tr><td><code>requestedModelId</code></td><td>명시한 모델 이름(있을 때)</td></tr>
-    <tr><td><code>requestedModelSourceKey</code></td><td>그 이름을 읽은 곳(예: <code>executionContext.preferredModel</code>, <code>executionContext.metadata.modelId</code>)</td></tr>
-    <tr><td><code>selectedModelId</code></td><td>최종으로 고른 모델 ID</td></tr>
-    <tr><td><code>selectedModelProvider</code></td><td>그 모델의 공급자(알 수 있을 때)</td></tr>
-    <tr><td><code>runtimeModelId</code></td><td><code>selectedModelId</code>와 같은 값(이 키를 읽는 쪽을 위한 복사본)</td></tr>
-    <tr><td><code>modelSelectionSource</code></td><td>고른 이유(위 표)</td></tr>
-    <tr><td><code>modelSelectionFallbackUsed</code></td><td>명시한 모델이나 층 모델 대신 아래 후보를 썼으면 <code>true</code></td></tr>
-    <tr><td><code>modelSelectionCandidates</code></td><td>시도한 모델 ID 목록(순서대로)</td></tr>
-    <tr><td><code>modelSelectionFailure</code></td><td>고르지 못한 이유</td></tr>
-  </tbody>
+<thead><tr><th>순서</th><th>모델</th><th><code>modelSelectionSource</code> 값</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><strong>명시한 모델.</strong> <code>ExecutionContext.preferredModel</code>을 사용하고, 없으면 메타데이터 <code>requestedModelId</code>, <code>preferredModel</code>, <code>modelId</code>의 순서로 확인합니다.</td><td><code>explicit_model</code></td></tr>
+<tr><td>2</td><td><strong>분석 단계의 모델.</strong> 단계는 <code>analysisLevel</code>, <code>securityTaskType</code>, <code>tier</code>의 순서로 정합니다.</td><td><code>analysis_level:NORMAL</code>, <code>security_task_type:FORENSIC_ANALYSIS</code>, <code>tier:2</code> 등</td></tr>
+<tr><td>3</td><td><strong>백업 모델.</strong> 분석 단계의 모델을 생성할 수 없으면 해당 단계의 <code>backup.model</code>을 사용합니다.</td><td>위 값 뒤에 <code>:backup</code></td></tr>
+<tr><td>4</td><td><strong>기본 채팅 모델.</strong> 항상 마지막 순서입니다.</td><td><code>primary_chat_model</code></td></tr>
+</tbody>
 </table>
 <ul>
-  <li><strong>연결 목록 보기:</strong> <code>LlmRuntimeCatalog.getChatBindings()</code>, 등록된 모델은 <code>DynamicModelRegistry.getAllModels()</code> · <code>getModelsByProvider("openai")</code>, 모델 하나의 정보는 <code>DynamicModelSelectionStrategy.getModelCapabilities(name)</code>.</li>
-  <li><strong>로그:</strong> 준비되지 않은 연결은 WARN <code>LLM runtime provider '…' binding '…' is not ready</code>, 쓸 수 없는 명시 모델은 DEBUG <code>Requested model … not available</code>로 남습니다(기본 로그 수준에서는 보이지 않으므로 메타데이터 <code>modelSelectionFallbackUsed</code> · <code>modelSelectionFailure</code>로 확인합니다).</li>
+<li>명시한 모델을 생성할 수 없으면 실패를 기록하고 다음 순서를 확인합니다.</li>
+<li>단계 번호가 1 이하이면 1차 분석, 2 이상이면 2차 분석의 모델을 사용합니다. 해당 단계의 모델이 비어 있으면 기본 채팅 모델을 사용합니다.</li>
+<li>메타데이터 <code>runtimeModelId</code>는 선택 전에 삭제되므로 입력으로 사용되지 않습니다.</li>
 </ul>
-
-<h2 id="embedding">임베딩 모델 고르기</h2>
-<p>임베딩 모델은 문서를 벡터로 바꿀 때 씁니다(<a href="rag.html">RAG</a>). 벡터 저장소의 차원이 임베딩 모델 하나에 묶이므로, 임베딩은 공급자 하나로 고정합니다.</p>
+<h3 id="check">선택 결과 확인</h3>
+<p>선택 결과는 호출에 사용한 <code>ExecutionContext</code>의 메타데이터에 기록됩니다. 호출 시간과 토큰 수의 키는 <a href="llm-orchestrator.html#check">호출 결과 확인</a>에 있습니다.</p>
 <table>
-  <thead><tr><th><code>contexa.llm.selection.embedding.mode</code></th><th>고르는 방법</th></tr></thead>
-  <tbody>
-    <tr><td><code>fixed</code>(기본)</td><td><code>priority</code>(기본 <code>openai</code>)에 적은 공급자 하나. 둘 이상 적으면 시작하지 않습니다. 그 공급자의 연결이 준비되지 않았으면 다른 임베딩 연결을 씁니다.</td></tr>
-    <tr><td><code>spring-primary</code></td><td><code>@Primary</code> 임베딩 연결(채팅과 같은 규칙)</td></tr>
-    <tr><td><code>dynamic-priority</code></td><td>지원하지 않습니다. 고르면 시작할 때 실패합니다.</td></tr>
-  </tbody>
+<thead><tr><th>키</th><th>의미</th></tr></thead>
+<tbody>
+<tr><td><code>selectedModelId</code></td><td>최종 선택한 모델 ID. <code>runtimeModelId</code>에도 같은 값을 기록합니다.</td></tr>
+<tr><td><code>selectedModelProvider</code></td><td>선택한 모델의 공급자(확인할 수 있는 경우)</td></tr>
+<tr><td><code>modelSelectionSource</code></td><td>선택한 근거(위 표)</td></tr>
+<tr><td><code>modelSelectionFallbackUsed</code></td><td>명시한 모델이나 분석 단계의 모델 대신 다음 순서의 모델을 사용하면 <code>true</code></td></tr>
+<tr><td><code>modelSelectionFailure</code></td><td>모델을 선택하지 못한 이유</td></tr>
+</tbody>
 </table>
-<p>차원을 맞추는 방법과 시작할 때의 차원 검사는 <a href="rag.html#prepare">RAG: 준비</a>에 있습니다.</p>
-
-<h2 id="capabilities">공급자별 기능 설정</h2>
-<p>모델마다 받는 옵션이 다릅니다. CONTEXA가 옵션을 맞출 때(<a href="llm-orchestrator.html#provider-options">공급자별 옵션</a>) 쓰는 모델 목록을 바꿀 수 있습니다. 목록은 정규식을 쉼표로 이은 것이고, 모델 ID 전체가 맞아야 합니다.</p>
+<details class="more"><summary>그 밖의 키, 연결 목록 조회, 로그<small>요청한 모델의 출처, 시도한 모델, <code>getChatBindings()</code>, WARN과 DEBUG 로그</small></summary><div>
 <ul>
-  <li><code>contexa.llm.model-capabilities.openai.max-completion-token-patterns</code>: <code>max_completion_tokens</code>로 출력 길이를 보낼 OpenAI 모델. 기본 <code>gpt-5(?:[.-].*)?,o\d+(?:[.-].*)?</code>.</li>
-  <li><code>contexa.llm.model-capabilities.openai.default-sampling-only-patterns</code>: <code>temperature</code> · <code>topP</code>를 빼고 보낼 OpenAI 모델. 기본은 위와 같은 목록.</li>
-  <li><code>contexa.llm.model-capabilities.anthropic.thinking</code>: Claude 모델별로 받는 생각(thinking) · effort 표. 적으면 기본 표를 대신합니다.</li>
-  <li><code>contexa.llm.model-capabilities.anthropic.system-prompt-cache</code>(기본 <code>true</code>): 캐시 설정이 없을 때 시스템 프롬프트를 캐시할지.</li>
-  <li><code>contexa.llm.model-capabilities.ollama.disable-thinking-patterns</code>: 생각을 끄고 보낼 Ollama 모델(기본 없음).</li>
-  <li><code>contexa.llm.model-capabilities.ollama.context-length</code>(기본 16384): Ollama 호출이 요청하는 문맥 크기(<code>num_ctx</code>). Ollama 옵션에 <code>num_ctx</code>를 적었으면 그 값을 먼저 씁니다.</li>
-  <li><code>contexa.llm.model-capabilities.ollama.max-context-length</code>(기본 32768): 프롬프트와 답이 문맥에 들어가지 않을 때 두 배씩 늘려 요청할 수 있는 가장 큰 문맥 크기. 그래도 들어가지 않으면 ERROR 로그를 남기고, Ollama 서버는 프롬프트 앞부분을 잘라 읽습니다.</li>
+<li><code>requestedModelId</code>: 명시한 모델 이름(지정한 경우)</li>
+<li><code>requestedModelSourceKey</code>: 모델 이름을 읽은 위치. 예: <code>executionContext.preferredModel</code>, <code>executionContext.metadata.modelId</code></li>
+<li><code>modelSelectionCandidates</code>: 시도한 모델 ID 목록(순서대로)</li>
+<li><strong>연결 목록 조회:</strong> <code>LlmRuntimeCatalog.getChatBindings()</code>를 사용합니다.</li>
+<li><strong>등록된 모델 조회:</strong> <code>DynamicModelRegistry.getAllModels()</code>, <code>getModelsByProvider("openai")</code>를 사용합니다. 모델 하나의 정보는 <code>DynamicModelSelectionStrategy.getModelCapabilities(name)</code>으로 확인합니다.</li>
+<li><strong>준비되지 않은 연결:</strong> WARN 로그 <code>LLM runtime provider '…' binding '…' is not ready</code>가 기록됩니다.</li>
+<li><strong>사용할 수 없는 명시 모델:</strong> DEBUG 로그 <code>Requested model … not available</code>이 기록됩니다. 기본 로그 수준에서는 표시되지 않으므로 메타데이터로 확인합니다.</li>
+<li><strong>사용할 모델이 없는 경우:</strong> 선택 결과는 <code>null</code>이고 호출은 오류로 종료됩니다. 선택 중 예외가 발생하면 <code>ModelSelectionException</code>입니다.</li>
 </ul>
-<p>OpenAI · Ollama 목록은 같은 이름의 JVM 시스템 속성이나 환경 변수(예: <code>CONTEXA_LLM_MODEL_CAPABILITIES_OPENAI_MAX_COMPLETION_TOKEN_PATTERNS</code>)가 있으면 그것을 먼저 씁니다.</p>
+</div></details>
 
-<h2 id="settings">자주 바꾸는 설정</h2>
+<h2 id="settings">주요 설정</h2>
+<p>모델 연결 설정 전체는 <a href="../../install/configuration/ai.html">AI 모델 연결</a>에 있습니다.</p>
 <table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.llm.selection.chat.mode</code></td><td><code>dynamic-priority</code></td><td>기본 채팅 모델 고르는 방법</td><td>한 공급자만 쓰거나(<code>fixed</code>) 앱의 <code>@Primary</code>를 따를 때</td></tr>
-    <tr><td><code>contexa.llm.selection.chat.priority</code></td><td><code>openai,anthropic,ollama</code></td><td>공급자 순서(<code>fixed</code>면 하나)</td><td>기본 채팅 모델의 공급자를 바꿀 때</td></tr>
-    <tr><td><code>contexa.security.tiered.llm.layer1.model</code><br><code>contexa.security.tiered.llm.layer2.model</code></td><td>없음</td><td>층별 모델(비우면 기본 채팅 모델)</td><td>층마다 다른 모델을 쓸 때</td></tr>
-    <tr><td><code>contexa.llm.chat.ollama.base-url</code></td><td>없음</td><td>CONTEXA 전용 Ollama 연결 주소(넣으면 켜짐)</td><td>Spring AI 스타터 없이 Ollama를 쓸 때</td></tr>
-    <tr><td><code>contexa.llm.selection.embedding.priority</code></td><td><code>openai</code></td><td>임베딩 공급자(하나)</td><td>임베딩을 Ollama로 바꿀 때</td></tr>
-  </tbody>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.llm.selection.chat.mode</code></td><td><code>dynamic-priority</code></td><td>기본 채팅 모델의 선택 방법을 지정합니다. <code>dynamic-priority</code>는 공급자 순서, <code>fixed</code>는 공급자 하나, <code>spring-primary</code>는 <code>@Primary</code> 빈을 사용합니다.</td><td>공급자 하나만 사용하거나 애플리케이션의 <code>@Primary</code>를 따를 때 변경합니다.</td></tr>
+<tr><td><code>contexa.llm.selection.chat.priority</code></td><td><code>openai,anthropic,ollama</code></td><td>기본 채팅 모델을 선택할 때 적용하는 공급자 순서입니다. <code>fixed</code>이면 공급자를 하나만 지정합니다.</td><td>기본 채팅 모델의 공급자를 변경할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.llm.layer1.model</code></td><td>없음</td><td>1차 분석에 사용할 채팅 모델입니다. 비우면 기본 채팅 모델을 사용합니다.</td><td>1차 분석과 2차 분석에 서로 다른 모델을 사용할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.llm.layer2.model</code></td><td>없음</td><td>2차 분석에 사용할 채팅 모델입니다. 비우면 기본 채팅 모델을 사용합니다.</td><td>1차 분석과 2차 분석에 서로 다른 모델을 사용할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.llm.chat.ollama.base-url</code></td><td>없음</td><td>CONTEXA 전용 Ollama 연결의 서버 주소입니다. 지정하면 전용 연결이 활성화됩니다.</td><td>Spring AI 스타터 설정 없이 Ollama를 사용할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.llm.selection.embedding.priority</code></td><td><code>openai</code></td><td>임베딩 모델의 공급자입니다. 하나만 지정합니다.</td><td>임베딩을 Ollama로 변경할 때 지정합니다.</td></tr>
+</tbody>
 </table>
-<p>모델 연결 설정 전체는 <a href="../../install/configuration/ai.html">AI 모델 연결 설정</a>에 있습니다.</p>
-
-<h2 id="extension">확장점</h2>
+<h3 id="capabilities">모델별 처리 설정</h3>
+<p>모델마다 지원하는 옵션이 다르므로 모델 이름의 목록으로 <a href="llm-orchestrator.html#provider-options">옵션 변환 규칙</a>을 정합니다. 목록에 없는 새 모델을 사용할 때 변경합니다. 목록은 쉼표로 구분한 정규식이며 모델 ID 전체와 일치해야 합니다.</p>
 <table>
-  <thead><tr><th>빈</th><th>직접 두면</th></tr></thead>
-  <tbody>
-    <tr><td><code>ModelSelectionStrategy</code></td><td>호출마다 모델을 고르는 규칙을 바꿉니다(기본 <code>DynamicModelSelectionStrategy</code>).</td></tr>
-    <tr><td><code>contexaPrimaryChatModel</code>(이름)</td><td>기본 채팅 모델을 앱이 정합니다. CONTEXA의 기본 채팅 모델 고르기(<code>contexa.llm.selection.chat.mode</code>)는 건너뜁니다.</td></tr>
-    <tr><td><code>LlmRuntimeCatalog</code></td><td>연결 목록을 다른 곳에서 만듭니다(기본 <code>SpringLlmRuntimeCatalog</code>).</td></tr>
-    <tr><td><code>DynamicModelRegistry</code></td><td>모델 등록 · 캐시를 바꿉니다.</td></tr>
-  </tbody>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.llm.model-capabilities.openai.max-completion-token-patterns</code></td><td><code>gpt-5(?:[.-].*)?,o\d+(?:[.-].*)?</code></td><td>출력 길이를 <code>max_completion_tokens</code>로 전송할 OpenAI 모델의 목록입니다.</td><td>목록에 없는 모델이 <code>max_completion_tokens</code>를 요구할 때 추가합니다.</td></tr>
+<tr><td><code>contexa.llm.model-capabilities.openai.default-sampling-only-patterns</code></td><td><code>gpt-5(?:[.-].*)?,o\d+(?:[.-].*)?</code></td><td><code>temperature</code>와 <code>topP</code>를 제외하고 전송할 OpenAI 모델의 목록입니다.</td><td>목록에 없는 모델이 기본 샘플링만 지원할 때 추가합니다.</td></tr>
+<tr><td><code>contexa.llm.model-capabilities.anthropic.thinking</code></td><td>내장 표</td><td>Claude 모델별로 지원하는 사고(thinking)와 effort의 표입니다. 지정하면 내장 표를 대체합니다.</td><td>내장 표에 없는 Claude 모델을 사용할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.llm.model-capabilities.anthropic.system-prompt-cache</code></td><td><code>true</code></td><td>캐시 전략을 설정하지 않은 경우 Anthropic 시스템 프롬프트 캐시의 활성화 여부입니다. <code>false</code>이면 캐시하지 않습니다.</td><td>시스템 프롬프트를 캐시하지 않을 때 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.llm.model-capabilities.ollama.disable-thinking-patterns</code></td><td>없음</td><td>사고(thinking)를 비활성화하고 호출할 Ollama 모델의 목록입니다.</td><td>사고를 사용하지 않을 Ollama 모델이 있을 때 지정합니다.</td></tr>
+<tr><td><code>contexa.llm.model-capabilities.ollama.context-length</code></td><td><code>16384</code></td><td>Ollama 호출에 요청하는 컨텍스트 길이(<code>num_ctx</code>, 토큰)입니다. Ollama 옵션에 <code>num_ctx</code>를 지정하면 그 값이 우선 적용됩니다.</td><td>모델이나 서버 메모리에 맞는 컨텍스트 길이가 다를 때 변경합니다.</td></tr>
+<tr><td><code>contexa.llm.model-capabilities.ollama.max-context-length</code></td><td><code>32768</code></td><td>Ollama 호출이 요청할 수 있는 최대 컨텍스트 길이(토큰)입니다. 프롬프트와 응답이 들어가지 않으면 이 값까지 두 배씩 늘립니다.</td><td>긴 프롬프트가 최대 길이를 초과할 때 늘립니다.</td></tr>
+</tbody>
 </table>
+<ul>
+<li>최대 컨텍스트 길이로도 부족하면 ERROR 로그를 기록합니다. 이 경우 Ollama 서버는 프롬프트의 앞부분을 제외하고 읽습니다.</li>
+<li>OpenAI와 Ollama의 목록은 같은 이름의 JVM 시스템 속성이나 환경 변수가 있으면 그 값을 우선 적용합니다. 예: <code>CONTEXA_LLM_MODEL_CAPABILITIES_OPENAI_MAX_COMPLETION_TOKEN_PATTERNS</code></li>
+</ul>
 
-<h2 id="reference">레퍼런스</h2>
-<details>
-  <summary><strong><code>LlmRuntimeCatalog</code></strong> — 연결 목록</summary>
-  <table>
-    <thead><tr><th>메서드</th><th>하는 일</th></tr></thead>
-    <tbody>
-      <tr><td><code>getChatBindings()</code> · <code>getEmbeddingBindings()</code></td><td>채팅 · 임베딩 연결 전부</td></tr>
-      <tr><td><code>findChatBinding(selector)</code> · <code>findEmbeddingBinding(selector)</code></td><td>런타임 ID · 빈 이름 · 모델 ID · 별칭으로 연결 찾기(<code>Optional</code>)</td></tr>
-      <tr><td><code>resolveChatModel(selector)</code> · <code>resolveEmbeddingModel(selector)</code></td><td>그 연결의 실제 모델 빈. 없으면 <code>IllegalStateException</code></td></tr>
-      <tr><td><code>resolvePrimaryChatModel(priority)</code> · <code>resolvePrimaryEmbeddingModel(priority)</code></td><td>쉼표로 적은 공급자 순서대로 준비된 모델. 목록의 공급자가 없으면 아무 연결이나</td></tr>
-      <tr><td><code>resolveProviderChatModel(provider)</code></td><td>그 공급자의 채팅 모델만(<code>fixed</code> 선택)</td></tr>
-      <tr><td><code>resolveSpringPrimaryChatModel()</code> · <code>resolveSpringPrimaryEmbeddingModel()</code></td><td><code>@Primary</code> 연결. 하나뿐이면 그것, <code>@Primary</code>가 여럿이거나 여럿 중 없으면 예외</td></tr>
-    </tbody>
-  </table>
-</details>
-<details>
-  <summary><strong><code>LlmRuntimeBinding</code></strong> — 연결 하나(바뀌지 않는 값)</summary>
-  <table>
-    <thead><tr><th>값</th><th>뜻</th></tr></thead>
-    <tbody>
-      <tr><td><code>runtimeId</code></td><td><code>contexa.llm.bindings</code>의 키, 설정이 없으면 빈 이름</td></tr>
-      <tr><td><code>beanName</code></td><td>모델 빈의 이름</td></tr>
-      <tr><td><code>provider</code></td><td>공급자(<code>openai</code> · <code>anthropic</code> · <code>ollama</code> 등)</td></tr>
-      <tr><td><code>modelId</code></td><td>설정의 <code>model-id</code>, 없으면 <code>spring.ai.&lt;공급자&gt;.chat.model</code>(임베딩은 <code>….embedding.model</code>, 그다음 <code>.options</code>가 든 옛 이름), 그것도 없으면 빈 이름</td></tr>
-      <tr><td><code>aliases</code></td><td>빈 이름 · 런타임 ID · 모델 ID와 설정의 별칭</td></tr>
-      <tr><td><code>type</code></td><td><code>CHAT</code> 또는 <code>EMBEDDING</code>(<code>LlmRuntimeType</code>)</td></tr>
-      <tr><td><code>primary</code></td><td>Spring <code>@Primary</code> 빈이거나 설정 <code>primary: true</code></td></tr>
-      <tr><td><code>source</code></td><td><code>configured</code>(설정으로 만든 연결) 또는 <code>spring</code></td></tr>
-    </tbody>
-  </table>
-  <p><code>canonicalId()</code>는 <code>modelId</code> → <code>runtimeId</code> → <code>beanName</code> 순서로 첫 값을, <code>matches(selector)</code>는 네 이름 가운데 하나가 같은지를 돌려줍니다.</p>
-</details>
-<details>
-  <summary><strong><code>ModelDescriptor</code></strong> — 등록된 모델의 설명</summary>
-  <p><code>@Data @Builder</code> 클래스입니다. 설명용 값이며, 호출 옵션을 만들 때는 쓰이지 않습니다.</p>
-  <table>
-    <thead><tr><th>값</th><th>뜻 · 기본값</th></tr></thead>
-    <tbody>
-      <tr><td><code>modelId</code> · <code>displayName</code></td><td>모델 ID와 표시 이름(등록할 때는 둘 다 정규 ID)</td></tr>
-      <tr><td><code>provider</code></td><td>공급자</td></tr>
-      <tr><td><code>tier</code></td><td>층 모델로 등록됐으면 1 또는 2, 아니면 <code>null</code></td></tr>
-      <tr><td><code>version</code></td><td>버전 글</td></tr>
-      <tr><td><code>capabilities</code></td><td><code>ModelCapabilities</code>: <code>streaming</code> true, <code>toolCalling</code> · <code>functionCalling</code> · <code>multiModal</code> false, <code>maxTokens</code> · <code>contextWindow</code> · <code>maxOutputTokens</code> 4096</td></tr>
-      <tr><td><code>options</code></td><td><code>ModelOptions</code>: <code>temperature</code> 0.7, <code>topP</code> 0.9, <code>topK</code> null, <code>repetitionPenalty</code> 1.0</td></tr>
-      <tr><td><code>status</code></td><td><code>AVAILABLE</code>(기본) 또는 <code>UNAVAILABLE</code>(<code>ModelStatus</code>)</td></tr>
-    </tbody>
-  </table>
-  <p><code>supportsAdvancedFeatures()</code>는 도구 호출 · 함수 호출 · 멀티모달 가운데 하나라도 켜져 있으면 <code>true</code>입니다.</p>
-</details>
-<details>
-  <summary><strong><code>DynamicModelRegistry</code></strong> — 모델 등록과 캐시</summary>
-  <p>시작할 때(<code>@PostConstruct</code>) 카탈로그의 채팅 연결을 모두 등록하고, 이어서 층 모델 · 백업 모델 이름을 그 층으로 등록합니다. 연결이 없는 층 모델 이름은 이름에 든 말로 공급자를 짐작해 적습니다(<code>llama</code> · <code>qwen</code> · <code>gemma</code> · <code>mistral</code> · <code>phi</code> · <code>exaone</code> · <code>codellama</code> · <code>deepseek</code> → ollama, <code>claude</code> → anthropic, <code>gpt</code> · <code>o1</code> · <code>davinci</code> → openai, <code>gemini</code> · <code>vertex</code> → gemini, <code>bedrock</code> → bedrock, 그 밖 <code>spring</code>). 생성자로 받는 <code>ApplicationContext</code>는 쓰지 않고, 카탈로그는 없어도 됩니다.</p>
-  <table>
-    <thead><tr><th>메서드</th><th>하는 일</th></tr></thead>
-    <tbody>
-      <tr><td><code>getModel(modelId)</code></td><td>이름에 맞는 연결의 모델(만든 것은 캐시). 연결이 없으면 기본 채팅 모델 복사본, 그것도 안 되면 <code>ModelSelectionException</code></td></tr>
-      <tr><td><code>getAllModels()</code></td><td>등록된 설명 전부(복사본)</td></tr>
-      <tr><td><code>getDescriptor(modelId)</code></td><td>모델을 만들지 않고 설명만</td></tr>
-      <tr><td><code>getModelsByProvider(provider)</code></td><td>그 공급자의 <code>AVAILABLE</code> 모델(대소문자 무시)</td></tr>
-      <tr><td><code>registerModel(descriptor)</code></td><td>등록하거나 합칩니다. 이미 있는 층 · 공급자 값은 그대로 두고, 상태는 새 값으로 바꿉니다</td></tr>
-      <tr><td><code>refreshModels()</code></td><td>설명 · 캐시 · 별칭을 지우고 다시 등록</td></tr>
-      <tr><td><code>updateModelStatus(modelId, status)</code></td><td>상태 바꾸기</td></tr>
-      <tr><td><code>shutdown()</code></td><td>종료할 때(<code>@PreDestroy</code>) 모두 지움</td></tr>
-    </tbody>
-  </table>
-</details>
-<details>
-  <summary><strong><code>ModelSelectionStrategy</code></strong> — 모델 고르기 계약</summary>
-  <table>
-    <thead><tr><th>메서드</th><th>하는 일</th></tr></thead>
-    <tbody>
-      <tr><td><code>selectModel(ExecutionContext)</code></td><td>이 호출의 <code>ChatModel</code>. 없으면 <code>null</code></td></tr>
-      <tr><td><code>getSupportedModels()</code></td><td>등록된 모델 ID 집합</td></tr>
-      <tr><td><code>isModelAvailable(modelName)</code></td><td>그 모델을 지금 만들 수 있는지</td></tr>
-    </tbody>
-  </table>
-  <p>기본 구현 <code>DynamicModelSelectionStrategy</code>는 레지스트리 · <code>TieredLLMProperties</code> · 기본 채팅 모델 세 가지를 받고, <code>getModelCapabilities(modelName)</code>로 등록된 모델의 정보(<code>modelId</code> · <code>provider</code> · <code>capabilities</code> · <code>contextWindow</code> · <code>maxTokens</code> · <code>streaming</code> · <code>tier</code> · <code>status</code>)를 돌려줍니다. 등록되지 않은 모델이면 빈 맵입니다.</p>
-</details>
+<h2 id="extension">확장 지점</h2>
+<p>다음 빈을 직접 등록하면 기본 구현 대신 사용합니다. 새 공급자를 연동하는 경우에는 필요하지 않습니다.</p>
+<table>
+<thead><tr><th>빈</th><th>변경되는 동작</th></tr></thead>
+<tbody>
+<tr><td><code>ModelSelectionStrategy</code></td><td>호출마다 모델을 선택하는 규칙(기본 <code>DynamicModelSelectionStrategy</code>)</td></tr>
+<tr><td>이름이 <code>contexaPrimaryChatModel</code>인 빈</td><td>기본 채팅 모델. <code>contexa.llm.selection.chat.mode</code>에 따른 선택은 실행하지 않습니다.</td></tr>
+<tr><td><code>LlmRuntimeCatalog</code></td><td>연결 목록의 생성(기본 <code>SpringLlmRuntimeCatalog</code>)</td></tr>
+<tr><td><code>DynamicModelRegistry</code></td><td>모델 등록과 캐시</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b><code>contexaPrimaryChatModel</code> 외의 채팅 모델 빈도 필요합니다</b><p>오케스트레이터의 생성 조건은 <code>contexaPrimaryChatModel</code>을 채팅 모델로 인정하지 않습니다. 다른 <code>ChatModel</code> 빈이나 전용 Ollama 연결이 없으면 오케스트레이터가 생성되지 않습니다.</p></div>
+
+<h3 id="reference">API 요약</h3>
+<details class="more"><summary>LlmRuntimeCatalog<small>연결 목록의 조회와 모델 빈 반환</small></summary><div>
+<table>
+<thead><tr><th>메서드</th><th>설명</th></tr></thead>
+<tbody>
+<tr><td><code>getChatBindings()</code>, <code>getEmbeddingBindings()</code></td><td>채팅 연결, 임베딩 연결의 전체 목록</td></tr>
+<tr><td><code>findChatBinding(selector)</code>, <code>findEmbeddingBinding(selector)</code></td><td>런타임 ID, 빈 이름, 모델 ID, 별칭으로 연결을 조회합니다(<code>Optional</code>).</td></tr>
+<tr><td><code>resolveChatModel(selector)</code>, <code>resolveEmbeddingModel(selector)</code></td><td>해당 연결의 모델 빈을 반환합니다. 없으면 <code>IllegalStateException</code>이 발생합니다.</td></tr>
+<tr><td><code>resolvePrimaryChatModel(priority)</code>, <code>resolvePrimaryEmbeddingModel(priority)</code></td><td>쉼표로 구분한 공급자 순서대로 준비된 모델을 반환합니다. 목록의 공급자가 없으면 다른 연결을 사용합니다.</td></tr>
+<tr><td><code>resolveProviderChatModel(provider)</code></td><td>해당 공급자의 채팅 모델만 반환합니다(<code>fixed</code> 선택).</td></tr>
+<tr><td><code>resolveSpringPrimaryChatModel()</code>, <code>resolveSpringPrimaryEmbeddingModel()</code></td><td><code>@Primary</code> 연결을 반환하고, 연결이 하나이면 그 연결을 반환합니다. <code>@Primary</code>가 여러 개이거나 여러 연결 중 하나도 없으면 예외가 발생합니다.</td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>LlmRuntimeBinding<small>연결 하나의 정보(불변 객체)</small></summary><div>
+<table>
+<thead><tr><th>필드</th><th>의미</th></tr></thead>
+<tbody>
+<tr><td><code>runtimeId</code></td><td><code>contexa.llm.bindings</code>의 키. 설정이 없으면 빈 이름</td></tr>
+<tr><td><code>beanName</code></td><td>모델 빈의 이름</td></tr>
+<tr><td><code>provider</code></td><td>공급자(<code>openai</code>, <code>anthropic</code>, <code>ollama</code> 등)</td></tr>
+<tr><td><code>modelId</code></td><td>설정의 <code>model-id</code>를 사용합니다. 없으면 <code>spring.ai.&lt;공급자&gt;.chat.model</code>(임베딩은 <code>….embedding.model</code>), <code>.options</code>가 포함된 이전 이름, 빈 이름의 순서로 확인합니다.</td></tr>
+<tr><td><code>aliases</code></td><td>빈 이름, 런타임 ID, 모델 ID와 설정의 별칭</td></tr>
+<tr><td><code>type</code></td><td><code>CHAT</code> 또는 <code>EMBEDDING</code>(<code>LlmRuntimeType</code>)</td></tr>
+<tr><td><code>primary</code></td><td>Spring <code>@Primary</code> 빈이거나 설정이 <code>primary: true</code>이면 <code>true</code></td></tr>
+<tr><td><code>source</code></td><td><code>configured</code>(설정으로 생성한 연결) 또는 <code>spring</code></td></tr>
+</tbody>
+</table>
+<p><code>canonicalId()</code>는 <code>modelId</code>, <code>runtimeId</code>, <code>beanName</code>의 순서로 첫 값을 반환합니다. <code>matches(selector)</code>는 네 종류의 이름 중 하나와 같은지를 반환합니다.</p>
+</div></details>
+<details class="more"><summary>ModelDescriptor<small>등록된 모델의 설명 정보</small></summary><div>
+<p><code>@Data @Builder</code> 클래스입니다. 설명 정보이며 호출 옵션을 만들 때는 사용하지 않습니다.</p>
+<table>
+<thead><tr><th>필드</th><th>의미와 기본값</th></tr></thead>
+<tbody>
+<tr><td><code>modelId</code>, <code>displayName</code></td><td>모델 ID와 표시 이름. 등록할 때는 둘 다 정규 ID입니다.</td></tr>
+<tr><td><code>provider</code></td><td>공급자</td></tr>
+<tr><td><code>tier</code></td><td>분석 단계의 모델로 등록되었으면 1 또는 2, 아니면 <code>null</code></td></tr>
+<tr><td><code>version</code></td><td>버전 문자열</td></tr>
+<tr><td><code>capabilities</code></td><td><code>ModelCapabilities</code>: <code>streaming</code> true, <code>toolCalling</code>, <code>functionCalling</code>, <code>multiModal</code> false, <code>maxTokens</code>, <code>contextWindow</code>, <code>maxOutputTokens</code> 4096</td></tr>
+<tr><td><code>options</code></td><td><code>ModelOptions</code>: <code>temperature</code> 0.7, <code>topP</code> 0.9, <code>topK</code> null, <code>repetitionPenalty</code> 1.0</td></tr>
+<tr><td><code>status</code></td><td><code>AVAILABLE</code>(기본) 또는 <code>UNAVAILABLE</code>(<code>ModelStatus</code>)</td></tr>
+</tbody>
+</table>
+<p><code>supportsAdvancedFeatures()</code>는 도구 호출, 함수 호출, 멀티모달 중 하나라도 활성이면 <code>true</code>를 반환합니다.</p>
+</div></details>
+<details class="more"><summary>DynamicModelRegistry<small>모델 등록과 캐시, 이름에 따른 공급자 추정</small></summary><div>
+<p>기동할 때(<code>@PostConstruct</code>) 카탈로그의 채팅 연결을 모두 등록합니다. 이어서 분석 단계의 모델과 백업 모델 이름을 해당 단계로 등록합니다. 생성자로 받는 <code>ApplicationContext</code>는 사용하지 않으며, 카탈로그는 없어도 됩니다.</p>
+<table>
+<thead><tr><th>메서드</th><th>설명</th></tr></thead>
+<tbody>
+<tr><td><code>getModel(modelId)</code></td><td>이름이 일치하는 연결의 모델을 반환하고 생성한 모델은 캐시합니다. 연결이 없으면 기본 채팅 모델의 복사본을 반환하며, 복사할 수 없으면 <code>ModelSelectionException</code>이 발생합니다.</td></tr>
+<tr><td><code>getAllModels()</code></td><td>등록된 설명 정보 전체(복사본)</td></tr>
+<tr><td><code>getDescriptor(modelId)</code></td><td>모델을 생성하지 않고 설명 정보만 반환합니다.</td></tr>
+<tr><td><code>getModelsByProvider(provider)</code></td><td>해당 공급자의 <code>AVAILABLE</code> 모델(대소문자 무시)</td></tr>
+<tr><td><code>registerModel(descriptor)</code></td><td>등록하거나 병합합니다. 기존의 분석 단계와 공급자 값은 유지하고 상태는 새 값으로 변경합니다.</td></tr>
+<tr><td><code>refreshModels()</code></td><td>설명 정보, 캐시, 별칭을 삭제하고 다시 등록합니다.</td></tr>
+<tr><td><code>updateModelStatus(modelId, status)</code></td><td>상태를 변경합니다.</td></tr>
+<tr><td><code>shutdown()</code></td><td>종료할 때(<code>@PreDestroy</code>) 모두 삭제합니다.</td></tr>
+</tbody>
+</table>
+<p>연결이 없는 분석 단계의 모델은 이름에 포함된 키워드로 공급자를 추정하여 기록합니다.</p>
+<ul>
+<li><code>llama</code>, <code>qwen</code>, <code>gemma</code>, <code>mistral</code>, <code>phi</code>, <code>exaone</code>, <code>codellama</code>, <code>deepseek</code>: ollama</li>
+<li><code>claude</code>: anthropic</li>
+<li><code>gpt</code>, <code>o1</code>, <code>davinci</code>: openai</li>
+<li><code>gemini</code>, <code>vertex</code>: gemini</li>
+<li><code>bedrock</code>: bedrock</li>
+<li>그 밖의 이름: <code>spring</code></li>
+</ul>
+</div></details>
+<details class="more"><summary>ModelSelectionStrategy<small>모델 선택 규칙의 인터페이스와 기본 구현</small></summary><div>
+<table>
+<thead><tr><th>메서드</th><th>설명</th></tr></thead>
+<tbody>
+<tr><td><code>selectModel(ExecutionContext)</code></td><td>이 호출에 사용할 <code>ChatModel</code>. 없으면 <code>null</code></td></tr>
+<tr><td><code>getSupportedModels()</code></td><td>등록된 모델 ID의 집합</td></tr>
+<tr><td><code>isModelAvailable(modelName)</code></td><td>해당 모델을 현재 생성할 수 있는지 여부</td></tr>
+</tbody>
+</table>
+<p>기본 구현 <code>DynamicModelSelectionStrategy</code>는 레지스트리, <code>TieredLLMProperties</code>, 기본 채팅 모델을 받습니다. <code>getModelCapabilities(modelName)</code>은 등록된 모델의 정보를 반환하며, 등록되지 않은 모델이면 빈 맵을 반환합니다. 정보의 키는 <code>modelId</code>, <code>provider</code>, <code>capabilities</code>, <code>contextWindow</code>, <code>maxTokens</code>, <code>streaming</code>, <code>tier</code>, <code>status</code>입니다.</p>
+</div></details>
+
+<h2 id="related">관련 문서</h2>
+<ul class="links">
+<li><a href="../../install/configuration/ai.html">AI 모델 연결</a><span>공급자별 설정, 임베딩과 벡터 저장소, 기동 로그 확인</span></li>
+<li><a href="llm-orchestrator.html">LLM 호출</a><span>호출 메서드, 제한 시간, 재시도, 공급자별 옵션 변환</span></li>
+<li><a href="../architecture/decision-engine.html">판정 엔진</a><span>1차 분석과 2차 분석이 모델을 사용하는 방식</span></li>
+</ul>

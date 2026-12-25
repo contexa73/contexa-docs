@@ -1,144 +1,181 @@
-<h1>AI Engine: Calling an LLM from Your Own Features</h1>
-  <p class="lead">With CONTEXA's general-purpose AI engine, a feature of your application can call an AI model (LLM) and get back a typed result object, or stream text to the screen as it is written. This page shows at a glance what you build, which path you call, what must be in place, and where to tune it.</p>
+<h1>AI Engine Overview</h1>
+<p class="lead">A general-purpose engine for calling an AI model (LLM) from application features and receiving a typed result object or live text. It also works for features unrelated to security, such as product recommendations, document summaries and classification.</p>
 
-<div class="note">
-  <strong>This is not the security decision engine.</strong> This group (AI Engine) is the general-purpose AI pipeline that your application calls directly. The security decision that allows, steps up or blocks a request (Layer 1 and Layer 2 analysis) is made separately by the <a href="../architecture/decision-engine.html">decision engine</a>; your application does not call it through the APIs on this page.
-</div>
+<div class="learn"><b>What this page covers</b><ul>
+<li>The parts you implement for each task and the page that covers them</li>
+<li>Two ways to receive the response and three call paths</li>
+<li>Activation conditions, tuning points and verification</li>
+</ul></div>
 
-<div class="note">
-  <strong>Terms on this page.</strong> An <strong>LLM</strong> (large language model) is an AI model that takes text and answers with text, and <strong>Spring AI</strong> is the Spring library that calls many LLM providers the same way. A <strong>prompt</strong> is the instruction sent to the model: the system prompt carries the role and the rules, and the user prompt carries the content of this request. The <strong>pipeline</strong> is the set of steps that processes one request in order: retrieval, preprocessing, prompt building, model call, response parsing and postprocessing. The <strong>context</strong> (<code>DomainContext</code>) is the business data passed to the model; a <strong>Strategy</strong> is the request-handling unit chosen by the name of a diagnosis type (<code>DiagnosisType</code>); a <strong>Lab</strong> is the work unit that gathers business data and calls the pipeline. <strong>RAG</strong> (retrieval-augmented generation) finds related documents in a vector store and puts them into the prompt. <strong>SSE</strong> (Server-Sent Events) is the HTTP way for a server to send events one after another over one connection. A <strong>bean</strong> is an object Spring creates and manages, and <strong>backoff</strong> means waiting longer before each retry of a failed call.
-</div>
+<div class="note"><b>This engine is separate from the security decision engine</b><p>Security decisions (Layer 1 and Layer 2 analysis) that allow, step up or block a request are made by the <a href="../architecture/decision-engine.html">decision engine</a>, which you do not call through the APIs on this page. The models used for decisions are specified with settings (<a href="../architecture/decision-engine.html#layer-models">a model for each layer</a>).</p></div>
 
-<h2 id="what-you-can-do">What you can do with this engine</h2>
-<p>You ask an AI model with your own prompt and your own data, and receive the answer in one of two ways. It works just as well for features that have nothing to do with security (product recommendations, document summaries, classification and so on).</p>
-<figure class="dia">
-  <figcaption><strong>Two ways to receive the result</strong>Both use the same context and template structure; only the method the controller calls differs.</figcaption>
-  <div class="compare">
-    <div><b>Standard: one result object</b><ul><li>Returns your response type (an <code>AIResponse</code> subclass) as <code>Mono&lt;R&gt;</code></li><li>Runs all six pipeline steps</li><li>For dashboards, reports and batch jobs where code handles the result</li></ul></div>
-    <div><b>Streaming: live text on the screen</b><ul><li>Returns SSE (Server-Sent Events) as <code>Flux&lt;ServerSentEvent&lt;String&gt;&gt;</code></li><li>Runs the first four steps, sends the model's text sentence by sentence, and a JSON result at the end</li><li>For chat and analysis screens that show the answer as it is written</li></ul></div>
-  </div>
-</figure>
-<p>CONTEXA uses this engine too. Policy generation, resource name suggestions and condition template generation in the IAM admin console work through it (<a href="#contexa-usage">Where CONTEXA uses this engine</a>).</p>
-
-<h2 id="requirements">What must be in place</h2>
-<p>The AI engine has no switch of its own; it is created when the CONTEXA platform is turned on. Only when all of the following are present are the engine's beans (<code>AICoreOperations</code>, <code>PipelineOrchestrator</code>, <code>StandardStreamingService</code>) created.</p>
+<h2 id="building-blocks">Extension points by task</h2>
+<p>A context, a response type and a prompt template are enough to call a model; add the other parts when you need them. Each part is a Spring bean or a plain class that CONTEXA finds by name. For a complete example, see <a href="strategy.html">Building Custom AI Features</a>.</p>
 <table>
-  <thead><tr><th>Needed</th><th>Why</th><th>Without it</th></tr></thead>
-  <tbody>
-    <tr><td><code>@EnableAISecurity</code></td><td>The marker that turns the CONTEXA platform on. It also turns on CONTEXA's security features (security mode <code>SANDBOX</code> by default). Requires <code>spring-boot-starter-security</code>.</td><td>All CONTEXA auto-configuration is left out and none of the engine's beans exist.</td></tr>
-    <tr><td><code>contexa.datasource.url</code></td><td>The address of CONTEXA's own database.</td><td>The application does not start.</td></tr>
-    <tr><td>A Spring AI chat model (<code>ChatModel</code> bean)</td><td><code>UnifiedLLMOrchestrator</code>, which makes the LLM calls, is built on it. How to connect one is in <a href="../../install/configuration/ai.html">AI model configuration</a>.</td><td>No pipeline executor is created, so the engine cannot be called.</td></tr>
-    <tr><td>Area switches (all on by default)</td><td><code>contexa.llm.enabled</code> (model connection and <code>UnifiedLLMOrchestrator</code>), <code>contexa.advisor.enabled</code> (the advisor registry <code>UnifiedLLMOrchestrator</code> needs), <code>contexa.std.enabled</code> (pipeline parts), <code>contexa.rag.enabled</code> (vector store services, RAG parts and <code>AICoreOperations</code>), <code>contexa.streaming.enabled</code> (<code>StandardStreamingService</code>)</td><td>The beans of a switched-off area are missing. With <code>contexa.rag.enabled=false</code> in particular, <code>AICoreOperations</code> is gone as well.</td></tr>
-    <tr><td>(Optional) a vector store (<code>VectorStore</code>)</td><td>Used for RAG retrieval (finding related documents and putting them into the prompt).</td><td>The default retriever returns an empty result; everything else still works.</td></tr>
-  </tbody>
+<thead><tr><th>Task</th><th>Part you implement</th><th>When you need it</th></tr></thead>
+<tbody>
+<tr><td>Define the input data for the model</td><td><strong>Context</strong> (a <code>DomainContext</code> subclass). You implement only <code>getDomainType()</code>.</td><td>Always (<a href="strategy.html#step-1">step 1</a>)</td></tr>
+<tr><td>Define the result that holds the model's response</td><td><strong>Response type</strong> (an <code>AIResponse</code> subclass)</td><td>Always (<a href="strategy.html#step-1">step 1</a>)</td></tr>
+<tr><td>Write the system prompt and the user prompt</td><td><strong>Prompt template</strong> (a <code>PromptTemplate</code> bean). Selected by the name of the template type (<code>TemplateType</code>).</td><td>Always. Two if you use both standard and streaming (<a href="strategy.html#step-2">step 2</a>)</td></tr>
+<tr><td>Collect business data and call the pipeline</td><td><strong>Lab</strong> (an <code>AbstractAILab</code> bean)</td><td>Strategy path, direct Lab path (<a href="strategy.html#step-3">step 3</a>)</td></tr>
+<tr><td>Route by request type and validate the input</td><td><strong>Strategy</strong> (an <code>AbstractAIStrategy</code> bean). Selected by the name of the diagnosis type (<code>DiagnosisType</code>); validates the input and passes it to the Lab.</td><td>Strategy path (<a href="strategy.html#step-4">step 4</a>)</td></tr>
+<tr><td>Search for related documents in your domain</td><td><strong>Retriever</strong> (a <code>ContextRetriever</code> subclass). It is called only after you create the bean and register it in the registry yourself.</td><td>Optional (<a href="strategy.html#step-5">step 5</a>)</td></tr>
+<tr><td>Convert the parsed result to your response type</td><td><strong>Response processor</strong> (a <code>DomainResponseProcessor</code> bean)</td><td>Optional. When the parsed result is not your response type (<a href="pipeline.html#response-processor">response processors</a>)</td></tr>
+<tr><td>Select or replace pipeline steps</td><td><strong>Pipeline configuration</strong> (<code>PipelineConfiguration</code>) and <strong>steps</strong> (<code>PipelineStep</code> beans)</td><td>Optional (<a href="pipeline.html#custom-step">replacing a step</a>)</td></tr>
+<tr><td>Add common processing before and after model calls</td><td><strong>Advisor</strong> (a <code>BaseAdvisor</code> bean)</td><td>Optional (<a href="advisor.html">Advisors</a>)</td></tr>
+</tbody>
 </table>
-<p>Installing CONTEXA and turning it on for the first time is covered in <a href="../../install/installation-guide.html">Installation guide</a>.</p>
+<details class="more"><summary>Basic terms<small>LLM, Spring AI, prompt, pipeline, RAG, SSE, backoff</small></summary><div>
+<ul>
+<li><strong>LLM (large language model):</strong> an AI model that takes text as input and responds with text.</li>
+<li><strong>Spring AI:</strong> the Spring library that calls many LLM providers in the same way.</li>
+<li><strong>Prompt:</strong> the instruction sent to the model. The system prompt holds the role and the rules, and the user prompt holds the content of the request.</li>
+<li><strong>Pipeline:</strong> the set of steps that processes one request in order: retrieval, preprocessing, prompt generation, model call, response parsing and postprocessing.</li>
+<li><strong>RAG (retrieval-augmented generation):</strong> finds related documents in a vector store and adds them to the prompt.</li>
+<li><strong>SSE (Server-Sent Events):</strong> the HTTP method by which a server sends events in sequence over one connection.</li>
+<li><strong>Bean:</strong> an object that Spring creates and manages.</li>
+<li><strong>Backoff:</strong> waiting progressively longer before each retry of a failed call.</li>
+</ul>
+</div></details>
 
-<h2 id="paths">Three ways to call it</h2>
-<p>There are three ways to call the engine. Whichever you choose, the same pipeline calls the AI model at the end.</p>
-<figure class="dia">
-  <figcaption><strong>The path of a request on the Strategy path</strong>The direct pipeline path skips steps 2–3; the direct Lab path skips step 2 and the Strategy.</figcaption>
-  <ol class="flow">
-    <li class="host"><small>Your app</small><b>Controller</b><span>Builds an <code>AIRequest</code> holding the context, the template type and the diagnosis type, and hands it over</span></li>
-    <li class="contexa"><small>CONTEXA</small><b>AI entry point (<code>AICoreOperations</code>)</b><span>Locks so the same request does not run twice at once (30 minutes at most), writes one audit start line, then finds the Strategy by diagnosis type</span></li>
-    <li class="host"><small>Your app</small><b>Strategy → Lab</b><span>The Strategy checks the input and hands it to the Lab; the Lab adds data and calls the pipeline</span></li>
-    <li class="contexa"><small>CONTEXA</small><b>Pipeline (<code>PipelineOrchestrator</code>)</b><span>Retrieval → preprocessing → prompt → model call → response parsing → postprocessing. Streaming runs the first four steps</span></li>
-    <li class="model"><small>AI model</small><b>Spring AI chat model</b><span>The model's answer (the result object or the live text) returns to the application along the same path</span></li>
-  </ol>
-  <div class="legend"><span class="host">What you build</span><span class="contexa">What CONTEXA provides</span><span class="model">AI model</span></div>
-</figure>
-<table>
-  <thead><tr><th>Path</th><th>What you call</th><th>What you build</th><th>When to use it</th></tr></thead>
-  <tbody>
-    <tr><td>Strategy path (recommended)</td><td><code>AICoreOperations</code>, directly or passed to <code>StandardStreamingService</code></td><td>Context, response type, template, Lab, Strategy</td><td>When you need input checks, protection against the same request running twice, and routing by diagnosis type</td></tr>
-    <tr><td>Direct pipeline</td><td><code>PipelineOrchestrator</code>, directly or passed to <code>StandardStreamingService</code></td><td>Context, response type, template</td><td>A simple call that one prompt can answer. No lock, no audit line</td></tr>
-    <tr><td>Direct Lab</td><td>The Lab bean's <code>processAsync()</code> and <code>processStream()</code></td><td>Context, response type, template, Lab</td><td>When you use a Lab without a Strategy. Skips routing, the lock and the audit line. The stream is a flow of raw chunks, not packaged as SSE</td></tr>
-  </tbody>
-</table>
-
-<h2 id="building-blocks">What you build</h2>
-<p>Each part is a Spring bean or a plain class, and CONTEXA finds it by name. A complete example from start to finish is in <a href="strategy.html">Build a Custom AI Feature</a>.</p>
-<table>
-  <thead><tr><th>Part</th><th>What it does</th><th>When you need it</th></tr></thead>
-  <tbody>
-    <tr><td>Context (a <code>DomainContext</code> subclass)</td><td>The input data for the model. You implement only <code>getDomainType()</code>.</td><td>Always (<a href="strategy.html#step-1">step 1</a>)</td></tr>
-    <tr><td>Response type (an <code>AIResponse</code> subclass)</td><td>The result class that holds the model's answer.</td><td>Always (<a href="strategy.html#step-1">step 1</a>)</td></tr>
-    <tr><td>Prompt template (a <code>PromptTemplate</code> bean)</td><td>Builds the system prompt and the user prompt. Selected by the name of the template type (<code>TemplateType</code>).</td><td>Always. Two if you use both standard and streaming (<a href="strategy.html#step-2">step 2</a>)</td></tr>
-    <tr><td>Lab (an <code>AbstractAILab</code> bean)</td><td>The unit of work that gathers domain data and calls the pipeline.</td><td>Strategy and direct Lab paths (<a href="strategy.html#step-3">step 3</a>)</td></tr>
-    <tr><td>Strategy (an <code>AbstractAIStrategy</code> bean)</td><td>Selected by the name of the diagnosis type (<code>DiagnosisType</code>); checks the input and hands it to the Lab.</td><td>Strategy path (<a href="strategy.html#step-4">step 4</a>)</td></tr>
-    <tr><td>Retriever (a <code>ContextRetriever</code> subclass)</td><td>Finds related documents in a way that fits your domain. It is called only after you register it in the registry yourself.</td><td>Optional (<a href="strategy.html#step-5">step 5</a>)</td></tr>
-    <tr><td>Response processor (a <code>DomainResponseProcessor</code> bean)</td><td>Converts the parsed result when it is not your response type.</td><td>Optional (<a href="pipeline.html#response-processor">Shaping the result</a>)</td></tr>
-  </tbody>
-</table>
-
-<h2 id="modes">Choosing how to receive the result</h2>
-<p>In the controller, one method of <code>StandardStreamingService</code> picks the way. <code>request</code> is an <code>AIRequest</code>; <code>aiProcessor</code> is the injected <code>AICoreOperations</code>.</p>
+<h2 id="what-you-can-do">Standard and streaming responses</h2>
+<p>Use the standard method for dashboards, reports and batch jobs that process the result in code. Use the streaming method for chat and analysis screens that show the response as it is generated. The context and template structure is the same; only the method called differs.</p>
 <pre><code class="language-java">// Standard: receive one result object
 Mono&lt;ProductRecommendationResponse&gt; result =
         streamingService.process(request, aiProcessor, ProductRecommendationResponse.class);
 
 // Streaming: receive SSE events to send to the screen
 Flux&lt;ServerSentEvent&lt;String&gt;&gt; events = streamingService.stream(request, aiProcessor);</code></pre>
+<p id="modes"><code>streamingService</code> is the <code>StandardStreamingService</code> bean, <code>aiProcessor</code> is the <code>AICoreOperations</code> bean, and <code>request</code> is the request object, <code>AIRequest</code>. For the event format and client code, see <a href="streaming.html">Streaming</a>.</p>
 <table>
-  <thead><tr><th></th><th>Standard</th><th>Streaming</th></tr></thead>
-  <tbody>
-    <tr><td>What you receive</td><td>One response type object (Spring turns it into JSON)</td><td>Several sentence events → result-generation notice → final JSON → <code>[DONE]</code></td></tr>
-    <tr><td>Pipeline steps</td><td>Six</td><td>The first four (up to the model call)</td></tr>
-    <tr><td>Choosing model and temperature</td><td>Possible with request parameters</td><td>Not possible (default chat model)</td></tr>
-    <tr><td>Time limit</td><td>60 seconds per model call; a temporary failure is sent again with backoff up to 4 times</td><td>Ends when the next event does not arrive within 5 minutes (fixed in code)</td></tr>
-    <tr><td>On failure</td><td>By default, an empty response object with <code>errorMessage</code> filled in</td><td>One event named <code>error</code> (data <code>{"code": …, "message": …}</code>)</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th>Standard</th><th>Streaming</th></tr></thead>
+<tbody>
+<tr><td>Return type</td><td><code>Mono&lt;R&gt;</code>. One object of your response type (an <code>AIResponse</code> subclass), which Spring returns as JSON.</td><td><code>Flux&lt;ServerSentEvent&lt;String&gt;&gt;</code>. Several sentence events, a result-generation notice, the final JSON and <code>[DONE]</code>, in that order.</td></tr>
+<tr><td>Pipeline steps</td><td>All six steps</td><td>The first four, up to the model call</td></tr>
+<tr><td>Selecting the model and temperature</td><td>With request parameters</td><td>Not available (uses the default chat model)</td></tr>
+<tr><td>Time limit</td><td>60 seconds per model call. A temporary failure is retried with backoff up to 4 times.</td><td>5 minutes until the next event (fixed in code). The stream ends when this is exceeded.</td></tr>
+<tr><td>Failure</td><td>By default, an empty response object with <code>errorMessage</code> filled in.</td><td>One event named <code>error</code>. Its data has the form <code>{"code": …, "message": …}</code>.</td></tr>
+</tbody>
 </table>
-<p>What streaming events really look like, and client code, are in <a href="streaming.html">Streaming</a>.</p>
 
-<h2 id="tuning">Where to tune it: settings and request parameters</h2>
-<p>Most of the AI engine's behavior is decided per request, not in <code>application.yml</code>. The pipeline steps read the values you put in with <code>AIRequest.withParameter(name, value)</code>.</p>
+<h2 id="paths">Call paths</h2>
+<p>There are three ways to call the engine. The Strategy path is recommended when you need input validation and protection against duplicate runs. On every path, the same pipeline calls the AI model.</p>
+<figure class="dia">
+<figcaption><strong>Processing order on the Strategy path</strong>The direct pipeline path skips steps 2 and 3, and the direct Lab path skips step 2 and the Strategy.</figcaption>
+<ol class="flow num">
+<li class="host"><b>Controller (your code)</b><span>Creates an <code>AIRequest</code> with the context, the template type and the diagnosis type, and passes it on.</span></li>
+<li class="contexa"><b>AI entry point (<code>AICoreOperations</code>)</b><span>Locks the request for up to 30 minutes so that it does not run twice at once, writes an audit log line, and selects the Strategy by diagnosis type.</span></li>
+<li class="host"><b>Strategy and Lab (your code)</b><span>The Strategy validates the input and passes it to the Lab. The Lab adds data and calls the pipeline.</span></li>
+<li class="contexa"><b>Pipeline (<code>PipelineOrchestrator</code>)</b><span>Runs retrieval, preprocessing, prompt generation, model call, response parsing and postprocessing. Streaming runs only the first four steps.</span></li>
+<li class="model"><b>Spring AI chat model</b><span>The model's response returns to the application along the same path.</span></li>
+</ol>
+</figure>
 <table>
-  <thead><tr><th>What you want to change</th><th>Where</th><th>Details</th></tr></thead>
-  <tbody>
-    <tr><td>Which model, temperature and maximum tokens to call with</td><td>Request parameters <code>preferredModel</code>, <code>temperature</code>, <code>topP</code>, <code>seed</code>, <code>maxTokens</code> (standard only). Without them, the default chat model</td><td><a href="strategy.html#model-options">Model and generation options</a></td></tr>
-    <tr><td>Whether to receive failures as errors</td><td>Request parameter <code>pipelineFailurePolicy</code></td><td><a href="pipeline.html#failures">Failures and checks</a></td></tr>
-    <tr><td>Number of retrieved documents and minimum similarity</td><td><code>contexa.rag.defaults.top-k</code> (10), <code>contexa.rag.defaults.similarity-threshold</code> (0.7)</td><td><a href="pipeline.html#configuration">Pipeline settings</a></td></tr>
-    <tr><td>Time limit of one model call</td><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> (60000)</td><td><a href="pipeline.html#configuration">Pipeline settings</a></td></tr>
-    <tr><td>Model connection (provider OpenAI, Anthropic or Ollama, key, model name)</td><td><code>spring.ai.*</code> and CONTEXA's model connection settings</td><td><a href="../../install/configuration/ai.html">AI model configuration</a>, <a href="model-provider.html">Model providers</a></td></tr>
-  </tbody>
+<thead><tr><th>Path</th><th>What you call</th><th>When to use it</th></tr></thead>
+<tbody>
+<tr><td>Strategy (recommended)</td><td><code>AICoreOperations</code>, directly or passed to <code>StandardStreamingService</code></td><td>When you need input validation, protection against concurrent runs of the same request, and routing by diagnosis type</td></tr>
+<tr><td>Direct pipeline</td><td><code>PipelineOrchestrator</code>, directly or passed to <code>StandardStreamingService</code></td><td>A simple call completed by one prompt. There is no lock and no audit log.</td></tr>
+<tr><td>Direct Lab</td><td><code>processAsync()</code> and <code>processStream()</code> on the Lab bean</td><td>When you use a Lab without a Strategy. There is no routing by diagnosis type, no lock and no audit log, and the stream is text chunks that are not converted to SSE.</td></tr>
+</tbody>
 </table>
+
+<h2 id="requirements">Activation conditions</h2>
+<p>The AI engine has no activation setting of its own; it is configured when CONTEXA is enabled. The engine's beans (<code>AICoreOperations</code>, <code>PipelineOrchestrator</code>, <code>StandardStreamingService</code>) are available only when every required condition below is met.</p>
+<table>
+<thead><tr><th>Condition</th><th>Purpose</th><th>If it is not met</th></tr></thead>
+<tbody>
+<tr><td><code>@EnableAISecurity</code></td><td>The activation marker of CONTEXA. It also enables the security features (security mode <code>SANDBOX</code> by default) and requires <code>spring-boot-starter-security</code>.</td><td>All CONTEXA auto-configuration is excluded and none of the engine's beans are created.</td></tr>
+<tr><td><code>contexa.datasource.url</code></td><td>The address of the database dedicated to CONTEXA.</td><td>The application does not start.</td></tr>
+<tr><td>Spring AI chat model (<code>ChatModel</code> bean)</td><td><code>UnifiedLLMOrchestrator</code>, which makes the LLM calls, is created from this model. To connect one, see <a href="../../install/configuration/ai.html">AI Model Connection</a>.</td><td>No pipeline executor is created, so the engine cannot be called.</td></tr>
+<tr><td>Vector store (<code>VectorStore</code>), optional</td><td>Used for RAG, which finds related documents and adds them to the prompt.</td><td>The default retriever returns an empty result, and everything else works normally.</td></tr>
+</tbody>
+</table>
+<p>For installation and initial activation, see the <a href="../../install/installation-guide.html">Installation Guide</a>. The activation settings for each area of the engine are all enabled by default, so leave them unchanged.</p>
+<details class="more"><summary>Activation settings by area<small>Five settings and the effect of disabling them</small></summary><div>
+<p>In an application with a chat model connected, disabling any one of these settings other than <code>contexa.llm.enabled</code> leaves a required bean missing, and the application does not start (<a href="../../install/configuration/infrastructure.html#switches">feature activation settings</a>).</p>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.llm.enabled</code></td><td><code>true</code></td><td>Whether the AI model connection is enabled. With <code>false</code>, <code>UnifiedLLMOrchestrator</code> is not created.</td></tr>
+<tr><td><code>contexa.advisor.enabled</code></td><td><code>true</code></td><td>Whether the advisor registry is enabled. <code>UnifiedLLMOrchestrator</code> needs it to be created.</td></tr>
+<tr><td><code>contexa.std.enabled</code></td><td><code>true</code></td><td>Whether the general-purpose AI pipeline components are enabled. With <code>false</code>, the pipeline beans are not created.</td></tr>
+<tr><td><code>contexa.rag.enabled</code></td><td><code>true</code></td><td>Whether the vector store services and RAG components are enabled. With <code>false</code>, <code>AICoreOperations</code> is not created either.</td></tr>
+<tr><td><code>contexa.streaming.enabled</code></td><td><code>true</code></td><td>Whether the standard streaming service is enabled. With <code>false</code>, <code>StandardStreamingService</code> is not created.</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h2 id="tuning">Tuning points</h2>
+<p>Most behavior is specified per request, not in <code>application.yml</code>. The pipeline steps read the values you set with <code>AIRequest.withParameter(name, value)</code>.</p>
+<table>
+<thead><tr><th>What to adjust</th><th>Where to specify it</th><th>Page</th></tr></thead>
+<tbody>
+<tr><td>Model, temperature and maximum tokens (standard only)</td><td>Request parameters <code>preferredModel</code>, <code>temperature</code>, <code>topP</code>, <code>seed</code>, <code>maxTokens</code>. Without them, the default chat model is used.</td><td><a href="strategy.html#model-options">Model and generation options</a></td></tr>
+<tr><td>Receiving failures as errors</td><td>Request parameter <code>pipelineFailurePolicy</code></td><td><a href="pipeline.html#failures">Failure handling</a></td></tr>
+<tr><td>Number of retrieved documents</td><td>Setting <code>contexa.rag.defaults.top-k</code> (default 10)</td><td rowspan="3"><a href="pipeline.html#configuration">Key settings of the pipeline</a></td></tr>
+<tr><td>Minimum similarity of retrieved documents</td><td>Setting <code>contexa.rag.defaults.similarity-threshold</code> (default 0.7)</td></tr>
+<tr><td>Time limit of one model call</td><td>Setting <code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> (default 60000)</td></tr>
+<tr><td>Model connection (OpenAI, Anthropic, Ollama)</td><td><code>spring.ai.*</code> and CONTEXA's model connection settings. They specify the provider, the key and the model name.</td><td><a href="../../install/configuration/ai.html">AI Model Connection</a>, <a href="model-provider.html">Model Connection and Selection</a></td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Settings that do not apply to the AI engine<small>Models per analysis layer, time limits of the pipeline and streaming</small></summary><div>
 <ul>
-  <li><strong>Layer 1 and Layer 2 model settings do not apply here.</strong> <code>contexa.security.tiered.llm.layer1.model</code> and <code>contexa.security.tiered.llm.layer2.model</code> are used by the decision engine. A general request has no analysis layer, so it uses the default chat model (<a href="model-provider.html#request-order">how the model is decided</a>).</li>
-  <li><strong>There is no setting for a time limit on the whole pipeline.</strong> <code>timeoutSeconds</code> on <code>PipelineConfiguration</code> only holds a value; no code reads it.</li>
-  <li><strong>The streaming time limit is 5 minutes, fixed in code</strong>, so no setting changes it. The setting key <code>contexa.streaming.timeout</code> exists, but the service does not read it.</li>
+<li><strong>Models per analysis layer:</strong> <code>contexa.security.tiered.llm.layer1.model</code> and <code>contexa.security.tiered.llm.layer2.model</code> apply only to the decision engine. General requests use the default chat model (<a href="model-provider.html#request-order">model selection order for each call</a>).</li>
+<li><strong>Time limit for the whole pipeline:</strong> no setting specifies it. <code>timeoutSeconds</code> on <code>PipelineConfiguration</code> is stored but not used.</li>
+<li><strong>Streaming time limit:</strong> fixed in code at 5 minutes. The <code>contexa.streaming.timeout</code> setting exists, but the service does not read it.</li>
+</ul>
+</div></details>
+<h3 id="rag">Authorization filter of the default retriever</h3>
+<p>Unless you register a retriever, the default retriever (<code>AuthorizedContextRetriever</code>) adds only authorized documents to the prompt. It keeps the documents that match the requesting user, organization, tenant and retrieval purpose, and excludes documents suspected of prompt injection. Each line it adds is marked with <code>[auth=…]</code>.</p>
+<div class="note warn"><b>The authorization filter does not apply to custom retrievers</b><p>When you register your own retriever, requests with that context type do not go through this filter. For the detailed rules, see <a href="rag.html">RAG: Storing and Searching Documents</a>.</p></div>
+
+<h2 id="verify">Verifying operation</h2>
+<p>Use the logs and the response object to check the steps that ran, the model used and any failure.</p>
+<ul>
+<li><strong>Steps that ran:</strong> the standard method writes an INFO log for each step, in the form <code>[PIPELINE] STEP 4 completed: LLM_EXECUTION (1830ms) - Request: …</code>. Streaming logs start with <code>[STREAMING-PIPELINE]</code>.</li>
+<li><strong>Model used:</strong> it is in the metadata <code>selectedModelId</code> of the standard result object. If the requested model was not found and the default model was used, <code>modelSelectionFallbackUsed</code> is <code>true</code>.</li>
+<li><strong>Failure:</strong> by default, a response object whose <code>errorMessage</code> starts with <code>Pipeline execution failed: …</code> is returned instead of an error. Check <code>getErrorMessage()</code> before you use the result.</li>
+<li><strong>Duplicate run refused:</strong> on the Strategy path, <code>StrategicOperationConflictException</code> is raised if an identical request is already running.</li>
+</ul>
+<details class="more"><summary>Lock and audit log on the Strategy path<small>What counts as the same request, lock release, exceptions, <code>IAM_AUDIT</code> log</small></summary><div>
+<ul>
+<li><strong>What counts as the same request:</strong> the response type, template, diagnosis type, question text (the <code>setNaturalLanguageQuery()</code> value) and request parameters all match, as do the context's business type, user, session and organization.</li>
+<li><strong>Values that are not compared:</strong> fields you add to the context, such as a product number, are not compared. To run requests that differ only in such a field at the same time, also set the value as a request parameter.</li>
+<li><strong>Lock release:</strong> the lock is released when the run ends, and after 30 minutes at the latest.</li>
+<li><strong>Conflict exception:</strong> <code>StrategicOperationConflictException</code> is a subtype of <code>AIOperationException</code>, and its message is <code>Strategic operation conflict</code>.</li>
+<li><strong>No response from the lock store:</strong> the call ends with <code>AIOperationException</code> (message <code>Strategic lock unavailable</code>). Nothing runs without the lock.</li>
+<li><strong>Audit log:</strong> the logger <code>IAM_AUDIT</code> records <code>AUDIT_START</code> (INFO) at the start and <code>AUDIT_FAILED</code> (ERROR) on failure. If the failure is a security exception or its message contains <code>access denied</code>, <code>SECURITY_EVENT</code> (ERROR) is also recorded. Success is not recorded separately.</li>
+</ul>
+</div></details>
+
+<h2 id="contexa-usage">CONTEXA features that use the AI engine</h2>
+<p>The following features of the IAM module call this engine. Authentication (the Identity module: login, sessions, tokens, MFA) and authorization (the IAM module: XACML policies, resource protection) are separate modules from this engine.</p>
+<table>
+<thead><tr><th>Feature</th><th>Diagnosis type</th><th>Where it is used</th></tr></thead>
+<tbody>
+<tr><td>Interpreting a policy request (AI Mode) <em class="since">After 0.3.0</em></td><td><code>"PolicyInterpretation"</code></td><td>Admin API <code>POST /contexa/admin/api/ai/policies/interpret</code> (<a href="../iam/policy.html#ai">AI Mode</a>)</td></tr>
+<tr><td>Generating an XACML policy from natural language (standard, streaming)</td><td><code>"PolicyGeneration"</code></td><td>Admin API <code>POST /contexa/admin/api/ai/policies/generate</code>, <code>/generate/stream</code> (<a href="../iam/admin.html">Admin Console</a>)</td></tr>
+<tr><td>Resource name suggestions</td><td><code>"ResourceNaming"</code></td><td>From the release after 0.3.0, used when an administrator runs "Suggest Names with AI" in the Policy Center. In 0.3.0, used for new resources after resources are loaded (<a href="../iam/resource-scanner.html">Resource Scanner</a>).</td></tr>
+<tr><td>Condition template generation</td><td><code>"ConditionTemplate"</code></td><td>The automatic condition template service</td></tr>
+</tbody>
+</table>
+<p>Security decisions also use the same pipeline components internally. However, they ignore request parameters such as model and temperature and follow the decision engine's rules (Layer 1 and Layer 2 models, analysis time limits).</p>
+
+<h2 id="summary">Summary</h2>
+<ul>
+<li>A context, a response type and a prompt template are enough to call an AI model.</li>
+<li>For input validation and protection against duplicate runs, add a Lab and a Strategy and call through <code>AICoreOperations</code>.</li>
+<li>Adjust the model and failure handling with request parameters, and the search criteria and time limits with settings.</li>
 </ul>
 
-<h2 id="verify">Checking that it works</h2>
-<ul>
-  <li><strong>Step logs:</strong> a standard run logs each step at INFO level, for example <code>[PIPELINE] STEP 4 completed: LLM_EXECUTION (1830ms) - Request: …</code> (streaming logs <code>[STREAMING-PIPELINE]</code>).</li>
-  <li><strong>The model actually used:</strong> it is in the metadata <code>selectedModelId</code> of the standard result object. If the requested model was not found and the default model was used, <code>modelSelectionFallbackUsed</code> is <code>true</code>.</li>
-  <li><strong>Failure:</strong> by default, instead of an error you get a response object whose <code>errorMessage</code> starts with <code>Pipeline execution failed: …</code>. Check <code>getErrorMessage()</code> before using the result.</li>
-  <li><strong>Lock conflict:</strong> on the Strategy path, if exactly the same request (same response type, template, diagnosis type, question text (the <code>setNaturalLanguageQuery()</code> value), business type of the context, user, session, organization and parameters) is already running, the new one is refused with <code>StrategicOperationConflictException</code> (a subtype of <code>AIOperationException</code>, message <code>Strategic operation conflict</code>). The lock is released when the run ends, and after 30 minutes at the latest. If the lock store does not answer, the call ends with <code>AIOperationException</code> (message <code>Strategic lock unavailable</code>) and nothing runs without the lock.</li>
-  <li><strong>Audit log:</strong> the Strategy path writes <code>AUDIT_START</code> (INFO) to the logger <code>IAM_AUDIT</code> when it starts, and <code>AUDIT_FAILED</code> (ERROR) when it fails. When the failure is a security exception or its message contains <code>access denied</code>, it also writes <code>SECURITY_EVENT</code> (ERROR). Success is not written separately.</li>
-</ul>
-
-<h2 id="rag">The default retriever filters by authorization</h2>
-<p>If you do not register a retriever of your own, the default retriever (<code>AuthorizedContextRetriever</code>) is used. Of the documents found in the vector store, it keeps only those that fit the requesting user, organization, tenant and retrieval purpose, removes documents that look like prompt injection, and tags each line with <code>[auth=…]</code> before putting it into the prompt. When you register your own retriever, requests with that context type do not go through this filtering. The detailed rules are in <a href="rag.html">RAG and vector store</a>.</p>
-
-<h2 id="contexa-usage">Where CONTEXA uses this engine</h2>
-<table>
-  <thead><tr><th>Feature</th><th>Diagnosis type</th><th>Where</th></tr></thead>
-  <tbody>
-    <tr><td>Reading a policy request (AI Mode, from the release after 0.3.0)</td><td><code>"PolicyInterpretation"</code></td><td>Admin API <code>POST /contexa/admin/api/ai/policies/interpret</code> (<a href="../iam/policy.html#ai">AI Mode</a>)</td></tr>
-    <tr><td>Writing an XACML policy from natural language (standard and streaming)</td><td><code>"PolicyGeneration"</code></td><td>Admin API <code>POST /contexa/admin/api/ai/policies/generate</code> and <code>/generate/stream</code> (<a href="../iam/admin.html">Admin console</a>)</td></tr>
-    <tr><td>Resource name suggestions</td><td><code>"ResourceNaming"</code></td><td>When an administrator uses "Suggest Names with AI" in the Policy Center (from the release after 0.3.0). In 0.3.0, for the new resources after Load Resources (<a href="../iam/resource-scanner.html">Resource scanner</a>)</td></tr>
-    <tr><td>Generating condition templates</td><td><code>"ConditionTemplate"</code></td><td>The automatic condition template service</td></tr>
-  </tbody>
-</table>
-<p>Authentication (the Identity module: login, sessions, tokens, MFA) and authorization (the IAM module: XACML policies, resource protection) are separate modules from this engine. IAM only calls this engine for the features above.</p>
-<p>The security decision also uses the same pipeline parts internally, but a decision request ignores request parameters such as model and temperature and follows the decision engine's own rules (Layer 1 and Layer 2 models, analysis time limits). <a href="../architecture/decision-engine.html">Decision engine</a></p>
-
-<h2 id="related">Where to read next</h2>
-<ul>
-  <li><a href="strategy.html">Build a Custom AI Feature</a>: one complete example, from the context to the controller.</li>
-  <li><a href="pipeline.html">Pipeline and RAG</a>: choosing steps, adding retrieval, shaping the result, handling failures.</li>
-  <li><a href="streaming.html">Streaming</a>: the events that really arrive, and client code.</li>
-  <li><a href="llm-orchestrator.html">LLM orchestrator</a>, <a href="model-provider.html">Model providers</a>, <a href="advisor.html">Advisors</a>, <a href="rag.html">RAG</a>: inside the model call.</li>
-  <li><a href="../../install/configuration/ai.html">AI model configuration</a></li>
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="strategy.html">Building Custom AI Features</a><span>A complete example from the context to the controller</span></li>
+<li><a href="pipeline.html">Pipeline</a><span>Selecting and replacing steps, connecting retrieval, processing results, handling failures</span></li>
+<li><a href="streaming.html">Streaming</a><span>The format of the events received and client code</span></li>
+<li><a href="llm-orchestrator.html">Calling the LLM</a><span>Calling a model directly without the pipeline</span></li>
+<li><a href="model-provider.html">Model Connection and Selection</a><span>Connecting providers and how the model is selected per request</span></li>
+<li><a href="advisor.html">Advisors</a><span>Common processing before and after model calls</span></li>
+<li><a href="rag.html">RAG: Storing and Searching Documents</a><span>The vector store and document search rules</span></li>
+<li><a href="../../install/configuration/ai.html">AI Model Connection</a><span>Provider, key and model name settings</span></li>
 </ul>

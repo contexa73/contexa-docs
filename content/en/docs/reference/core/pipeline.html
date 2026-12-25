@@ -1,49 +1,120 @@
-<h1>Pipeline and RAG</h1>
-  <p class="lead">How the pipeline that a Lab or a controller calls handles a request, step by step. You will learn how to choose a configuration, add RAG retrieval, shape the result, change steps and handle failures.</p>
+<h1>Pipeline</h1>
+<p class="lead">The pipeline processes one request in six steps, from document retrieval to postprocessing, and converts the AI model's response to a result object. You can select which steps run, change how a step works, and specify how failures are handled.</p>
 
-<div class="note">
-  <strong>This is a different use from the security decision.</strong> The decision engine also passes through the same orchestrator and steps internally, but it makes decisions with its own configuration and rules. This page covers only the general-purpose use that application features call. For decisions, see the <a href="../architecture/decision-engine.html">decision engine</a>.
-</div>
+<div class="learn"><b>What this page covers</b><ul>
+<li>How to call the pipeline and what the six steps do</li>
+<li>Extension points for retrieval, result conversion and step behavior</li>
+<li>Failure handling, request parameters and key settings</li>
+</ul></div>
 
-<div class="note">
-  <strong>Terms on this page.</strong> The <strong>orchestrator</strong> is the entry point that takes a request and hands it to a suitable executor, and an <strong>executor</strong> is the part that actually runs the steps in their fixed order. A <strong>configuration</strong> (<code>PipelineConfiguration</code>) is the list of steps to turn on for this run. <strong>Structured output</strong> gives the model the JSON schema of the result, has it answer in that form and receives an object; <strong>raw text</strong> receives the model's answer as text and then takes the JSON out of it. <strong>Metadata</strong> is the record of names and values collected during a run (time taken, model used and so on).
-</div>
+<div class="note"><b>This page describes the general-purpose pipeline called by application features</b><p>The decision engine also uses the same orchestrator and steps internally, but it makes decisions with its own configuration and rules. For decisions, see the <a href="../architecture/decision-engine.html">decision engine</a>.</p></div>
 
-<h2 id="overview">What the pipeline does</h2>
-<p>The pipeline orchestrator (<code>PipelineOrchestrator</code>) takes a request and a configuration (<code>PipelineConfiguration</code>), picks an executor that can handle that configuration, and runs the steps in order. There are two executors: the standard executor (<code>UniversalPipelineExecutor</code>), which returns a result object, and the streaming executor (<code>StreamingUniversalPipelineExecutor</code>), which streams text chunks.</p>
-<p>It is usually called inside a Lab (<a href="strategy.html#step-3">Building the Lab</a>). For a feature that one prompt can answer without a Strategy or Lab, a controller can call it directly; then you only need a context, a response type and a template.</p>
+<h2 id="overview">Calling the pipeline</h2>
+<p>Pass a request and a response type to the pipeline orchestrator (<code>PipelineOrchestrator</code>). It is usually called from a <a href="strategy.html#step-3">Lab</a>. For a feature completed by one prompt, a controller can call it directly without a Strategy or Lab; you then need only a context, a response type and a template.</p>
 <pre><code class="language-java">// Direct pipeline: run with the default standard configuration (six steps)
 Mono&lt;SummaryResponse&gt; result = pipelineOrchestrator.execute(request, SummaryResponse.class);
 
 // For SSE on the screen, pass the orchestrator to StandardStreamingService (default streaming configuration)
 Flux&lt;ServerSentEvent&lt;String&gt;&gt; events = streamingService.stream(request, pipelineOrchestrator);</code></pre>
+<details class="more"><summary>Basic terms<small>Orchestrator, executor, configuration, structured output, raw text, metadata</small></summary><div>
+<ul>
+<li><strong>Orchestrator:</strong> the entry point that receives a request and passes it to an executor that matches the configuration.</li>
+<li><strong>Executor:</strong> runs the steps in a fixed order. The standard executor (<code>UniversalPipelineExecutor</code>) returns a result object, and the streaming executor (<code>StreamingUniversalPipelineExecutor</code>) returns text chunks.</li>
+<li><strong>Configuration (<code>PipelineConfiguration</code>):</strong> the list of steps to run.</li>
+<li><strong>Structured output:</strong> gives the model the JSON schema of the result and receives the response in that format as an object.</li>
+<li><strong>Raw text:</strong> receives the model's response as text and then extracts the JSON.</li>
+<li><strong>Metadata:</strong> a record of names and values collected during a run, such as the time taken and the model used.</li>
+</ul>
+</div></details>
 
-<h2 id="steps">The steps at a glance</h2>
+<h2 id="steps">Processing steps</h2>
+<p>The standard method runs all six steps. The streaming method sends the model's text directly at step 4 and does not run steps 5 and 6.</p>
 <figure class="dia">
-  <figcaption><strong>The six steps of the standard pipeline</strong>The numbers are the order of execution. Streaming sends the model's text out at step 4 and does not run steps 5 and 6.</figcaption>
-  <ol class="flow num">
-    <li class="store"><b>Retrieval (CONTEXT_RETRIEVAL)</b><span>Searches the vector store with the retriever for the context type and leaves the related document text (<code>contextInfo</code>)</span></li>
-    <li><b>Preprocessing (PREPROCESSING)</b><span>Leaves a system metadata text. Empty by default</span></li>
-    <li class="host"><b>Prompt generation (PROMPT_GENERATION)</b><span>Puts the results of 1 and 2 into your template to build the system and user prompts</span></li>
-    <li class="model"><b>Model call (LLM_EXECUTION)</b><span>Receives a response type object through structured output, or text if that fails. Streaming sends the text out here</span></li>
-    <li><b>Response parsing (RESPONSE_PARSING)</b><span>If text came back, extracts the JSON and converts it into the response type</span></li>
-    <li><b>Postprocessing (POSTPROCESSING)</b><span>Converts with a response processor if it is not the response type, and attaches the run record as metadata</span></li>
-  </ol>
-  <div class="legend"><span class="store">Store</span><span class="host">Your template</span><span class="contexa">CONTEXA</span><span class="model">AI model</span></div>
+<figcaption><strong>The six steps of the pipeline</strong>The numbers are the order of execution. You implement the prompt template, and CONTEXA provides the rest.</figcaption>
+<ol class="flow num">
+<li class="store"><b>Retrieval (CONTEXT_RETRIEVAL)</b><span>Searches the vector store with the retriever for the context type and stores the text of related documents (<code>contextInfo</code>).</span></li>
+<li class="contexa"><b>Preprocessing (PREPROCESSING)</b><span>Stores the system metadata. The default is empty text.</span></li>
+<li class="host"><b>Prompt generation (PROMPT_GENERATION)</b><span>Passes the results of steps 1 and 2 to the prompt template and generates the system prompt and the user prompt.</span></li>
+<li class="model"><b>Model call (LLM_EXECUTION)</b><span>Receives an object of the response type through structured output, or text if that fails.</span></li>
+<li class="contexa"><b>Response parsing (RESPONSE_PARSING)</b><span>If text was received, extracts the JSON and converts it to the response type.</span></li>
+<li class="contexa"><b>Postprocessing (POSTPROCESSING)</b><span>Converts the result with a response processor if it is not the response type, and adds the run record to the metadata.</span></li>
+</ol>
 </figure>
 
-<h2 id="standard-vs-streaming">Choosing a configuration</h2>
+<h3 id="step-deep-dive">Detailed behavior of each step</h3>
+<p>These details, such as fallbacks, retries and conversion rules, are useful when you analyze a problem.</p>
+<details class="more" id="step-context-retrieval"><summary>Step 1: Retrieval<small>Retriever selection, return value, no search results</small></summary><div>
+<ul>
+<li><strong>Retriever selection:</strong> the retriever registry (<code>ContextRetrieverRegistry</code>) finds the retriever registered for the class of the request's context or one of its parent classes. If there is none, the default retriever is used.</li>
+<li><strong>Return value:</strong> the text of the found documents joined line by line (<code>contextInfo</code>), the document list and metadata.</li>
+<li><strong>No search results:</strong> the next steps run with empty text.</li>
+<li><strong>Time taken:</strong> recorded in the metadata <code>contextRetrievalMs</code>.</li>
+</ul>
+</div></details>
+<details class="more" id="step-preprocessing"><summary>Step 2: Preprocessing<small>Generating and passing the system metadata</small></summary><div>
+<ul>
+<li><strong>Default behavior:</strong> stores empty text and records only the time taken in <code>preprocessingMs</code>. To add values, <a href="#custom-step">replace the preprocessing step</a>.</li>
+<li><strong>Passing:</strong> the metadata is passed to <code>generateDomainSystemPrompt(request, systemMetadata)</code> of the template. The standard template adds it to the system prompt as a <code>&lt;context&gt;</code> block when it is not empty.</li>
+</ul>
+</div></details>
+<details class="more" id="step-prompt-generation"><summary>Step 3: Prompt generation<small>Template selection, automatically added instructions, prompt cleanup</small></summary><div>
+<ol>
+<li>Finds the template bean by the name of the request's template type. If there is none, it fails with <code>Template matching failed</code>.</li>
+<li>Calls <code>generateSystemPrompt(request, systemMetadata)</code> and <code>generateUserPrompt(request, contextInfo)</code> of the template. A standard template adds JSON format instructions (an <code>&lt;output_format&gt;</code> block) to the system prompt. A streaming template adds the instructions you write (<code>streamingInstructions()</code>) and the JSON example wrapped in markers.</li>
+<li>The prompt composer (<code>LLMViewComposer</code>) cleans up line breaks and keeps only one copy of a section repeated character for character. It does not cut or summarize. The default implementation is <code>SafePromptNormalizationLLMViewComposer</code>.</li>
+<li>Stores a Spring AI <code>Prompt</code> made of a system message and a user message. If the template provides a response type (standard templates do), that type is also passed to the next step.</li>
+</ol>
+</div></details>
+<details class="more" id="step-llm-execution"><summary>Step 4: Model call<small>Model selection, how the response is received, time limit and retries, differences in streaming</small></summary><div>
+<ul>
+<li><strong>Call target:</strong> <code>UnifiedLLMOrchestrator</code> calls the Spring AI chat model and applies the registered advisors (<code>BaseAdvisor</code> beans). See <a href="llm-orchestrator.html">Calling the LLM</a> and <a href="advisor.html">Advisors</a>.</li>
+<li><strong>Model:</strong> the model in the request parameter <code>preferredModel</code>. If it is not set or not found, the default chat model is used. The Layer 1 and Layer 2 model settings do not apply (<a href="model-provider.html#request-order">model selection order for each call</a>).</li>
+<li><strong>How the response is received:</strong> the standard method first tries structured output and, if that fails, receives raw text instead. In the following cases it fails without receiving the response again.<ul>
+<li>The model server could not be reached or a time limit was exceeded.</li>
+<li>The request parameter is <code>structuredOutputPolicy=RAW_FORBIDDEN</code>.</li>
+</ul></li>
+<li><strong>Time limit:</strong> one call must finish within <code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> (default 60000 ms).</li>
+<li><strong>Retries:</strong> temporary failures (408, 409, 429, 5xx, dropped connections and similar) are retried with backoff up to 4 times. The interval starts at 2 seconds and is at most 12 seconds. Failures to connect to the model server, such as a refused connection or an unknown host, are not retried (<a href="llm-orchestrator.html#retry">failures that are retried</a>).</li>
+<li><strong>Streaming:</strong> the streaming step (<code>StreamingLLMExecutionStep</code>) sends the model's text chunk by chunk. It does not use request parameters such as model and temperature, does not retry, and has no time limit on the call itself (<a href="streaming.html#timeouts">streaming time limits</a>).</li>
+<li><strong>Advisors in streaming:</strong> advisors are applied, but a blocking error raised before the model call does not stop the call. Only that advisor is skipped (<a href="advisor.html#order-errors">advisor error handling</a>).</li>
+</ul>
+</div></details>
+<details class="more" id="step-response-parsing"><summary>Step 5: Response parsing<small>JSON extraction, order for choosing the target type, conversion failure</small></summary><div>
+<ul>
+<li><strong>If an object was received through structured output:</strong> it is passed to the next step as is.</li>
+<li><strong>If text was received:</strong> <code>```json</code> code blocks and surrounding text are removed, and unnecessary commas before a closing bracket are deleted. Truncated JSON is used up to the last complete entry.</li>
+<li><strong>Target type:</strong> chosen in the order of the template's response type, the response type passed to the run, the request parameter <code>responseType</code>, <code>outputConverter</code> and <code>Map</code>.</li>
+<li><strong>Conversion failure:</strong> the result is stored as a <code>Map</code> so that a response processor can convert it in postprocessing. If conversion to a <code>Map</code> also fails, the JSON text is stored as is.</li>
+<li><strong>No fallback conversion:</strong> if the request parameter is <code>structuredOutputPolicy=RAW_FORBIDDEN</code>, parsing fails without these fallbacks.</li>
+</ul>
+</div></details>
+<details class="more" id="step-postprocessing"><summary>Step 6: Postprocessing<small>When response processors are called, metadata added to the result, cases treated as failures</small></summary><div>
+<ul>
+<li><strong>If the parsed result is the response type:</strong> it is used as is. Otherwise, <a href="#response-processor">response processors</a> are called.</li>
+<li><strong>If the parsed result is empty:</strong> a response with only a <code>FALLBACK</code> marker is created. It is not the response type, so the run is treated as a failure.</li>
+<li><strong>Metadata added:</strong> if the result is an <code>AIResponse</code>, the following run records are added, along with template and prompt information and more.<ul>
+<li><code>selectedModelId</code>: the model actually used</li>
+<li><code>modelSelectionFallbackUsed</code>: whether the default model was used as a fallback</li>
+<li><code>llmExecutionLatencyMs</code>: the model call time</li>
+<li><code>providerRetryCount</code>: the number of retries</li>
+</ul></li>
+<li><strong>Final check:</strong> the executor returns the result only if it is the requested response type. Otherwise, the run is treated as a failure.</li>
+</ul>
+</div></details>
+
+<h2 id="standard-vs-streaming">Selecting a configuration</h2>
+<p>The configuration (<code>PipelineConfiguration</code>) specifies which steps run. In most cases, use one of these two factory methods.</p>
 <table>
-  <thead><tr><th></th><th>Standard</th><th>Streaming</th></tr></thead>
-  <tbody>
-    <tr><td>Steps</td><td>1–6</td><td>1–4</td></tr>
-    <tr><td>Factory method</td><td><code>PipelineConfiguration.createPipelineConfig()</code></td><td><code>PipelineConfiguration.createStreamPipelineConfig()</code></td></tr>
-    <tr><td>Streaming flag</td><td><code>enableStreaming(false)</code> (default)</td><td><code>enableStreaming(true)</code>. This value selects the streaming executor</td></tr>
-    <tr><td>Orchestrator method</td><td><code>execute(request, config, response type)</code> → <code>Mono&lt;R&gt;</code></td><td><code>executeStream(request, config)</code> → <code>Flux&lt;String&gt;</code></td></tr>
-    <tr><td>JSON handling</td><td>Step 5 (response parsing)</td><td>The JSON is cut out of the model's text by markers (<a href="streaming.html#architecture">streaming internals</a>)</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th>Standard</th><th>Streaming</th></tr></thead>
+<tbody>
+<tr><td>Factory method</td><td><code>PipelineConfiguration.createPipelineConfig()</code></td><td><code>PipelineConfiguration.createStreamPipelineConfig()</code></td></tr>
+<tr><td>Steps</td><td>1–6</td><td>1–4</td></tr>
+<tr><td>Execution method</td><td><code>execute(request, config, response type)</code>. Returns <code>Mono&lt;R&gt;</code>.</td><td><code>executeStream(request, config)</code>. Returns <code>Flux&lt;String&gt;</code>.</td></tr>
+<tr><td>Streaming flag</td><td><code>enableStreaming(false)</code> (default)</td><td><code>enableStreaming(true)</code>. This value selects the streaming executor.</td></tr>
+<tr><td>JSON handling</td><td>Step 5 (response parsing)</td><td>The JSON is separated from the model's text by markers (<a href="streaming.html#architecture">internal processing order of streaming</a>).</td></tr>
+</tbody>
 </table>
-<p>The factory methods and the builder code below produce the same configurations.</p>
+<details class="more"><summary>Specifying the steps with the builder<small>The same configurations as the two factory methods, behavior when a step is excluded</small></summary><div>
 <pre><code class="language-java">// Standard: steps 1–6
 PipelineConfiguration standard = PipelineConfiguration.builder()
     .addStep(PipelineConfiguration.PipelineStep.CONTEXT_RETRIEVAL)
@@ -63,81 +134,66 @@ PipelineConfiguration streaming = PipelineConfiguration.builder()
     .enableStreaming(true)
     .build();</code></pre>
 <ul>
-  <li><strong>The step list of a configuration turns steps on and off.</strong> The order of execution is not the order you add them but the fixed number of each step (1–6).</li>
-  <li><strong>If you leave out retrieval or preprocessing,</strong> an empty text takes its place and everything still runs.</li>
-  <li><strong>If you leave out response parsing or postprocessing in a standard configuration,</strong> the result does not become the response type, the run is treated as a failure, and a fallback response follows the <a href="#failures">failure policy</a>.</li>
-  <li><strong>If you leave out the model call in a streaming configuration,</strong> no text is produced at all.</li>
-  <li><strong><code>timeoutSeconds(…)</code> and <code>addParameter(…)</code> have no effect.</strong> They only hold values; no code reads them. The steps read request parameters (<code>AIRequest.withParameter</code>), not configuration parameters (<a href="#request-parameters">Request parameters</a>).</li>
+<li><strong>Order of execution:</strong> follows the fixed number of each step (1–6), not the order in which you add them.</li>
+<li><strong>If retrieval or preprocessing is excluded:</strong> empty text is used instead, and the run completes normally.</li>
+<li><strong>If response parsing or postprocessing is excluded from the standard configuration:</strong> the result is not converted to the response type, so the run is treated as a failure. It returns a fallback response according to the <a href="#failures">failure policy</a>.</li>
+<li><strong>If the model call is excluded from streaming:</strong> the stream ends without sending any text.</li>
 </ul>
+</div></details>
+<div class="note"><b>Items with no effect</b><p><code>timeoutSeconds(…)</code> and <code>addParameter(…)</code> store values, but nothing uses them. Pass values to the steps with <a href="#request-parameters">request parameters</a> (<code>AIRequest.withParameter</code>), not with the configuration.</p></div>
 
-<h2 id="step-deep-dive">What each step does</h2>
-<h3 id="step-context-retrieval">1. Retrieval (CONTEXT_RETRIEVAL)</h3>
-<p>The retriever registry (<code>ContextRetrieverRegistry</code>) finds the retriever registered for the class of the request's context (or one of its parent classes), or uses the default retriever if there is none. The retriever searches the vector store with the question and returns the found documents joined line by line (<code>contextInfo</code>), together with the document list and metadata. If nothing is found, the next steps run with an empty text. The time taken is kept in the metadata <code>contextRetrievalMs</code>. The retriever side is covered in <a href="#rag-integration">Adding RAG</a> below.</p>
+<h2 id="custom-step">Changing and extending steps</h2>
+<p>Register the bean for the item you want to change. <strong>Adding a new bean that implements <code>PipelineStep</code> does not include it in the pipeline.</strong> An executor runs only the built-in steps it received when it was created (six for standard, four for streaming).</p>
+<table>
+<thead><tr><th>Item to change</th><th>Method</th></tr></thead>
+<tbody>
+<tr><td>Document retrieval</td><td>Extend <code>ContextRetriever</code> and register it in the registry (<a href="#rag-integration">document retrieval</a>).</td></tr>
+<tr><td>Result conversion</td><td>Register a <code>DomainResponseProcessor</code> bean (<a href="#response-processor">response processors</a>).</td></tr>
+<tr><td>Adding system metadata</td><td>In a bean that extends <code>PreprocessingStep</code>, override <code>buildSystemMetadata(request)</code>. It replaces the built-in preprocessing bean.</td></tr>
+<tr><td>Prompt cleanup</td><td>Register an <code>LLMViewComposer</code> bean.</td></tr>
+<tr><td>The whole retrieval, prompt generation, response parsing or postprocessing step</td><td>Registering a <code>ContextRetrievalStep</code>, <code>PromptGenerationStep</code>, <code>ResponseParsingStep</code> or <code>PostprocessingStep</code> bean replaces the built-in one. Response parsing and postprocessing also contain processing for decisions, so extend them and change only a part.</td></tr>
+<tr><td>Execution method</td><td>Add a <code>PipelineExecutor</code> bean and specify the configurations it handles with <code>supportsConfiguration()</code> (<a href="#executor-selection">executor selection order</a>).</td></tr>
+</tbody>
+</table>
+<pre data-title="CatalogPreprocessingStep.java"><code class="language-java">@Component
+public class CatalogPreprocessingStep extends PreprocessingStep {
 
-<h3 id="step-preprocessing">2. Preprocessing (PREPROCESSING)</h3>
-<p>Leaves one system metadata text. The default implementation leaves an empty text, so it does nothing (only the time goes into <code>preprocessingMs</code>). This text is passed to the template's <code>generateDomainSystemPrompt(request, systemMetadata)</code>, and the standard template adds it to the system prompt as a <code>&lt;context&gt;</code> block when it is not empty. To put values in, <a href="#custom-step">replace the preprocessing step</a>.</p>
-
-<h3 id="step-prompt-generation">3. Prompt generation (PROMPT_GENERATION)</h3>
+    @Override
+    protected &lt;T extends DomainContext&gt; String buildSystemMetadata(AIRequest&lt;T&gt; request) {
+        return "catalogVersion=2026-11, locale=ko-KR";
+    }
+}</code></pre>
+<div class="note warn"><b>Changed steps and executors also apply to decision requests</b><p>There is one instance of these beans in the whole application, and decision engine requests use the same orchestrator and steps. Limit the configurations an added executor handles with <code>supportsConfiguration()</code>. Decision prompts do not include the system metadata from preprocessing.</p></div>
+<details class="more" id="executor-selection"><summary>Executor selection order<small>Priority, streaming support, no matching executor</small></summary><div>
 <ol>
-  <li>Finds the template bean by the name of the request's template type. If there is none, it fails with <code>Template matching failed</code>.</li>
-  <li>Calls the template's <code>generateSystemPrompt(request, systemMetadata)</code> and <code>generateUserPrompt(request, contextInfo)</code>. A standard template adds JSON format instructions (an <code>&lt;output_format&gt;</code> block) to the system prompt; a streaming template adds the streaming instructions you write (<code>streamingInstructions()</code>) and the JSON example wrapped in the markers.</li>
-  <li>The prompt composer (<code>LLMViewComposer</code>, by default <code>SafePromptNormalizationLLMViewComposer</code>) tidies line breaks and keeps only one copy of a section repeated character for character. It does not cut or summarize.</li>
-  <li>Leaves a Spring AI <code>Prompt</code> made of a system message and a user message. If the template reports a response type (standard templates do), that type is passed to the next step too.</li>
+<li>The orchestrator checks executors from the lowest <code>getPriority()</code>.</li>
+<li>It uses the first executor whose <code>supportsConfiguration(config)</code> is <code>true</code> and whose streaming support matches.</li>
+<li>If there is none, it uses the first executor that supports the configuration, regardless of streaming support.</li>
 </ol>
+</div></details>
 
-<h3 id="step-llm-execution">4. Model call (LLM_EXECUTION)</h3>
-<ul>
-  <li><strong>Where it goes:</strong> <code>UnifiedLLMOrchestrator</code> sends it to the Spring AI chat model and applies the registered advisors (<code>BaseAdvisor</code> beans) (<a href="llm-orchestrator.html">LLM orchestrator</a>, <a href="advisor.html">Advisors</a>).</li>
-  <li><strong>Model:</strong> the model in the request parameter <code>preferredModel</code> if given; otherwise, or if it is not found, the default chat model. A general request has no analysis layer, so Layer 1 and Layer 2 model settings are not used. The rules that turn a name into a real model are in <a href="model-provider.html#request-order">Model providers</a>.</li>
-  <li><strong>How the answer is received:</strong> a standard run knows the response type, so it first tries structured output (giving the model a schema and receiving an object) and, if that fails, receives raw text instead. A failure that did not reach the model server or ran into a time limit would end the same way again, so it fails as it is; with the request parameter <code>structuredOutputPolicy=RAW_FORBIDDEN</code> it also fails instead.</li>
-  <li><strong>Time limit and retries:</strong> one call must finish within <code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> (default 60000 ms). A temporary failure (408, 409, 429, 5xx, a dropped connection and so on) is sent again with backoff up to 4 times (starting at 2 seconds, at most 12 seconds apart). A failure that could not connect to the model server at all (connection refused, unknown host) is not sent again (<a href="llm-orchestrator.html#retry">Retries</a>).</li>
-  <li><strong>Streaming:</strong> the streaming step (<code>StreamingLLMExecutionStep</code>) sends the model's text out chunk by chunk. It does not use request parameters (model, temperature and so on), does not retry, and the call itself has no time limit (<a href="streaming.html#timeouts">streaming time limit</a>). Advisors are attached, but a blocking error raised by an advisor before the model call does not stop it; only that advisor is skipped (<a href="advisor.html#order-errors">advisor error handling</a>).</li>
-</ul>
-
-<h3 id="step-response-parsing">5. Response parsing (RESPONSE_PARSING)</h3>
-<ul>
-  <li>If step 4 already received an object through structured output, it is passed on as is.</li>
-  <li>If text came back, the JSON is extracted: <code>```json</code> code blocks and surrounding text are removed, trailing commas before a closing bracket are deleted, and truncated JSON is kept up to the last complete entry.</li>
-  <li>The extracted JSON is converted into the target type. The target type is decided in this order: the template's response type → the response type passed to the run → the request parameter <code>responseType</code> → <code>outputConverter</code> → <code>Map</code>.</li>
-  <li>If it cannot be converted into the target type, it is left as a <code>Map</code> (a chance for a response processor in postprocessing); if even a <code>Map</code> fails, the JSON text is left as is. With the request parameter <code>structuredOutputPolicy=RAW_FORBIDDEN</code>, it fails without these fallbacks.</li>
-</ul>
-
-<h3 id="step-postprocessing">6. Postprocessing (POSTPROCESSING)</h3>
-<ul>
-  <li>If the parsed result already is the response type, it is used as is.</li>
-  <li>Otherwise, response processors are called by the rules in <a href="#response-processor">Shaping the result</a>.</li>
-  <li>If the parsed result is empty, a response holding only a <code>FALLBACK</code> marker is created (it is not the response type, so the run ends up as a failure).</li>
-  <li>If the result is an <code>AIResponse</code>, the run record is attached as metadata: the model actually used <code>selectedModelId</code>, whether the default model stood in <code>modelSelectionFallbackUsed</code>, the call time <code>llmExecutionLatencyMs</code>, the retry count <code>providerRetryCount</code>, template and prompt information, and more.</li>
-  <li>Finally, the executor returns the result only if it is the requested response type; otherwise the run is treated as a failure.</li>
-</ul>
-
-<h2 id="rag-integration">Adding RAG</h2>
-<p>RAG (retrieval-augmented generation) improves answers by finding related documents and putting them into the prompt. The retrieval step does this; there is nothing to turn on.</p>
-<ul>
-  <li><strong>The default retriever</strong> (<code>AuthorizedContextRetriever</code>) searches with the request parameter <code>naturalLanguageQuery</code> for <code>contexa.rag.defaults.top-k</code> documents at or above <code>similarity-threshold</code>, keeps only documents that fit the requesting user, organization, tenant and retrieval purpose, and removes documents that look like prompt injection. Each remaining document is tagged with <code>[auth=…]</code> on its line.</li>
-  <li><strong>Without a vector store,</strong> the default retriever always returns an empty result and the remaining steps run as usual.</li>
-  <li><strong>Spring AI RAG advisor (<code>RetrievalAugmentationAdvisor</code>) beans are not attached to model calls automatically.</strong> Only <code>BaseAdvisor</code> beans are attached to model calls; RAG in the general pipeline is done by this retrieval step.</li>
-  <li><strong>Your own retriever</strong> is a bean extending <code>ContextRetriever</code>; it is called only after you register it with the registry's <code>registerRetriever(context class, retriever)</code>. A registered context type skips the default retriever's authorization filtering. A full example is in <a href="strategy.html#step-5">Build a custom AI feature, step 5</a>.</li>
-</ul>
-<p>Documents must be in the CONTEXA vector store before they can be found. Add them with the general service (<code>UnifiedVectorService</code>, bean <code>contexaUnifiedVectorService</code>). Even when your application keeps a pgvector store of its own, the default retriever searches the store in the dedicated CONTEXA database, not that one, so documents added through a Spring AI <code>VectorStore</code> injected without a qualifier are not found.</p>
+<h3 id="rag-integration">Document retrieval (RAG)</h3>
+<p>The retrieval step finds related documents and adds them to the prompt, so no separate activation is needed. First store the documents in the CONTEXA vector store. Use the general-purpose service (<code>UnifiedVectorService</code>, bean <code>contexaUnifiedVectorService</code>).</p>
 <pre><code class="language-java">Document doc = new Document(
         "Product A is a lightweight laptop ideal for travel",
         Map.of("category", "electronics", "productId", "PROD-001"));
 unifiedVectorService.storeDocument(doc);</code></pre>
-<p>A document whose metadata names no allowed purpose appears in searches for any purpose. Detailed rules such as user and organization scope, document types and retention are in <a href="rag.html">RAG and vector store</a>.</p>
-
-<h2 id="response-processor">Shaping the result: response processors</h2>
-<p>A response processor (<code>DomainResponseProcessor</code>) is the last chance to turn the parsed result into the response type, in the postprocessing step. Processors you make as beans are collected automatically and are called like this:</p>
 <ul>
-  <li><strong>It is not called when the parsed result already is the response type.</strong> If structured output or response parsing succeeded, no processor is involved.</li>
-  <li>Processors are looked at in ascending <code>getOrder()</code> (default 0), and only the first one whose <code>supports(template key)</code> or <code>supportsType(result class)</code> is <code>true</code> has its <code>wrapResponse()</code> called. The template key is the name of the request's template type.</li>
-  <li>If a processor throws, only a log line is written and the next processor is looked at. With the request parameter <code>strictResponsePostprocessing=true</code> it fails right there, and also when no processor matches or the result is not the response type.</li>
+<li><strong>Default retriever (<code>AuthorizedContextRetriever</code>):</strong> searches with the request parameter <code>naturalLanguageQuery</code>. It keeps only the documents that match the requesting user, organization, tenant and retrieval purpose, and excludes documents suspected of prompt injection. Each line it adds is marked with <code>[auth=…]</code>.</li>
+<li><strong>Without a vector store:</strong> the default retriever always returns an empty result, and the remaining steps run normally.</li>
+<li><strong>A pgvector store of your application:</strong> the default retriever searches only the store in the dedicated CONTEXA database. Documents stored through a Spring AI <code>VectorStore</code> injected without a qualifier are not found.</li>
+<li><strong>Documents without an allowed purpose:</strong> documents whose metadata does not specify an allowed purpose are included in searches for any purpose.</li>
 </ul>
-<pre><code class="language-java">@Component
+<div class="note warn"><b>A custom retriever is called only after registration, and the authorization filter does not apply to it</b><p>Register a bean that extends <code>ContextRetriever</code> with <code>registerRetriever(context class, retriever)</code>. The registered context type does not go through the authorization filter of the default retriever. For a complete example, see <a href="strategy.html#step-5">Document retrieval</a>.</p></div>
+<p>Spring AI RAG advisor (<code>RetrievalAugmentationAdvisor</code>) beans are not applied to model calls automatically. Only <code>BaseAdvisor</code> beans are applied to model calls. For user and organization scope, document types and retention rules, see <a href="rag.html">RAG: Storing and Searching Documents</a>.</p>
+
+<h3 id="response-processor">Response processors</h3>
+<p>A response processor (<code>DomainResponseProcessor</code>) converts the parsed result when it is not the response type. It is applied automatically once registered as a bean, and it is not called when structured output or response parsing succeeds.</p>
+<pre data-title="ProductResponseProcessor.java"><code class="language-java">@Component
 @RequiredArgsConstructor
 public class ProductResponseProcessor implements DomainResponseProcessor {
 
-    private final ObjectMapper objectMapper;   // the one Spring Boot creates
+    private final ObjectMapper objectMapper;   // the bean created by Spring Boot
 
     @Override
     public boolean supports(String templateKey) {
@@ -146,12 +202,12 @@ public class ProductResponseProcessor implements DomainResponseProcessor {
 
     @Override
     public boolean supportsType(Class&lt;?&gt; responseType) {
-        return false;   // pick by template key only
+        return false;   // select by template key only
     }
 
     @Override
     public Object wrapResponse(Object parsedData, PipelineExecutionContext context) {
-        // Convert into the response type when the parsed result was left as a Map
+        // If the parsed result is a Map, convert it to the response type
         if (!(parsedData instanceof Map)) {
             return parsedData;
         }
@@ -161,150 +217,164 @@ public class ProductResponseProcessor implements DomainResponseProcessor {
         return response;
     }
 }</code></pre>
-<p>If you open <code>supportsType()</code> widely (for example to every <code>Map</code>), this processor also takes the results of other features, so narrowing by template key is safer. The pipeline context's <code>getMetadata(name, type)</code> reads run records such as <code>selectedModelId</code>.</p>
+<ul>
+<li><strong>Selection:</strong> processors are checked in ascending <code>getOrder()</code> (default 0). Only the first one whose <code>supports(template key)</code> or <code>supportsType(result class)</code> is <code>true</code> has its <code>wrapResponse()</code> called. The template key is the name of the request's template type.</li>
+<li><strong>Scope:</strong> limiting it by template key is safer. If <code>supportsType()</code> supports every <code>Map</code>, the processor also converts the results of other features.</li>
+<li><strong>Exceptions:</strong> if a processor throws an exception, a log entry is written and the next processor is checked.</li>
+<li><strong>Strict handling:</strong> with the request parameter <code>strictResponsePostprocessing=true</code>, an exception fails the run immediately. The run also fails if no processor matches or the result is not the response type.</li>
+<li><strong>Run records:</strong> read values such as <code>selectedModelId</code> with <code>getMetadata(name, type)</code> of the pipeline context.</li>
+</ul>
 
-<h2 id="custom-step">Changing steps and adding executors</h2>
-<p><strong>A new bean implementing <code>PipelineStep</code> is not inserted into the pipeline.</strong> An executor runs only the built-in steps it received when it was created (six for standard, four for streaming). Change things in the following ways instead.</p>
+<h2 id="failures">Failure handling</h2>
+<p>By default, when a standard run (<code>execute</code>) fails, it returns an empty response object with <code>errorMessage</code> filled in instead of an error. You can change this with the request parameter <code>pipelineFailurePolicy</code>. The value is not case-sensitive, and an unknown value applies the default.</p>
 <table>
-  <thead><tr><th>What you want to change</th><th>How</th></tr></thead>
-  <tbody>
-    <tr><td>Put in system metadata</td><td>Make a bean extending <code>PreprocessingStep</code> and override <code>buildSystemMetadata(request)</code> (example below). It is used instead of the built-in preprocessing bean.</td></tr>
-    <tr><td>How prompts are tidied</td><td>Provide your own <code>LLMViewComposer</code> bean.</td></tr>
-    <tr><td>A whole retrieval, prompt, parsing or postprocessing step</td><td>Providing your own <code>ContextRetrievalStep</code>, <code>PromptGenerationStep</code>, <code>ResponseParsingStep</code> or <code>PostprocessingStep</code> bean replaces the built-in one. Response parsing and postprocessing also contain decision-specific handling, so extend them and change only a part.</td></tr>
-    <tr><td>The way of running itself</td><td>Add a <code>PipelineExecutor</code> bean. The orchestrator looks at executors from the lowest <code>getPriority()</code> and uses the first one whose <code>supportsConfiguration(config)</code> is <code>true</code> and whose streaming support matches. When there is none, it uses the first one that takes the configuration, whatever its streaming support.</td></tr>
-  </tbody>
-</table>
-<pre><code class="language-java">@Component
-public class CatalogPreprocessingStep extends PreprocessingStep {
-
-    @Override
-    protected &lt;T extends DomainContext&gt; String buildSystemMetadata(AIRequest&lt;T&gt; request) {
-        return "catalogVersion=2026-11, locale=ko-KR";
-    }
-}</code></pre>
-<div class="note warn">
-  <strong>These beans are single for the whole application.</strong> Requests of the decision engine pass through the same orchestrator and steps, so a replaced step or an added executor is also called for decision requests. Narrow an executor to the configurations it should handle with <code>supportsConfiguration()</code>. Decision prompts do not include the system metadata from preprocessing.
-</div>
-
-<h2 id="failures">Failures and checks</h2>
-<p>What a failed standard run (<code>execute</code>) looks like is decided by the request parameter <code>pipelineFailurePolicy</code> (case-insensitive; an unknown value means the default).</p>
-<table>
-  <thead><tr><th><code>pipelineFailurePolicy</code></th><th>On failure</th></tr></thead>
-  <tbody>
-    <tr><td><code>SYNTHETIC_FALLBACK_RESPONSE</code> (default)</td><td>Returns an empty object of the response type instead of an error. <code>errorMessage</code> is <code>Pipeline execution failed: cause</code>, and the metadata holds <code>errorType</code> (the exception class name) and <code>timestamp</code>. If the response type has no no-argument constructor (or <code>(String, ExecutionStatus)</code> constructor), even this fails.</td></tr>
-    <tr><td><code>PROPAGATE_ERROR</code></td><td>Sends the error to the caller as is. On the Strategy path it is wrapped on its way through the Lab and the Strategy and arrives as <code>AIOperationException</code> (message <code>Strategy execution failed: …</code>); the original exception is still there along <code>getCause()</code>.</td></tr>
-  </tbody>
+<thead><tr><th><code>pipelineFailurePolicy</code></th><th>Behavior on failure</th></tr></thead>
+<tbody>
+<tr><td><code>SYNTHETIC_FALLBACK_RESPONSE</code> (default)</td><td>Returns an empty object of the response type. <code>errorMessage</code> is <code>Pipeline execution failed: cause</code>, and the metadata holds <code>errorType</code> (the exception class name) and <code>timestamp</code>.</td></tr>
+<tr><td><code>PROPAGATE_ERROR</code></td><td>Passes the error to the caller. On the Strategy path, it arrives as <code>AIOperationException</code> (message <code>Strategy execution failed: …</code>), and the original exception is available through <code>getCause()</code>.</td></tr>
+</tbody>
 </table>
 <ul>
-  <li><strong>When a streaming run (<code>executeStream</code>) fails,</strong> the flow ends with that error (<code>onError</code>). The failure policy is not used for streaming. Through <code>StandardStreamingService</code>, the error becomes an SSE event named <code>error</code> (<a href="streaming.html#troubleshooting">Streaming troubleshooting</a>).</li>
-  <li><strong>Step logs:</strong> <code>[PIPELINE] STEP 3 completed: PROMPT_GENERATION (4ms) - Request: …</code>, or <code>STEP 3 failed: …</code> on failure (streaming logs <code>[STREAMING-PIPELINE]</code>).</li>
-  <li><strong>Step times:</strong> the pipeline context metadata <code>pipelineStep.&lt;step name&gt;.ms</code> (readable in a response processor).</li>
-  <li><strong>Metadata of the result:</strong> <code>selectedModelId</code>, <code>modelSelectionFallbackUsed</code>, <code>llmExecutionLatencyMs</code>, <code>providerRetryCount</code> and more (<a href="#step-postprocessing">postprocessing</a>).</li>
+<li><strong>Requirement for the fallback response:</strong> the response type needs a no-argument constructor or a <code>(String, ExecutionStatus)</code> constructor. With neither, the fallback response also fails.</li>
+<li><strong>Streaming runs (<code>executeStream</code>):</strong> the failure policy does not apply, and the stream ends with that error (<code>onError</code>). With <code>StandardStreamingService</code>, it is passed as an SSE event named <code>error</code> (<a href="streaming.html#troubleshooting">streaming verification and troubleshooting</a>).</li>
+</ul>
+<p>Check the failed step and the run records in the following places.</p>
+<ul>
+<li><strong>Step logs:</strong> <code>[PIPELINE] STEP 3 completed: PROMPT_GENERATION (4ms) - Request: …</code> on completion and <code>STEP 3 failed: …</code> on failure. Streaming logs start with <code>[STREAMING-PIPELINE]</code>.</li>
+<li><strong>Time per step:</strong> the metadata <code>pipelineStep.&lt;step name&gt;.ms</code> of the pipeline context. You can read it in a response processor.</li>
+<li><strong>Metadata of the result:</strong> the model name, the number of retries and other records added by the <a href="#step-postprocessing">postprocessing step</a>.</li>
 </ul>
 
 <h2 id="request-parameters">Request parameters</h2>
-<p>The request parameters read by the pipeline steps. Put them in with <code>AIRequest.withParameter(name, value)</code> (<code>null</code> values not allowed).</p>
+<p>Specify the behavior of the steps for each request with <code>AIRequest.withParameter(name, value)</code>. <code>null</code> values are not allowed.</p>
 <table>
-  <thead><tr><th>Parameter</th><th>Read by</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>naturalLanguageQuery</code></td><td>Retrieval (default retriever), template helpers</td><td>The search question. Without it, the context's <code>toString()</code> is searched. Retrieval reads only this parameter, not a value set with <code>setNaturalLanguageQuery()</code>. The template helper <code>extractNaturalQuery()</code> takes the <code>setNaturalLanguageQuery()</code> value first and this parameter when there is none</td></tr>
-    <tr><td><code>retrievalPurpose</code></td><td>Retrieval (default retriever)</td><td>The retrieval purpose (default <code>general_context</code>). A document that names allowed purposes appears only when this purpose matches</td></tr>
-    <tr><td><code>allowedDocumentTypes</code></td><td>Retrieval (default retriever)</td><td>The document types to keep. Without it, all types</td></tr>
-    <tr><td><code>userId</code>, <code>organizationId</code>, <code>tenantId</code></td><td>Retrieval (default retriever)</td><td>The basis of authorization filtering. Without them, the context's values</td></tr>
-    <tr><td><code>iamDataContext</code></td><td>Template helper <code>extractContextInfo()</code></td><td>Text placed before the retrieval result</td></tr>
-    <tr><td><code>preferredModel</code> (or <code>requestedModelId</code>, <code>runtimeModelId</code>)</td><td>Model call (standard)</td><td>The model name to use</td></tr>
-    <tr><td><code>temperature</code>, <code>topP</code>, <code>seed</code>, <code>maxTokens</code> (or the name with <code>runtime</code> in front, for example <code>runtimeTemperature</code>)</td><td>Model call (standard)</td><td>Generation options</td></tr>
-    <tr><td><code>openAiReasoningEffort</code>, <code>openAiVerbosity</code>, <code>promptCacheKey</code>, <code>disableOllamaThinking</code></td><td>Model call (standard)</td><td>Provider-specific options, sent only to that provider (<a href="llm-orchestrator.html#provider-options">Options fitted to each provider</a>)</td></tr>
-    <tr><td><code>outputSchema</code></td><td>Model call (standard)</td><td>The output JSON schema to send to the provider. Sent only when the provider's options take structured output</td></tr>
-    <tr><td><code>disableRetries</code></td><td>Model call (standard)</td><td>With <code>true</code>, a temporary failure is not sent again</td></tr>
-    <tr><td><code>structuredOutputMode</code></td><td>Model call (standard)</td><td>The structured output mode (<code>NATIVE_STRUCTURED</code>, <code>VALIDATED_CONVERTER</code>, <code>RAW_FORBIDDEN</code>, <code>LEGACY_RAW</code>). Without it, chosen automatically for the model and provider. An unknown value means <code>VALIDATED_CONVERTER</code></td></tr>
-    <tr><td><code>nativeStructuredOutputEnabled</code></td><td>Model call (standard)</td><td>With <code>false</code>, <code>VALIDATED_CONVERTER</code> is used instead of the provider's own structured output (only when <code>structuredOutputMode</code> is not given)</td></tr>
-    <tr><td><code>structuredOutputValidationMaxAttempts</code></td><td>Model call (standard)</td><td>How many times an answer in the wrong form is asked for again in the <code>VALIDATED_CONVERTER</code> mode (default 1)</td></tr>
-    <tr><td><code>structuredOutputPolicy</code></td><td>Model call, response parsing</td><td><code>ALLOW_RAW_FALLBACK</code> (default) or <code>RAW_FORBIDDEN</code> (fail without receiving text instead or falling back to a Map)</td></tr>
-    <tr><td><code>responseType</code>, <code>outputConverter</code></td><td>Response parsing</td><td>The target type (when neither the template nor the run gives a response type)</td></tr>
-    <tr><td><code>strictResponsePostprocessing</code></td><td>Postprocessing</td><td>With <code>true</code>, fail at once when the response processors cannot produce the response type</td></tr>
-    <tr><td><code>pipelineFailurePolicy</code></td><td>Orchestrator (standard)</td><td>The failure policy (<a href="#failures">Failures and checks</a>)</td></tr>
-  </tbody>
+<thead><tr><th>Parameter</th><th>Applies to</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>naturalLanguageQuery</code></td><td>Retrieval (default retriever), template methods</td><td>The search text. Without it, the context's <code>toString()</code> value is used for the search.</td></tr>
+<tr><td><code>userId</code>, <code>organizationId</code>, <code>tenantId</code></td><td>Retrieval (default retriever)</td><td>The basis of the authorization filter. Without them, the values in the context are used.</td></tr>
+<tr><td><code>preferredModel</code> (or <code>requestedModelId</code>, <code>runtimeModelId</code>)</td><td>Model call (standard)</td><td>The name of the model to use.</td></tr>
+<tr><td><code>temperature</code>, <code>topP</code>, <code>seed</code>, <code>maxTokens</code></td><td>Model call (standard)</td><td>Generation options. Names with <code>runtime</code> added in front, such as <code>runtimeTemperature</code>, also work.</td></tr>
+<tr><td><code>disableRetries</code></td><td>Model call (standard)</td><td>With <code>true</code>, temporary failures are not retried.</td></tr>
+<tr><td><code>pipelineFailurePolicy</code></td><td>Orchestrator (standard)</td><td>The <a href="#failures">failure policy</a>.</td></tr>
+</tbody>
 </table>
-
-<h2 id="configuration">Settings</h2>
+<details class="more"><summary>Other request parameters<small>Search scope, provider-specific options, structured output, response parsing, postprocessing</small></summary><div>
 <table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.std.enabled</code></td><td><code>true</code></td><td>All pipeline parts (orchestrator, executors, steps, Strategy registry)</td><td>Leave it on. Turning off only this setting stops the start, because other parts need its beans</td></tr>
-    <tr><td><code>contexa.rag.enabled</code></td><td><code>true</code></td><td>Vector store services, RAG parts and <code>AICoreOperations</code></td><td>Leave it on. Turning off only this setting stops the start, because other parts need its beans</td></tr>
-    <tr><td><code>contexa.rag.defaults.top-k</code></td><td><code>10</code></td><td>How many documents the default retriever finds</td><td>To put more or fewer documents into the prompt</td></tr>
-    <tr><td><code>contexa.rag.defaults.similarity-threshold</code></td><td><code>0.7</code></td><td>The default retriever's minimum similarity</td><td>When unrelated documents slip in, or too few come back</td></tr>
-    <tr><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code></td><td><code>60000</code></td><td>Time limit of one model call (ms, 0 means no limit). Shared with the decision engine</td><td>When long answers from a slow model are cut off</td></tr>
-  </tbody>
+<thead><tr><th>Parameter</th><th>Applies to</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>retrievalPurpose</code></td><td>Retrieval (default retriever)</td><td>The retrieval purpose; the default is <code>general_context</code>. Documents that specify allowed purposes are included only when the purpose matches.</td></tr>
+<tr><td><code>allowedDocumentTypes</code></td><td>Retrieval (default retriever)</td><td>The list of document types to include. Without it, all types are included.</td></tr>
+<tr><td><code>iamDataContext</code></td><td>Template method <code>extractContextInfo()</code></td><td>The text to add before the retrieval result.</td></tr>
+<tr><td><code>openAiReasoningEffort</code>, <code>openAiVerbosity</code>, <code>promptCacheKey</code>, <code>disableOllamaThinking</code></td><td>Model call (standard)</td><td>Provider-specific options, sent only to that provider (<a href="llm-orchestrator.html#provider-options">conversion of provider options</a>).</td></tr>
+<tr><td><code>outputSchema</code></td><td>Model call (standard)</td><td>The output JSON schema to send to the provider. It is sent only when the provider's options support structured output.</td></tr>
+<tr><td><code>structuredOutputMode</code></td><td>Model call (standard)</td><td>Selects the structured output mode: <code>NATIVE_STRUCTURED</code>, <code>VALIDATED_CONVERTER</code>, <code>RAW_FORBIDDEN</code> or <code>LEGACY_RAW</code>. Without it, the mode is selected automatically for the model and provider; an unknown value applies <code>VALIDATED_CONVERTER</code>.</td></tr>
+<tr><td><code>nativeStructuredOutputEnabled</code></td><td>Model call (standard)</td><td>With <code>false</code>, <code>VALIDATED_CONVERTER</code> is used instead of the provider's structured output. It applies only when <code>structuredOutputMode</code> is not set.</td></tr>
+<tr><td><code>structuredOutputValidationMaxAttempts</code></td><td>Model call (standard)</td><td>The number of times a response in the wrong format is requested again in the <code>VALIDATED_CONVERTER</code> mode. The default is 1.</td></tr>
+<tr><td><code>structuredOutputPolicy</code></td><td>Model call, response parsing</td><td>Whether fallbacks are allowed. <code>ALLOW_RAW_FALLBACK</code> (default) allows them, and <code>RAW_FORBIDDEN</code> fails without falling back to receiving text or converting to a <code>Map</code>.</td></tr>
+<tr><td><code>responseType</code>, <code>outputConverter</code></td><td>Response parsing</td><td>The target type to use when neither the template nor the run provides a response type.</td></tr>
+<tr><td><code>strictResponsePostprocessing</code></td><td>Postprocessing</td><td>With <code>true</code>, the run fails immediately when the response processors cannot create the response type.</td></tr>
+</tbody>
 </table>
-<p>Model connection (provider, key, model name) is in <a href="../../install/configuration/ai.html">AI model configuration</a>, and streaming settings are in <a href="streaming.html#configuration">Streaming</a>.</p>
+<p><strong>Priority of the search text:</strong> the retrieval step reads only the parameter <code>naturalLanguageQuery</code>, not the value set with <code>setNaturalLanguageQuery()</code>. The template method <code>extractNaturalQuery()</code> uses the <code>setNaturalLanguageQuery()</code> value first and this parameter if there is none.</p>
+</div></details>
 
-<h2 id="soar">The SOAR step (not implemented in OSS)</h2>
-<p>The step list of a configuration also has <code>SOAR_TOOL_EXECUTION</code>, but it does not insert one more step. When the request's context is a <code>SoarContext</code> and a bean named <code>contexaPipelineSoarToolExecutionStep</code> exists, the model call step is replaced by that bean. The OSS modules have no such bean, so application features do not use it. A <code>SoarContext</code> request is also handled without streaming by the streaming executor. For SOAR extensions, see <a href="../soar/index.html">SOAR</a>.</p>
+<h2 id="configuration">Key settings</h2>
+<p>Adjust the search range and the time limit of model calls with settings. For the model connection, see <a href="../../install/configuration/ai.html">AI Model Connection</a>; for streaming settings, see <a href="streaming.html#configuration">Streaming</a>.</p>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.rag.defaults.top-k</code></td><td><code>10</code></td><td>Maximum number of documents the default retriever finds.</td><td>To include more or fewer documents in the prompt</td></tr>
+<tr><td><code>contexa.rag.defaults.similarity-threshold</code></td><td><code>0.7</code></td><td>Minimum similarity of the documents the default retriever includes in the result.</td><td>When unrelated documents are included or there are too few results</td></tr>
+<tr><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code></td><td><code>60000</code></td><td>Time limit of one AI model call (ms). <code>0</code> means no limit, and the setting also applies to the decision engine.</td><td>When a slow model is interrupted before a long response is complete</td></tr>
+<tr><td><code>contexa.std.enabled</code></td><td><code>true</code></td><td>Whether the general-purpose AI pipeline components are enabled. With <code>false</code>, the orchestrator, executors, steps and Strategy registry are not created.</td><td>Leave it unchanged. Disabling only this setting leaves a required bean missing, and the application does not start.</td></tr>
+<tr><td><code>contexa.rag.enabled</code></td><td><code>true</code></td><td>Whether the vector store services and RAG components are enabled. With <code>false</code>, <code>AICoreOperations</code> is not created either.</td><td>Leave it unchanged. Disabling only this setting leaves a required bean missing, and the application does not start.</td></tr>
+</tbody>
+</table>
 
 <h2 id="api-reference">API summary</h2>
-<h3 id="api-orchestrator">PipelineOrchestrator</h3>
+<p>Methods and items of the types you call or extend.</p>
+<details class="more" id="api-orchestrator"><summary>PipelineOrchestrator<small>The entry point of the pipeline</small></summary><div>
 <table>
-  <thead><tr><th>Method</th><th>Description</th></tr></thead>
-  <tbody>
-    <tr><td><code>PipelineOrchestrator(List&lt;PipelineExecutor&gt; executors)</code></td><td>Constructor. Keeps the executors in ascending <code>getPriority()</code></td></tr>
-    <tr><td><code>execute(request, responseType)</code></td><td>Runs with the default standard configuration</td></tr>
-    <tr><td><code>execute(request, config, responseType)</code></td><td>Runs with the given configuration. On failure, a fallback response or an error by the failure policy</td></tr>
-    <tr><td><code>executeStream(request)</code>, <code>executeStream(request, config)</code></td><td>Streams with the default streaming configuration or the given one. On failure, the flow ends with that error</td></tr>
-  </tbody>
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>PipelineOrchestrator(List&lt;PipelineExecutor&gt; executors)</code></td><td>Constructor. It sorts the executors in ascending <code>getPriority()</code>.</td></tr>
+<tr><td><code>execute(request, responseType)</code></td><td>Runs with the default standard configuration.</td></tr>
+<tr><td><code>execute(request, config, responseType)</code></td><td>Runs with the specified configuration. On failure, it returns a fallback response or an error according to the failure policy.</td></tr>
+<tr><td><code>executeStream(request)</code>, <code>executeStream(request, config)</code></td><td>Streams with the default streaming configuration or the specified one. On failure, the stream ends with that error.</td></tr>
+</tbody>
 </table>
-<h3 id="api-configuration">PipelineConfiguration</h3>
+</div></details>
+<details class="more" id="api-configuration"><summary>PipelineConfiguration<small>The configuration that specifies which steps run</small></summary><div>
 <table>
-  <thead><tr><th>Item</th><th>Description</th></tr></thead>
-  <tbody>
-    <tr><td><code>steps</code></td><td>The steps to turn on (the <code>PipelineConfiguration.PipelineStep</code> enum). Empty by default. <code>builder().addStep(step)</code>, <code>steps(list)</code></td></tr>
-    <tr><td><code>enableStreaming</code></td><td>Default <code>false</code>. <code>builder().enableStreaming(true)</code></td></tr>
-    <tr><td><code>name</code>, <code>description</code></td><td>Optional name and description (default <code>null</code>)</td></tr>
-    <tr><td><code>timeoutSeconds</code>, <code>parameters</code></td><td>Default 300 and an empty map. No code reads them, so they have no effect</td></tr>
-    <tr><td><code>createPipelineConfig()</code>, <code>createStreamPipelineConfig()</code></td><td>The six-step standard and four-step streaming configurations</td></tr>
-    <tr><td>Enum <code>PipelineStep</code></td><td><code>PREPROCESSING</code>, <code>CONTEXT_RETRIEVAL</code>, <code>PROMPT_GENERATION</code>, <code>LLM_EXECUTION</code>, <code>SOAR_TOOL_EXECUTION</code>, <code>RESPONSE_PARSING</code>, <code>POSTPROCESSING</code> (unrelated to the order of execution)</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>steps</code></td><td>The list of steps to run (the <code>PipelineConfiguration.PipelineStep</code> enum); the default is an empty list. Specify it with <code>builder().addStep(step)</code> or <code>steps(list)</code>.</td></tr>
+<tr><td><code>enableStreaming</code></td><td>The default is <code>false</code>. Specify it with <code>builder().enableStreaming(true)</code>.</td></tr>
+<tr><td><code>name</code>, <code>description</code></td><td>Optional name and description. The default is <code>null</code>.</td></tr>
+<tr><td><code>timeoutSeconds</code>, <code>parameters</code> <em class="off">No effect</em></td><td>The defaults are 300 and an empty map. They are stored but not used.</td></tr>
+<tr><td><code>createPipelineConfig()</code>, <code>createStreamPipelineConfig()</code></td><td>Create the six-step standard configuration and the four-step streaming configuration.</td></tr>
+<tr><td>Enum <code>PipelineStep</code></td><td><code>PREPROCESSING</code>, <code>CONTEXT_RETRIEVAL</code>, <code>PROMPT_GENERATION</code>, <code>LLM_EXECUTION</code>, <code>SOAR_TOOL_EXECUTION</code>, <code>RESPONSE_PARSING</code>, <code>POSTPROCESSING</code>. The declaration order is unrelated to the order of execution.</td></tr>
+</tbody>
 </table>
-<h3 id="api-step-executor">The PipelineStep and PipelineExecutor interfaces</h3>
-<p>There is an enum (<code>PipelineConfiguration.PipelineStep</code>) and an interface (<code>io.contexa.contexacore.std.pipeline.step.PipelineStep</code>) with the same name. Below is the interface.</p>
+</div></details>
+<details class="more" id="api-step-executor"><summary>PipelineStep, PipelineExecutor<small>The interfaces of steps and executors</small></summary><div>
+<p>There is also an enum with the same name (<code>PipelineConfiguration.PipelineStep</code>). The following are the methods of the interface <code>io.contexa.contexacore.std.pipeline.step.PipelineStep</code>.</p>
 <table>
-  <thead><tr><th>Method</th><th>Description</th></tr></thead>
-  <tbody>
-    <tr><td><code>PipelineStep.execute(request, context)</code></td><td>Runs the step (<code>Mono&lt;Object&gt;</code>)</td></tr>
-    <tr><td><code>PipelineStep.getConfigStep()</code></td><td>The enum value this step handles. The step runs only if the configuration has this value</td></tr>
-    <tr><td><code>PipelineStep.getOrder()</code></td><td>The order of execution inside the executor. Interface default 100; built-in steps 1–6</td></tr>
-    <tr><td><code>PipelineStep.canExecute(request)</code></td><td>By default <code>true</code> when there is a request</td></tr>
-    <tr><td><code>PipelineExecutor.execute(request, config, type)</code>, <code>executeStream(request, config)</code></td><td>Standard and streaming runs</td></tr>
-    <tr><td><code>PipelineExecutor.supportsConfiguration(config)</code>, <code>supportsStreaming()</code>, <code>getPriority()</code>, <code>getSupportedDomain()</code></td><td>Used to pick the executor. Default streaming <code>false</code>, priority 100</td></tr>
-  </tbody>
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>PipelineStep.execute(request, context)</code></td><td>Runs the step and returns <code>Mono&lt;Object&gt;</code>.</td></tr>
+<tr><td><code>PipelineStep.getConfigStep()</code></td><td>The enum value this step handles. The step runs only if the configuration has this value.</td></tr>
+<tr><td><code>PipelineStep.getOrder()</code></td><td>The order of execution inside the executor. The interface default is 100, and the built-in steps are 1–6.</td></tr>
+<tr><td><code>PipelineStep.canExecute(request)</code></td><td>The default implementation returns <code>true</code> when there is a request.</td></tr>
+<tr><td><code>PipelineExecutor.execute(request, config, type)</code>, <code>executeStream(request, config)</code></td><td>Standard and streaming runs.</td></tr>
+<tr><td><code>PipelineExecutor.supportsConfiguration(config)</code>, <code>supportsStreaming()</code>, <code>getPriority()</code>, <code>getSupportedDomain()</code></td><td>Used to select the executor. The default streaming support is <code>false</code>, and the default priority is 100.</td></tr>
+</tbody>
 </table>
-<h3 id="api-retriever">ContextRetriever and ContextRetrievalResult</h3>
+</div></details>
+<details class="more" id="api-retriever"><summary>ContextRetriever, ContextRetrievalResult<small>The document retriever and the search result</small></summary><div>
 <table>
-  <thead><tr><th>Item</th><th>Description</th></tr></thead>
-  <tbody>
-    <tr><td><code>ContextRetriever(VectorStore, ContexaRagProperties)</code>, <code>ContextRetriever(VectorOperations, ContexaRagProperties)</code></td><td>Constructors. The first wraps the <code>VectorStore</code> in the default helper</td></tr>
-    <tr><td><code>vectorOperations</code>, <code>ragProperties</code></td><td>Protected fields for subclasses (search and storage helper, RAG settings)</td></tr>
-    <tr><td><code>retrieveContext(request)</code></td><td>Searches and returns a <code>ContextRetrievalResult</code></td></tr>
-    <tr><td><code>extractQueryFromRequest(request)</code></td><td>The parameter <code>naturalLanguageQuery</code>, or the context's <code>toString()</code> without it</td></tr>
-    <tr><td><code>ContextRetrievalResult(contextInfo, documents, metadata)</code></td><td><code>getContextInfo()</code>, <code>getDocuments()</code>, <code>getMetadata()</code>. The base implementation puts <code>documentsFound</code> and <code>searchQuery</code> in the metadata; the default retriever also adds the authorization filtering results</td></tr>
-    <tr><td><code>ContextRetrieverRegistry.registerRetriever(context class, retriever)</code></td><td>Registers a retriever. A context that is not registered uses the default retriever</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>ContextRetriever(VectorStore, ContexaRagProperties)</code>, <code>ContextRetriever(VectorOperations, ContexaRagProperties)</code></td><td>Constructors. The first one wraps the <code>VectorStore</code> in the default search helper.</td></tr>
+<tr><td><code>vectorOperations</code>, <code>ragProperties</code></td><td>Protected fields for subclasses: the search and storage helper, and the RAG settings.</td></tr>
+<tr><td><code>retrieveContext(request)</code></td><td>Searches and returns a <code>ContextRetrievalResult</code>.</td></tr>
+<tr><td><code>extractQueryFromRequest(request)</code></td><td>Returns the parameter <code>naturalLanguageQuery</code>, or the context's <code>toString()</code> value if there is none.</td></tr>
+<tr><td><code>ContextRetrievalResult(contextInfo, documents, metadata)</code></td><td>Read it with <code>getContextInfo()</code>, <code>getDocuments()</code> and <code>getMetadata()</code>. The base implementation adds <code>documentsFound</code> and <code>searchQuery</code> to the metadata, and the default retriever also adds the result of the authorization filter.</td></tr>
+<tr><td><code>ContextRetrieverRegistry.registerRetriever(context class, retriever)</code></td><td>Registers a retriever. A context that is not registered uses the default retriever.</td></tr>
+</tbody>
 </table>
-<h3 id="api-processor">DomainResponseProcessor</h3>
+</div></details>
+<details class="more" id="api-processor"><summary>DomainResponseProcessor<small>The processor that converts the parsed result to the response type</small></summary><div>
 <table>
-  <thead><tr><th>Method</th><th>Description</th></tr></thead>
-  <tbody>
-    <tr><td><code>supports(String templateKey)</code></td><td>Whether it handles results of this template key</td></tr>
-    <tr><td><code>supportsType(Class&lt;?&gt; responseType)</code></td><td>Whether it handles this result class (asked with the parsed result's class)</td></tr>
-    <tr><td><code>wrapResponse(Object parsedData, PipelineExecutionContext context)</code></td><td>Returns the converted result</td></tr>
-    <tr><td><code>getOrder()</code></td><td>Default 0. Lower values are looked at first</td></tr>
-  </tbody>
+<thead><tr><th>Method</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td><code>supports(String templateKey)</code></td><td>Whether it handles results with this template key.</td></tr>
+<tr><td><code>supportsType(Class&lt;?&gt; responseType)</code></td><td>Whether it handles this result class. The class of the parsed result is passed in.</td></tr>
+<tr><td><code>wrapResponse(Object parsedData, PipelineExecutionContext context)</code></td><td>Converts the result and returns it.</td></tr>
+<tr><td><code>getOrder()</code></td><td>The default is 0, and lower values are checked first.</td></tr>
+</tbody>
 </table>
-
-<h2 id="related">Where to read next</h2>
+</div></details>
+<details class="more" id="soar"><summary>SOAR step (not implemented in OSS)<small>When <code>SOAR_TOOL_EXECUTION</code> applies</small></summary><div>
 <ul>
-  <li><a href="strategy.html">Build a Custom AI Feature</a>: template, Lab and Strategy examples.</li>
-  <li><a href="streaming.html">Streaming</a>: how a streaming configuration reaches the screen.</li>
-  <li><a href="llm-orchestrator.html">LLM orchestrator</a>, <a href="rag.html">RAG and vector store</a></li>
+<li><strong>Role:</strong> <code>SOAR_TOOL_EXECUTION</code> is not an additional step but a point that replaces the model call step. It applies when the request's context is a <code>SoarContext</code> and a bean named <code>contexaPipelineSoarToolExecutionStep</code> exists.</li>
+<li><strong>OSS:</strong> this bean is not included, so application features do not use this step.</li>
+<li><strong>Streaming:</strong> a <code>SoarContext</code> request is processed without streaming even by the streaming executor.</li>
+<li><strong>Extension:</strong> described in <a href="../soar/index.html">SOAR Extension Points</a>.</li>
+</ul>
+</div></details>
+
+<h2 id="summary">Summary</h2>
+<ul>
+<li>The standard method runs six steps and returns a result object. The streaming method runs the first four steps and returns text chunks.</li>
+<li>To change the behavior, register a retriever, a response processor or a bean that replaces a built-in step. Changed steps also apply to decision requests.</li>
+<li>The default failure handling returns a response object with <code>errorMessage</code> filled in, so check this value before you use the result.</li>
+</ul>
+
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="strategy.html">Building Custom AI Features</a><span>A complete example of templates, a Lab and a Strategy</span></li>
+<li><a href="streaming.html">Streaming</a><span>How the result of a streaming configuration reaches the screen</span></li>
+<li><a href="llm-orchestrator.html">Calling the LLM</a><span>Model calls, retries and provider-specific options</span></li>
+<li><a href="rag.html">RAG: Storing and Searching Documents</a><span>The vector store and document search rules</span></li>
 </ul>
