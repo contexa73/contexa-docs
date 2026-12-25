@@ -5,7 +5,7 @@
   const T = ko
     ? { copy: '복사', copied: '복사 완료', none: '일치하는 문서나 설정이 없습니다. 이름의 일부만 입력하여 다시 검색합니다.', setting: '설정, 기본값', failed: '검색 자료를 불러오지 못했습니다. 화면을 새로 고칩니다.',
       type: '형식', doc: '설명 문서', count: (n) => n + '개', more: '개 더 보기',
-      off: '효과 없음', since: '0.3.0 다음 배포부터', tag: '사용 중단 예정', empty: '일치하는 설정이 없습니다. 이름의 일부만 입력하거나 분류를 전체로 변경합니다.',
+      off: '효과 없음', since: '0.3.0 다음 배포', tag: '사용 중단 예정', empty: '일치하는 설정이 없습니다. 이름의 일부만 입력하거나 분류를 전체로 변경합니다.',
       types: { String: '문자열', Boolean: '참 또는 거짓', boolean: '참 또는 거짓', Integer: '정수', int: '정수', Long: '정수', long: '정수', Double: '실수', double: '실수', Duration: '기간', List: '목록' } }
     : { copy: 'Copy', copied: 'Copied', none: 'No document or setting matches. Try part of the name.', setting: 'Setting, default', failed: 'The search data could not be loaded. Reload the page.',
       type: 'Type', doc: 'Explained in', count: (n) => n + ' settings', more: ' more',
