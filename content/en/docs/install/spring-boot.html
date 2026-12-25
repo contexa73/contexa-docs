@@ -1,193 +1,277 @@
-<h1>Add to an Existing Spring Security Application</h1>
-  <p class="lead">Adding CONTEXA to an application that already signs users in with Spring Security does not change your login pages, sessions, cookies or URL permission rules. In the default mode your application keeps handling sign-in, and CONTEXA reads who signed in and applies a decision to each request. This page explains what stays the same and what changes, what your application must do, and what users receive for each decision. The mode in which CONTEXA handles sign-in is described in the second half.</p>
+<h1>Integrating with Existing Spring Security</h1>
+<p class="lead">Adding CONTEXA to an application that already has a sign-in does not change its login pages, sessions, cookies or URL permission rules. CONTEXA reads the signed-in user and applies a decision to each request.</p>
+<figure><div class="gate"><div><small>Step 1</small><b>Check the security chain</b><small>Existing chain is kept</small></div><div><small>Step 2</small><b>Check the sign-in information</b><small>User ID, mail address</small></div><div><small>Step 3</small><b>Prepare paths and database</b><small>Dedicated to CONTEXA</small></div><div><small>Step 4</small><b>Start in shadow mode</b><small>Enforce after review</small></div></div></figure>
 
-<div class="note warn">
-  <p><strong>Spring Boot version.</strong> CONTEXA runs on Spring Boot 4.x.</p>
-</div>
-
-<h2 id="overview">Overview</h2>
-<p>When you add CONTEXA to an existing application, the first choice is who handles sign-in. Here, sign-in means the login page, the session, the cookies and the URL access rules. There are two options.</p>
-<ul>
-  <li><strong>Your application keeps its sign-in (<code>SANDBOX</code>, default):</strong> Your sign-in works as it does today. CONTEXA reads the user your application has signed in and applies decisions to that user's requests.</li>
-  <li><strong>CONTEXA provides the sign-in (<code>FULL</code>):</strong> The login page, MFA, sessions and the security chain become CONTEXA's. This fits a new application, or one that moves its sign-in to CONTEXA.</li>
-</ul>
-<p>A decision is the conclusion CONTEXA's AI reaches about one user's request: ALLOW, step-up authentication (CHALLENGE), held for review (ESCALATE) or BLOCK. With either option, CONTEXA makes and applies the decisions.</p>
-<p>The figure names two CONTEXA components. The request-time filters are servlet filters that read the decision stored for a user when a request comes in and apply it. The authentication bridge is the component that reads your application's sign-in result on every request. The figure shows the steps a request passes under each option and who is responsible for each step.</p>
-<figure class="dia">
-  <figcaption><strong>Request path by security mode</strong>The text in parentheses names who is responsible for the step.</figcaption>
-  <div class="compare">
-    <div class="host"><b>Your application keeps its sign-in (<code>SANDBOX</code>, default)</b><ul><li>Your security chain checks sign-in and access (your rules)</li><li>The authentication bridge reads your sign-in result, read only (CONTEXA)</li><li>Request-time filters that run after your security chain and all of your servlet filters apply stored decisions on every path, and CONTEXA checks again before <code>@Protectable</code> methods (CONTEXA)</li><li>After the response, the AI makes a new decision (decision engine)</li></ul></div>
-    <div><b>CONTEXA provides the sign-in (<code>FULL</code>)</b><ul><li>The CONTEXA security chain handles sign-in, MFA and sessions (CONTEXA)</li><li>Request-time filters apply stored decisions at the URL (CONTEXA)</li><li>The agent request gate checks AI agent requests, and decisions are applied before <code>@Protectable</code> methods (CONTEXA)</li><li>After the response, the AI makes a new decision (decision engine)</li></ul></div>
-  </div>
-</figure>
-
-<h2 id="choose">Decide first: who handles sign-in</h2>
-<p>Who handles sign-in is set by the security mode (<code>SANDBOX</code> or <code>FULL</code>), which you write with <code>@EnableAISecurity</code> in code or with a setting. The security mode says what CONTEXA's security configuration does to your application. <code>SANDBOX</code> (the default) keeps CONTEXA apart from it: your application's sign-in, authorization and security settings (CSRF, CORS, headers) stay as they are, and CONTEXA applies its decisions from servlet filters behind your application's chain. <code>FULL</code> makes CONTEXA your application's main security configuration (sign-in, authorization, security settings). All of CONTEXA's features work in either mode. The security mode and the authentication ownership (<code>HOST_OWNED</code> or <code>CONTEXA_OWNED</code>) are two separate settings. The authentication ownership settles which of two components of the same kind serves your application when your application brings its own (its <code>UserDetailsService</code>, <code>JwtDecoder</code> and the like) and CONTEXA has one too: <code>HOST_OWNED</code> keeps your application's, <code>CONTEXA_OWNED</code> lets CONTEXA's serve where your application has none. It turns no feature off, and all four combinations are allowed. Left unset, it follows the mode (<code>SANDBOX</code> → <code>HOST_OWNED</code>, <code>FULL</code> → <code>CONTEXA_OWNED</code>).</p>
+<h2 id="overview">Effect on the existing sign-in</h2>
+<p>Under the default security mode, <code>SANDBOX</code>, the application stays responsible for sign-in. The following table lists what to check or change in the application.</p>
 <table>
-  <thead><tr><th>When you write</th><th>Authentication ownership</th><th>Also decided</th></tr></thead>
-  <tbody>
-    <tr><td><code>@EnableAISecurity</code> (no attributes = <code>SANDBOX</code>)</td><td><code>HOST_OWNED</code> (when the ownership is not set)</td><td>The CONTEXA-owned application flag (<code>contexa.datasource.isolation.contexa-owned-application</code>) is <code>false</code>. The flag decides whether the CONTEXA database also serves as your application's default database.</td></tr>
-    <tr><td><code>@EnableAISecurity(mode = SecurityMode.FULL)</code></td><td><code>CONTEXA_OWNED</code> (when the ownership is not set)</td><td>The CONTEXA-owned application flag is <code>true</code> when you did not set it and your application has no database of its own (<a href="#full-datasource">below</a>).</td></tr>
-    <tr><td>The setting <code>contexa.bridge.ownership</code></td><td>The value you set (<code>HOST_OWNED</code> or <code>CONTEXA_OWNED</code>)</td><td>When set, that value is used whatever the <code>mode</code>, and all four combinations are allowed. You usually leave it unset; then the ownership follows <code>mode</code>. To choose the mode in the configuration instead of the code, set <code>contexa.ai.security.mode</code>. It takes precedence over the annotation.</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th>State after integration</th><th>Required work</th></tr></thead>
+<tbody>
+<tr><td>Login pages, sessions, cookies</td><td>Unchanged.</td><td>None</td></tr>
+<tr><td>Security chain, URL permission rules</td><td>Unchanged. They apply before the filters of CONTEXA.</td><td>Allow signed-in users on <code>/contexa/step-up</code> and the paths under <code>/contexa/zero-trust/</code>.</td></tr>
+<tr><td>Information about the signed-in user</td><td>CONTEXA reads it on every request and never writes to it.</td><td>Add a bean when the sign-in carries no mail address or the user object has its own type (<a href="#host-tasks">Tasks of the application</a>).</td></tr>
+<tr><td>Request handling</td><td>The stored decision applies to every request.</td><td>Add <code>@Protectable</code> to the methods to analyze.</td></tr>
+<tr><td>Users who receive a step-up decision</td><td>They go to a verification page of CONTEXA and stay signed in.</td><td>Set <code>spring.mail.*</code> to send codes by mail.</td></tr>
+<tr><td>Database</td><td>The existing connection is unchanged. A database dedicated to CONTEXA is added.</td><td>Set <code>contexa.datasource.url</code>.</td></tr>
+<tr><td>Operating mode</td><td>The default is enforcement mode (<code>ENFORCE</code>), which applies decisions immediately.</td><td>Set shadow mode (<code>SHADOW</code>) for the first deployment (<a href="#modes">Setting the operating mode</a>).</td></tr>
+</tbody>
 </table>
+<div class="note warn"><b>Supported version</b><p>CONTEXA runs on Spring Boot 4.x.</p></div>
+<figure class="dia">
+<figcaption><strong>Order of request processing after integration (<code>SANDBOX</code>)</strong>The application is responsible for the dashed boxes, CONTEXA for the solid boxes.</figcaption>
+<ol class="flow">
+<li class="host"><b>Security chain and servlet filters of the application</b><span>They verify the sign-in and apply the URL permission rules.</span></li>
+<li class="contexa"><b>Authentication bridge</b><span>It reads the sign-in result of the application.</span></li>
+<li class="contexa"><b>Request-time filters</b><span>They apply the stored decision on every path.</span></li>
+<li class="host"><b>Controllers and <code>@Protectable</code> methods</b><span>CONTEXA checks the stored decision once more before the method runs.</span></li>
+<li class="model"><b>Asynchronous analysis</b><span>The AI creates a new decision after the response is sent.</span></li>
+</ol>
+</figure>
+<h3 id="choose">Choosing the security mode</h3>
+<p>Use <code>SANDBOX</code> to keep the existing sign-in. Use <code>FULL</code>, in which CONTEXA is responsible for sign-in, to delegate sign-in, MFA and sessions as well. Check the <a href="#full-changes">responses that change</a> before switching. The selection criteria and the ways to set the mode are in <a href="../reference/autoconfigure/ai-security.html">Enabling CONTEXA and Security Modes</a>.</p>
 <ul>
-  <li><strong>If you already have sign-in and want to keep it,</strong> choose the default (<code>SANDBOX</code>). CONTEXA still makes decisions and applies them on every path. Your application has two tasks (<a href="#host-owned">below</a>).</li>
-  <li><strong>To leave sign-in, MFA and sessions to CONTEXA as well,</strong> choose <code>FULL</code>. CONTEXA then builds your application's main security chain, and an application that declares a <code>SecurityFilterChain</code> of its own for every request does not start. A chain of yours narrowed with <code>http.securityMatcher(...)</code> runs alongside (<a href="#chain-order">below</a>). Read <a href="#full-changes">what changes for your application</a> first.</li>
-  <li><strong>With the CLI,</strong> <code>contexa init</code> chooses for you. It uses the default (<code>SANDBOX</code>) unless you pass <code>--mode full</code>, and gives <code>FULL</code> without an option only to the example application it creates in an empty folder. The CLI writes no authentication ownership (<code>contexa.bridge.ownership</code>), so the ownership follows the mode (<a href="installation-guide.html#cli-ownership">How the CLI chooses</a>).</li>
+<li><strong>Installation with the CLI:</strong> <code>contexa init</code> uses <code>SANDBOX</code> unless <code>--mode full</code> is given. Only the example application created in an empty folder uses <code>FULL</code> without the option (<a href="installation-guide.html#cli-ownership">How the CLI selects the security mode</a>).</li>
+<li><strong>Authentication ownership:</strong> <code>contexa.bridge.ownership</code> is a setting separate from the security mode and follows the security mode when it is not set. The CLI does not write this value either (<a href="../reference/autoconfigure/ai-security.html#modes">Distinction between the three settings</a>).</li>
 </ul>
 
-<h2 id="host-owned">When your application keeps its sign-in (default <code>SANDBOX</code>)</h2>
-<p>Under this option your application signs users in as it does today. CONTEXA reads the user your chain has verified and applies the stored decisions to that user. This section covers what stays the same, what changes, and what your application must do.</p>
+<h2 id="host-owned">Integration procedure (<code>SANDBOX</code>)</h2>
+<p>An application that uses the form login, OAuth2 login or Bearer token filter of Spring Security does not change its sign-in code. Check the state of the security chain and of the sign-in information, and add only the configuration that is missing.</p>
+<h3 id="host-tasks">Tasks of the application</h3>
+<ol>
+<li><strong>Check the security chain:</strong> An existing <code>SecurityFilterChain</code> is used as it is. Without one, follow the first table below.</li>
+<li><strong>Check the sign-in information:</strong> Confirm that a Spring Security filter of the security chain stores the signed-in user in the <code>SecurityContext</code> as an authenticated <code>Authentication</code>. When information is missing, add the configuration in the second table below.</li>
+<li><strong>Prepare the paths and the database:</strong> Allow signed-in users on <code>/contexa/step-up</code> and the paths under <code>/contexa/zero-trust/</code>, and set the dedicated database (<code>contexa.datasource.url</code>).</li>
+<li><strong>Start in shadow mode:</strong> Set the <a href="#modes">operating mode</a> to <code>SHADOW</code>, add <code>@EnableAISecurity</code> and start the application. The example code is in <a href="installation-guide.html#legacy-integration">the existing-login section of the Installation Guide</a>.</li>
+</ol>
+<table>
+<thead><tr><th>State of the security chain</th><th>Security that applies</th><th>Required work</th></tr></thead>
+<tbody>
+<tr><td>The application has its own chain</td><td>The rules of the application apply unchanged.</td><td>None</td></tr>
+<tr><td>The application has users but no chain</td><td>The default security of Spring Boot requires a sign-in for every request. CONTEXA writes a WARN log entry at startup.</td><td>Declare a <code>SecurityFilterChain</code>.</td></tr>
+<tr><td>The application has neither a chain nor users</td><td>The isolation chain of CONTEXA lets every request through, so access stays as it was before CONTEXA was added.</td><td>Do not declare a chain. When the application signs users in with its own session or token, pass the user with a <code>ContexaSubjectResolver</code> bean.</td></tr>
+</tbody>
+</table>
+<p>CONTEXA reads the user ID (<code>getName()</code>), the authorities and the sign-in method from the <code>Authentication</code>. From a token or an OAuth2 login it also reads the mail address (<code>email</code>) and the delegation claims (<code>contexa.bridge.delegation.token.*</code>). The sign-in method, the use of MFA and the authentication time come from <code>amr</code>, <code>acr</code> and <code>auth_time</code>. This information serves as the facts for decisions.</p>
+<table>
+<thead><tr><th>State of the sign-in information</th><th>Configuration to add</th></tr></thead>
+<tbody>
+<tr><td>No mail address (for example, the <code>UserDetails</code> of a form login)</td><td>A <code>BridgeUserEmailProvider</code> bean</td></tr>
+<tr><td>The principal is an object of the application's own type</td><td>A <code>ContexaSubjectMapper</code> bean. CONTEXA does not guess at the fields of such an object.</td></tr>
+<tr><td>No standard claims for the use of MFA and the sign-in method</td><td>A <code>ContexaAuthentication</code> stored in the details of the <code>Authentication</code> (for example, <code>ContexaAuthentication.of("PASSWORD+OTP").mfa(true)</code>), or the request attributes <code>ctxa.context.authenticationType</code> and <code>ctxa.context.mfaVerified</code></td></tr>
+</tbody>
+</table>
+<p>The code and the rules for each configuration are in <a href="../reference/common/bridge.html#spring-security">Connecting an Existing Login</a>.</p>
+<div class="note warn"><b>Applications that set the user in a controller or an MVC interceptor</b><p>The user is set after the request-time filters have run, so the filters cannot identify the user. For such requests, decisions apply only at <code>@Protectable</code> methods. CONTEXA writes a WARN log entry once, when it first handles such a request.</p></div>
 
-<h3 id="host-unchanged">What stays the same</h3>
+<h3 id="host-unchanged">What stays unchanged</h3>
 <ul>
-  <li><strong>Sign-in and sessions:</strong> CONTEXA does not change your <code>SecurityFilterChain</code>, <code>UserDetailsService</code>, authentication providers, <code>spring.security.*</code> settings, sessions or cookies. It does not add a sign-in chain or an AI session repository to your request path.</li>
-  <li><strong>URL access rules:</strong> Your chain sets who the user is and applies your rules first. CONTEXA's filters run after your security chain and your other servlet filters have all run, so you do not need to change the order of your own filters for CONTEXA.</li>
-  <li><strong>The language of your pages:</strong> Your pages keep the language your application resolves (<code>Accept-Language</code>, your <code>LocaleResolver</code>). If you have a message bundle (<code>messages.properties</code>), your texts come first and CONTEXA's texts stand behind them. CONTEXA's language resolver (the browser's language when it is Korean or English, Korean otherwise) and its <code>?lang=</code> switch serve only the screens under <code>/contexa/</code>.</li>
-  <li><strong>Your database:</strong> CONTEXA uses its own database (<code>contexa.datasource.url</code>). It does not change your application's database connection.</li>
+<li><strong>Sign-in and sessions:</strong> CONTEXA does not change the <code>SecurityFilterChain</code>, the <code>UserDetailsService</code>, the authentication providers, the <code>spring.security.*</code> settings, the sessions or the cookies. It adds no login chain and no AI session repository to the requests of the application.</li>
+<li><strong>URL permission rules and filter order:</strong> The chain of the application identifies the user and applies its rules first. The filters of CONTEXA run after the security chain and all servlet filters of the application, so the order of existing filters needs no adjustment.</li>
+<li><strong>Page language:</strong> The pages of the application keep their language settings (<code>Accept-Language</code>, <code>LocaleResolver</code>). When the application has a message file (<code>messages.properties</code>), its texts take precedence over those of CONTEXA.</li>
+<li><strong>Database:</strong> CONTEXA uses a dedicated database and does not change the database connection of the application.</li>
 </ul>
 
 <h3 id="host-changes">What changes</h3>
-<ol>
-  <li><strong>Stored decisions apply to every request.</strong> After your security chain and all of your servlet filters, CONTEXA's servlet filters check requests on every path (<code>/*</code>). When the user has a stored BLOCK, CHALLENGE or ESCALATE, CONTEXA answers the request before it reaches your controller (<a href="#responses">Decisions and answers</a>).</li>
-  <li><strong>Methods marked <code>@Protectable</code> (protected methods) are analyzed.</strong> When a user calls a <code>@Protectable</code> method, CONTEXA analyzes the request and checks the stored decision again before the method runs. In shadow mode (<code>SHADOW</code>) and enforcement mode (<code>ENFORCE</code>), CONTEXA refuses a call whose user it cannot know (no user signed in to your Spring Security, or only an anonymous one, and no user named through a resolver or the request attribute either). CONTEXA does not analyze the sign-in itself, so a user's first decision comes from the first protected method that user calls.</li>
-  <li><strong>A step-up page appears.</strong> When the decision is CHALLENGE, the user goes to CONTEXA's step-up page <code>/contexa/step-up</code>. The page only verifies the user and does not replace your sign-in. Your sign-in, session and cookies stay as they are (<a href="../reference/identity/zero-trust-filters.html#host-step-up">The step-up under <code>SANDBOX</code></a>).</li>
-  <li><strong>CONTEXA owns the paths under <code>/contexa/</code>.</strong> The step-up page and the decision pages (<code>/contexa/step-up</code> and everything under <code>/contexa/zero-trust/</code>) answer only signed-in users. Your chain's URL rules apply to these paths first, so your application must allow signed-in users on them. Even if your rules allow an anonymous request, CONTEXA answers an anonymous request on these paths with 401. Keep your own endpoints out of these paths.</li>
-  <li><strong>The admin console has a separate sign-in.</strong> A chain that CONTEXA builds only for this purpose takes the admin console <code>/contexa/admin/**</code>. Administrators sign in at <code>/contexa/admin/login</code> with a CONTEXA administrator account, which is separate from your application's users, and give a passkey or a mailed code as a second step after the password. Your chain does not need to protect these paths, and signing out of the console does not end your application's session.</li>
-  <li><strong>Some requests wait for a decision.</strong> A default (asynchronous) method is analyzed after the response, so the response is not slowed. There is one exception in enforcement mode: when a person calls a resource marked sensitive from a session, IP address or browser other than the one of the last decision, the method does not run before a decision for it exists, and the call is answered <code>429</code> with <code>Retry-After</code>. A <code>sync = true</code> method waits for the decision inside the call, for at most 40 seconds by default (<code>contexa.security.zerotrust.agent.flight.wait</code>).</li>
-  <li><strong>The start needs the dedicated database.</strong> The start stops when <code>contexa.datasource.url</code> is missing. When CONTEXA's database cannot be reached, or Redis cannot be reached in <code>distributed</code> mode, your application starts without CONTEXA and logs an ERROR (<a href="index.html#startup-problems">When the start stops or runs without CONTEXA</a>).</li>
-</ol>
-<p>The default operating mode is enforcement mode (<code>ENFORCE</code>). If you add CONTEXA to an application that already has users, decisions apply to real requests from the start, and normal users can be asked for step-up authentication or blocked. <a href="#modes">Operating mode</a> shows how to start in shadow mode (<code>SHADOW</code>) first.</p>
-
-<h3 id="host-tasks">What your application does: tell CONTEXA about your sign-in</h3>
-<p>On every request CONTEXA reads the signed-in user that your Spring Security has established. The component that does this is the authentication bridge. It only reads; it does not change your sign-in, session or response. Your application has two tasks. The example code is in <a href="installation-guide.html#legacy-integration">Connect your existing sign-in in the installation guide</a>.</p>
-<ol>
-  <li><strong>Declare your own <code>SecurityFilterChain</code>.</strong> Without one and with users of your own, Spring Boot's default security applies and every request needs a sign-in, and CONTEXA logs a WARN at start. With no users of your own either, CONTEXA puts an isolation chain that lets every request through in place of Spring Boot's default chain, so access stays as it was before CONTEXA came.</li>
-  <li><strong>Put the signed-in user into the <code>SecurityContext</code> as an authenticated <code>Authentication</code>, in a Spring Security filter of your chain.</strong> An application that uses Spring Security's form login, OAuth2 login or Bearer token filter already does this. An application that signs users in with a session or a token of its own, without Spring Security, declares no chain and names the signed-in user with a <code>ContexaSubjectResolver</code> bean (<a href="installation-guide.html#legacy-integration">Connect your existing sign-in in the installation guide</a>).</li>
-</ol>
-<p>The bridge reads three things about the user: who the user is and how the user signed in (authentication), which authorities the user has (authorization), and, when an AI agent calls on the user's behalf, who delegated what (delegation). These facts become the evidence of the decision. The user id is <code>Authentication.getName()</code>, and the mail address is read from the <code>email</code> claim of the token or the OAuth2 login. When there is none, as with the <code>UserDetails</code> of a form login, add a mail address provider (a <code>BridgeUserEmailProvider</code> bean). The authorities are those of the <code>Authentication</code>, and the delegation is read from the delegation claims of the token (<code>contexa.bridge.delegation.token.*</code>). The sign-in method, whether MFA was used and the time of authentication are read from the standard token claims <code>amr</code>, <code>acr</code> and <code>auth_time</code>. Without standard claims, as with a form login, put a <code>ContexaAuthentication</code> in the details of the <code>Authentication</code> (for example <code>ContexaAuthentication.of("PASSWORD+OTP").mfa(true)</code>), or use the request attributes <code>ctxa.context.authenticationType</code> and <code>ctxa.context.mfaVerified</code>. CONTEXA does not guess at the fields of a principal object, so when the principal is an object of your application's own, map it with a <code>ContexaSubjectMapper</code> bean. The details are in <a href="../reference/common/bridge.html#spring-security">Connect your existing sign-in (authentication bridge)</a>.</p>
-<p>If your application sets the signed-in user later, in an MVC interceptor or a controller, the request-time filters see no user. For such requests the decision is applied only at <code>@Protectable</code> methods. The first time a protected method receives such a request, CONTEXA logs a WARN once. When a person signs in through your form login or OAuth2 login, CONTEXA reads that sign-in through the authentication bridge. It does not send the sign-in to AI analysis.</p>
-
-<h2 id="responses">Decisions and answers</h2>
-<p>A decision is usually made after the response and applies from that user's next request. The first request, which has no decision yet, goes through and starts the analysis. The figure shows what the user receives for each stored decision when the operating mode is <code>ENFORCE</code>.</p>
-<figure class="dia">
-  <figcaption><strong>Answer by stored decision</strong>With the <code>ENFORCE</code> mode.</figcaption>
-  <p class="then">When a request comes in and the user's decision is</p>
-  <ul class="outcomes">
-    <li class="allow"><b>ALLOW</b><span>Goes on (valid for 15 minutes)</span></li>
-    <li class="challenge"><b>CHALLENGE</b><span>Step-up authentication (MFA) required, <code>401</code></span></li>
-    <li class="block"><b>BLOCK</b><span>Blocked, <code>403</code>. An administrator approves the release. The user can request it after MFA</span></li>
-    <li class="escalate"><b>ESCALATE</b><span>Held for review, <code>423</code> (valid for 5 minutes)</span></li>
-    <li class="pending"><b>No decision</b><span>Goes on and analysis starts (<code>PENDING_ANALYSIS</code>)</span></li>
-  </ul>
-</figure>
-<p>With the default settings no ESCALATE answer occurs. When the second analysis stage, the more thorough one, chooses ESCALATE, CONTEXA does not store it and stores a CHALLENGE instead. The setting that stores ESCALATE as it is is described in <a href="../reference/identity/zero-trust-filters.html#responses">Answers, authorities and release by decision</a>.</p>
 <ul>
-  <li><strong><code>@Protectable</code> methods (either mode):</strong> On BLOCK, CHALLENGE or ESCALATE the method does not run. A refusal thrown from a controller is answered by CONTEXA's exception handler. A browser page request (<code>Accept</code> with <code>text/html</code>) goes to the same screen as at the URL. Other clients get the status codes above with a JSON body. For an AI agent a CHALLENGE is answered <code>403</code>, because the person accountable for it confirms the request; from the release after 0.3.0 it is <code>403</code> for a service client as well.</li>
-  <li><strong>At the URL (either mode):</strong> The request-time filters handle BLOCK (for a person, block-release MFA is offered first), ESCALATE and CHALLENGE. When the decision is ALLOW or there is none, they wrap the response and monitor it, and cut it if a block decision arrives while the response is going out. Under <code>FULL</code> they run in the CONTEXA chain and a CHALLENGE leads to CONTEXA's MFA. Under <code>SANDBOX</code> they run after your security chain and all of your servlet filters, and a CHALLENGE leads to the step-up page. Details are in <a href="../reference/identity/zero-trust-filters.html">Request-time enforcement</a>.</li>
+<li><strong>Stored decisions apply:</strong> They apply to requests on every path (<code>/*</code>). When a block, step-up or review decision is stored for the user, CONTEXA responds before the controller runs (<a href="#responses">Response by decision</a>).</li>
+<li><strong><code>@Protectable</code> methods are analyzed:</strong> The AI analyzes the call, and the stored decision is checked once more before the method runs. Sign-in itself is not analyzed, so the first decision comes from the first <code>@Protectable</code> method the user calls.</li>
+<li><strong>Calls without an identified user are refused:</strong> In shadow mode and enforcement mode, CONTEXA refuses a <code>@Protectable</code> call from an anonymous user or one who is not signed in. A request whose user is passed by a resolver or a request attribute is not refused for this reason.</li>
+<li><strong>Step-up page:</strong> A user who receives a step-up decision verifies at <code>/contexa/step-up</code>. The page does not replace the sign-in and does not change the sign-in information, the session or the cookies (<a href="../reference/identity/zero-trust-filters.html#host-step-up">Step-up under <code>SANDBOX</code></a>).</li>
+<li><strong>Paths under <code>/contexa/</code>:</strong> They are reserved for CONTEXA, so place no endpoint of the application there. The step-up page and the decision pages respond only to signed-in users. An anonymous request receives <code>401</code> even when the rules of the application allow it.</li>
+<li><strong>Admin console:</strong> A dedicated chain of CONTEXA protects <code>/contexa/admin/**</code>, so the chain of the application needs no rule for it. Administrators sign in at <code>/contexa/admin/login</code> with a CONTEXA administrator account, which is separate from the users of the application. After the password they verify with a passkey or a mail code. Signing out of the admin console keeps the session of the application.</li>
+<li><strong>Startup conditions:</strong> Startup stops when <code>contexa.datasource.url</code> is missing. When the dedicated database cannot be reached, or Redis in distributed mode (<code>distributed</code>), the application starts without CONTEXA and an ERROR log entry is written (<a href="index.html#startup-problems">Startup problems</a>).</li>
 </ul>
-
-<h2 id="modes">Operating mode</h2>
-<p>The operating mode (<code>contexa.security.zerotrust.mode</code>) sets whether CONTEXA makes decisions and whether it applies them to requests. You set it separately from who handles sign-in. Without a setting, CONTEXA runs in <code>ENFORCE</code>.</p>
+<h3 id="host-wait">Requests that wait for a decision</h3>
+<p>A default method is analyzed after the response is sent, so the response is not delayed. The following two cases are exceptions.</p>
 <table>
-  <thead><tr><th>Mode</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td>Off (<code>DISABLED</code>)</td><td>No AI analysis.</td></tr>
-    <tr><td>Shadow mode (<code>SHADOW</code>)</td><td>The AI makes decisions and they go to the decision and audit records and to shadow mode's own memory. Decisions are not applied to requests, and ALLOW decisions are learned into the behavioral baseline. A <code>@Protectable</code> call from a user who is not signed in is refused in this mode too.</td></tr>
-    <tr><td>Enforcement mode (<code>ENFORCE</code>, default)</td><td>The AI makes decisions, and each decision is stored and applied from the user's next request.</td></tr>
-  </tbody>
+<thead><tr><th>Condition</th><th>Response</th></tr></thead>
+<tbody>
+<tr><td>A method declared with <code>sync = true</code></td><td>The call waits for the decision. The wait is at most 40 seconds by default (<code>contexa.security.zerotrust.agent.flight.wait</code>).</td></tr>
+<tr><td>In enforcement mode, a person calls a resource marked sensitive from a session, IP address or browser other than that of the last decision</td><td>The method does not run until a decision exists for the new environment. The response is <code>429</code> with <code>Retry-After</code>.</td></tr>
+</tbody>
 </table>
-<p><code>OBSERVE</code> is an old name that is still accepted. When you set it, the mode is read as <code>DISABLED</code> and CONTEXA logs a warning at start. When you add CONTEXA to an existing application for the first time, start with <code>SHADOW</code> as below, review the recorded decisions, and then switch to <code>ENFORCE</code>.</p>
-<pre><code class="language-yaml">contexa:
+
+<h2 id="example">Example: step-up for a form login user</h2>
+<p>An application with a form login adds <code>@Protectable</code> to its customer lookup method and runs in enforcement mode.</p>
+<div class="seq">
+<div><b>First call after sign-in</b><p>The application handles the sign-in and applies its URL permission rules. No decision is stored, so the customer lookup runs and the response is sent.</p><span class="st pending">Analysis pending, allowed through</span></div>
+<div class="back"><b>Asynchronous analysis</b><p>The AI analyzes the call and decides that step-up authentication is required.</p><span class="st challenge">Step-up stored</span></div>
+<div><b>Next request</b><p>The request passes the security chain of the application. Before the controller runs, the user goes through a notice page to <code>/contexa/step-up</code>.</p><span class="st challenge">Step-up required</span></div>
+<div><b>Step-up passed</b><p>The user verifies with a passkey or a mail code. The sign-in, session and cookies of the application are kept.</p><span class="st allow">Allow</span></div>
+</div>
+
+<h2 id="responses">Response by decision</h2>
+<p>In enforcement mode (<code>ENFORCE</code>), a stored decision applies from the next request of the same user. When a block, step-up or review decision is stored, CONTEXA responds in the request-time filters or just before a <code>@Protectable</code> method, and the method does not run. The responses are the same under both security modes.</p>
+<table>
+<thead><tr><th>Stored decision</th><th>Response</th><th>Validity and release</th></tr></thead>
+<tbody>
+<tr><td><span class="st allow">Allow</span><br><code>ALLOW</code></td><td>The request is processed.</td><td>15 minutes</td></tr>
+<tr><td><span class="st challenge">Step-up</span><br><code>CHALLENGE</code></td><td>The response is <code>401</code> and requires step-up authentication (MFA).</td><td>Released when step-up authentication succeeds.</td></tr>
+<tr><td><span class="st escalate">Review</span><br><code>ESCALATE</code></td><td>The response is <code>423</code>.</td><td>5 minutes</td></tr>
+<tr><td><span class="st block">Block</span><br><code>BLOCK</code></td><td>The response is <code>403</code>.</td><td>A person is first offered MFA for the release. After MFA the person requests the release and an administrator approves it.</td></tr>
+<tr><td><span class="st pending">No decision</span><br><code>PENDING_ANALYSIS</code></td><td>The request is processed. A call to a <code>@Protectable</code> method starts the analysis.</td><td>Until a decision is stored</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Default handling of review:</strong> With the default settings, no review response occurs. When the second analysis stage chooses review, it is stored as step-up instead. The setting that stores review as it is appears in <a href="../reference/identity/zero-trust-filters.html#responses">Response and authority by decision</a>.</li>
+<li><strong>Response format:</strong> A browser page request (<code>Accept</code> with <code>text/html</code>) goes to a notice page. Other clients receive the status code and a JSON body.</li>
+<li><strong>AI agents and service clients:</strong> A step-up decision for an AI agent requires confirmation by the sponsor, so the response is <code>403</code>. From the release after 0.3.0, service clients also receive <code>403</code>.</li>
+<li><strong>Block during a response:</strong> When the decision is allow or there is none, CONTEXA watches for a block signal while the response is being sent. It cuts the response when a block decision is created.</li>
+</ul>
+<p>The detailed responses for browsers and APIs are in <a href="../reference/identity/zero-trust-filters.html">Applying Stored Decisions</a>.</p>
+
+<h2 id="modes">Setting the operating mode</h2>
+<p>An application that already has users starts in shadow mode (<code>SHADOW</code>). Without a setting the operating mode is <code>ENFORCE</code>, and legitimate users can be asked for step-up authentication or blocked.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   security:
     zerotrust:
-      mode: SHADOW   # only watch at first</code></pre>
-<p>A mode saved in the admin console at <code>/contexa/admin/system-settings</code> applies without restart, and the saved value wins over YAML. What happens in SHADOW and when to move to ENFORCE is in <a href="shadow-mode.html">Start Safely in Shadow Mode</a>.</p>
-
-<h2 id="ownership">Comparing the two security modes</h2>
-<p>The table compares the two security modes item by item. An application that keeps the default checks the <code>SANDBOX</code> column. Where the authentication ownership makes a difference, the cell says so.</p>
-<table>
-  <thead><tr><th>Item</th><th><code>SANDBOX</code> (default)</th><th><code>FULL</code></th></tr></thead>
-  <tbody>
-    <tr><td>Sign-in and sessions</td><td>Your application's Spring Security</td><td>The CONTEXA chain (form, passkey, one-time-token MFA, sessions). The authentication ownership sets which store checks your users: CONTEXA's accounts with <code>CONTEXA_OWNED</code> (the default), your application's <code>UserDetailsService</code> with <code>HOST_OWNED</code>.</td></tr>
-    <tr><td>Paths under <code>/contexa/</code></td><td>CONTEXA's own. Its admin console, step-up pages, sign-in screens and APIs answer there, so keep your own endpoints out of it.</td><td>The same</td></tr>
-    <tr><td>Does CONTEXA build a security chain</td><td>No sign-in chain for your requests. It builds a chain of its own for the admin console <code>/contexa/admin/**</code>, and an isolation chain when your application has neither a security chain nor users (next row).</td><td>Yes</td></tr>
-    <tr><td>When your application has no chain</td><td>With users of your own, Spring Boot's default security (every request needs a sign-in) and a CONTEXA WARN log. With no users of your own either, CONTEXA puts an isolation chain that lets every request through (no CSRF, CORS or header settings) in place of Spring Boot's default chain, so access stays as it was before CONTEXA came.</td><td>The CONTEXA chain receives requests.</td></tr>
-    <tr><td>URL protection of the admin console <code>/contexa/admin/**</code></td><td>CONTEXA's console chain takes it. It needs the CONTEXA administrator sign-in (<code>/contexa/admin/login</code>, a passkey or a mailed code after the password) and the ADMIN role, and your chain does not need to protect it.</td><td>With <code>HOST_OWNED</code>, the same console chain as under <code>SANDBOX</code> takes it. With <code>CONTEXA_OWNED</code> (the default), CONTEXA's main chain (default shape: dynamic authorization policies) signs administrators and your users in together, and <code>/contexa/admin/login</code> leads to the main chain's sign-in page (<code>/mfa/login</code> by default).</td></tr>
-    <tr><td>Method security (<code>@EnableMethodSecurity</code>), the admin console's <code>@PreAuthorize</code></td><td>The same as under <code>FULL</code> (next column).</td><td>Not turned on for the whole application. CONTEXA evaluates only the <code>@PreAuthorize</code> of its own classes (the admin console controllers) and does not change your application's <code>@PreAuthorize</code>. When your application turns method security on, its own handling evaluates the <code>@PreAuthorize</code> of CONTEXA's classes as well.</td></tr>
-    <tr><td>Method policies with AI security expressions (<code>#ai</code>)</td><td>Available</td><td>Available</td></tr>
-    <tr><td>Applying stored decisions (BLOCK, CHALLENGE, ESCALATE)</td><td>The same filters run as servlet filters after your security chain and all of your servlet filters, on every path, and the decision is also checked before <code>@Protectable</code> methods. The answers are the same as under <code>FULL</code>.</td><td>URL-level filters (request time) and before <code>@Protectable</code> methods</td></tr>
-    <tr><td>Answering a CHALLENGE</td><td>CONTEXA's step-up <code>/contexa/step-up</code>, which only verifies the user (passkey, one-time code by mail, or your application's own re-authentication). Your sign-in, session and cookies stay as they are.</td><td>CONTEXA's MFA flow</td></tr>
-    <tr><td>Agent request gate (call limits, confirmation by the accountable person, narrowed scope)</td><td>Available (<a href="../reference/agent/controls.html#ownership">Agent controls</a>)</td><td>Available (<a href="../reference/agent/controls.html#ownership">Agent controls</a>)</td></tr>
-    <tr><td>Language of your pages, your message bundle</td><td>With the ownership <code>HOST_OWNED</code> (the default of <code>SANDBOX</code>), unchanged. Your pages keep the language your application resolves, and CONTEXA's resolver and its <code>?lang=</code> switch serve only the screens under <code>/contexa/</code>.</td><td>With the ownership <code>CONTEXA_OWNED</code> (the default of <code>FULL</code>), CONTEXA resolves the language of the whole application (the browser's language when it is Korean or English, Korean otherwise; <code>?lang=</code> changes it). This row follows the authentication ownership, not the mode.</td></tr>
-    <tr><td>Reading your sign-in (authentication bridge)</td><td>Yes (read only)</td><td>Yes</td></tr>
-    <tr><td>CONTEXA user lookup and authentication provider</td><td>Not registered for your requests. The admin console's chain has its own, for CONTEXA's administrators.</td><td>Registered as beans your application's lookups by type can see only where your application has none of the kind; your own stay as they are. The authentication ownership sets which store the main chain's sign-in (form, MFA password, REST, one-time code, passkey, code sending) reads: with <code>CONTEXA_OWNED</code> (the default) only CONTEXA's own user store, however many <code>UserDetailsService</code> beans your application declares; with <code>HOST_OWNED</code> your application's store.</td></tr>
-    <tr><td>CONTEXA authorization server (OAuth2) auto-configuration</td><td>None</td><td>Available</td></tr>
-    <tr><td>AI decision after the response, decision and audit records</td><td>Yes</td><td>Yes</td></tr>
-    <tr><td>URL policies (made in the admin console)</td><td>The URL policy filter behind your chain applies the policies that name a path to your application's requests on it. Your chain does not need to be connected to <code>CustomDynamicAuthorizationManager</code>. A request no policy decides keeps your chain's decision, and a refusal is <code>401</code> for a request without a signed-in user and <code>403</code> for one with. "Decision when no URL policy applies" is used only where your chain is connected to that manager.</td><td>CONTEXA's main chain evaluates the requests it takes by the dynamic authorization policies and uses "Decision when no URL policy applies" on paths no policy names. On the paths of a chain your application narrowed, the same URL policy filter as under <code>SANDBOX</code> applies.</td></tr>
-    <tr><td>IP control (the console's IP rules)</td><td>Applied ahead of every security chain to the requests the setting <code>contexa.iam.admin.ip-access.url-patterns</code> names (default <code>/*</code>, every path). Without rules it changes nothing, and when the rules cannot be read the request goes through.</td><td>The same</td></tr>
-    <tr><td>Sign-in attempt records</td><td>The sign-in of CONTEXA's administrators follows the account policy (failure count, lock). A failed sign-in of your application's users goes only to the decision records and the count per IP address, and counts or locks no CONTEXA account.</td><td>The same. With <code>CONTEXA_OWNED</code> (the default) your users are CONTEXA accounts too, so their sign-in follows the account policy as well.</td></tr>
-  </tbody>
-</table>
-
-<h2 id="contexa-owned">When CONTEXA provides the sign-in (<code>FULL</code>)</h2>
-<p>This mode (<code>FULL</code>) fits a new application. An application that already has sign-in should check the changes below before choosing it. This section covers what changes for your application, the shape of the default chain, the relation to your existing chain and beans, and how the database is handled.</p>
-<h3 id="full-changes">Before you choose <code>FULL</code>: what changes for your application</h3>
-<p>Under <code>FULL</code> CONTEXA's main chain signs users in and answers every request that no chain ahead of it (such as a chain of yours narrowed with <code>http.securityMatcher(...)</code>) takes, and the security chains Spring Boot would build for your application are not built. Your code is not changed, but some answers are. Compare your clients with the list below. If a client depends on one of these answers, keep the default (<code>SANDBOX</code>). With the default your application keeps its sign-in, and CONTEXA still makes decisions and applies them on every path.</p>
+      mode: SHADOW   # records decisions only, for the first deployment</code></pre>
 <ul>
-  <li><strong>A path without a URL policy needs a sign-in.</strong> A new installation asks for a signed-in user on every path that no URL policy names. An anonymous request on such a path is handled in one of two ways. A request that asks for JSON (<code>Accept</code> with <code>application/json</code>, <code>X-Requested-With: XMLHttpRequest</code>, or a path under <code>/api/</code>) gets <code>401</code>. Any other request is sent to CONTEXA's sign-in page (<code>/mfa/login</code>). This includes <code>/actuator/health</code>, so a health check that calls it without signing in gets <code>401</code> or that redirect. "Decision when no URL policy applies" on the system settings screen chooses what happens on these paths (<a href="../reference/iam/dynamic-authorization.html#how-it-decides">Dynamic authorization</a>).</li>
-  <li><strong>A write needs a CSRF token.</strong> The CONTEXA chain uses Spring Security's CSRF protection. A <code>POST</code>, <code>PUT</code>, <code>PATCH</code> or <code>DELETE</code> request without the token gets <code>403</code> before your controller runs. This also applies where your application answered <code>401</code> (a sign-in with a wrong password, a body it could not read, an anonymous write). With the token, the CSRF check passes. CONTEXA keeps the token in the session and sets no <code>XSRF-TOKEN</code> cookie. CONTEXA's pages carry the token in the <code>_csrf</code>, <code>_csrf_header</code> and <code>_csrf_parameter</code> meta tags. A single-page application (SPA) or API client that wrote without the token must now send it. To exchange the token in a cookie instead, configure it in <code>global()</code> (<a href="../reference/identity/dsl.html#csrf">CSRF in the Identity DSL</a>).</li>
-  <li><strong>CONTEXA's sign-in reads CONTEXA's accounts only (<code>FULL</code> + <code>CONTEXA_OWNED</code>, the default).</strong> CONTEXA's sign-in (form, MFA password, REST, one-time code, passkey) reads only CONTEXA's own user store, however many <code>UserDetailsService</code> beans your application declares (<a href="#existing-beans">Relation to existing beans</a>). Your users cannot sign in until they are CONTEXA accounts. When CONTEXA's provider is the only <code>AuthenticationProvider</code> bean, Spring Security builds the global <code>AuthenticationManager</code> from it. Code of yours that signs users in through that manager (for example a token endpoint such as <code>POST /api/authenticate</code>) then checks CONTEXA's accounts as well. Under <code>FULL</code> with <code>contexa.bridge.ownership: HOST_OWNED</code>, the main chain signs your users in with your application's <code>UserDetailsService</code>.</li>
-  <li><strong>HTTP Basic and Bearer clients are not signed in.</strong> The default chain signs users in with CONTEXA's form, passkey and one-time code. It has no HTTP Basic and no Bearer token authentication, so a client that sends <code>Authorization: Basic …</code>, or a Bearer token your application accepted, is treated as not signed in.</li>
-  <li><strong>The signed-in user is CONTEXA's type.</strong> After a password sign-in through CONTEXA the principal is <code>io.contexa.contexacommon.security.UnifiedCustomUserDetails</code>. Code that casts it to your own user type throws <code>ClassCastException</code>, and a parameter such as <code>@AuthenticationPrincipal MyUser</code> or <code>@AuthenticationPrincipal Jwt</code> receives <code>null</code>.</li>
-  <li><strong>Chains that Spring Boot would build for you are not built.</strong> Spring Boot builds its chains only when the application has no <code>SecurityFilterChain</code> bean, and CONTEXA's chain is such a bean. So these chains do not exist: the default chain (form login and HTTP Basic), Actuator's management chain (which leaves <code>/actuator/health</code> open), and the chains Spring Boot builds from your settings for an OAuth2 resource server, OAuth2 login, SAML2 login and Spring Authorization Server. The endpoints of these chains, such as <code>/.well-known/openid-configuration</code>, <code>/oauth2/jwks</code>, the SAML2 service provider metadata and its assertion consumer service, then answer <code>404</code>, <code>401</code> or <code>403</code>. CONTEXA does not refuse the start for this, and the startup log does not mention it.</li>
+<li>Shadow mode records decisions and learns allow decisions into the behavior baseline, but does not apply decisions to requests. A <code>@Protectable</code> call from a user who is not signed in is refused in shadow mode as well.</li>
+<li>After reviewing the recorded decisions, switch to <code>ENFORCE</code> in the admin console (<code>/contexa/admin/system-settings</code>). The saved value applies without a restart and takes precedence over YAML.</li>
+<li>The operating mode is set separately from the security mode. The behavior of each mode, the review criteria, the switching procedure and the handling of the previous name <code>OBSERVE</code> are in <a href="shadow-mode.html">Starting in Shadow Mode</a>.</li>
 </ul>
-<p>Under <code>FULL</code> the startup log may show these lines:</p>
+
+<h2 id="ownership">Comparison of the two security modes</h2>
+<p>The two modes differ in who is responsible for sign-in and the security chain. Decisions and responses are the same. Some items follow the authentication ownership (<code>HOST_OWNED</code>, <code>CONTEXA_OWNED</code>) instead of the security mode.</p>
+<h3 id="compare-login">Sign-in and security chain</h3>
 <table>
-  <thead><tr><th>Startup log</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>[OAuth2] JWK KeyStore not configured (contexa.auth.oauth2.jwk-key-store-path) - using an ephemeral RSA signing key ...</code> (WARN)</td><td>CONTEXA signs the tokens it issues with a key made at start, so a restart invalidates them. In production, set <code>contexa.auth.oauth2.jwk-key-store-path</code> (<a href="configuration/identity.html#issuer">When CONTEXA issues tokens</a>).</td></tr>
-    <tr><td><code>Global AuthenticationManager configured with an AuthenticationProvider bean. UserDetailsService beans will not be used ...</code> (WARN, Spring Security)</td><td>CONTEXA's authentication provider checks the passwords, not a <code>UserDetailsService</code> of your application.</td></tr>
-    <tr><td><code>You are asking Spring Security to ignore ...StaticResourceRequest$StaticResourceRequestMatcher... This is not recommended ...</code> (WARN, Spring Security)</td><td>CONTEXA leaves Spring Boot's common static resource locations (<code>/css/**</code>, <code>/js/**</code>, <code>/images/**</code>, <code>/webjars/**</code>, favicons) outside the security chain, so anyone can read them, also where your application asked for a sign-in.</td></tr>
-    <tr><td><code>[Contexa] FULL mode with CONTEXA_OWNED: the application declares the user store(s) [...], which Contexa's sign-in does not read: ...</code> (WARN)</td><td>Under <code>FULL</code> + <code>CONTEXA_OWNED</code>, your application declares one or more <code>UserDetailsService</code> beans. CONTEXA's sign-in does not read them (see above).</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th><code>SANDBOX</code> (default)</th><th><code>FULL</code></th></tr></thead>
+<tbody>
+<tr><td>Sign-in, sessions</td><td>Spring Security of the application</td><td>Chain of CONTEXA (form login, passkey, one-time token MFA, sessions)</td></tr>
+<tr><td>Accounts of the application's users</td><td>Store of the application</td><td>CONTEXA accounts with <code>CONTEXA_OWNED</code> (default), the application's <code>UserDetailsService</code> with <code>HOST_OWNED</code></td></tr>
+<tr><td>Chains created by CONTEXA</td><td>The admin console chain. An isolation chain is added when the application has neither a chain nor users.</td><td>The main chain, which handles every request.</td></tr>
+<tr><td>When the application has no chain</td><td>With users, the default security of Spring Boot applies. Without users, the isolation chain applies (no CSRF, CORS or header settings).</td><td>The chain of CONTEXA handles the requests.</td></tr>
+<tr><td>Reading the sign-in (authentication bridge)</td><td>Yes (read-only)</td><td>Yes</td></tr>
+<tr><td>User lookup and authentication provider of CONTEXA</td><td>Not registered for requests of the application. Only the admin console chain uses them, for administrators.</td><td>Registered as beans visible to lookups by type only when the application has none of the same kind (<a href="#existing-beans">Handling of existing beans</a>).</td></tr>
+<tr><td>Auto-configuration of the OAuth2 authorization server</td><td>Disabled</td><td>Enabled</td></tr>
+<tr><td>Admin console <code>/contexa/admin/**</code></td><td>The admin console chain protects it. A CONTEXA administrator sign-in and the ADMIN role are required.</td><td>With <code>HOST_OWNED</code>, the same as <code>SANDBOX</code>. With <code>CONTEXA_OWNED</code> (default), the main chain protects it with dynamic authorization policies and signs in administrators and the application's users together.</td></tr>
+<tr><td>Administrator login page</td><td><code>/contexa/admin/login</code></td><td>With <code>CONTEXA_OWNED</code> (default), <code>/contexa/admin/login</code> leads to the login page of the main chain (<code>/mfa/login</code> by default).</td></tr>
+<tr><td>Paths under <code>/contexa/</code></td><td colspan="2">Reserved for CONTEXA. The admin console, step-up pages, login pages and APIs use them.</td></tr>
+<tr><td>Sign-in attempt records</td><td>The account policy (failure count, lock) applies to administrator sign-ins. A failed sign-in of the application's users is used only for the decision records and the count per IP address.</td><td>The same as <code>SANDBOX</code>. With <code>CONTEXA_OWNED</code> (default), the application's users are CONTEXA accounts as well, so the account policy applies to them.</td></tr>
+<tr><td>Page language of the application<br>(by authentication ownership)</td><td>With <code>HOST_OWNED</code> (default for <code>SANDBOX</code>), the existing language is kept. The language handling of CONTEXA and <code>?lang=</code> apply only to pages under <code>/contexa/</code>.</td><td>With <code>CONTEXA_OWNED</code> (default for <code>FULL</code>), CONTEXA determines the language of the whole application, and <code>?lang=</code> changes it.</td></tr>
+</tbody>
 </table>
-<h3 id="default-chain">The default chain shape</h3>
-<p>When your application declares no <code>PlatformConfig</code> bean, CONTEXA builds a default configuration.</p>
-<ul>
-  <li><strong>Requests:</strong> Every request except static resources (<code>/contexa/css/**</code> and so on) is evaluated by the dynamic authorization policies (<code>CustomDynamicAuthorizationManager</code>).</li>
-  <li><strong>Sign-in:</strong> The chain uses form login, passkey and one-time token (OTT) MFA (one factor, then <code>/</code>), with session state management.</li>
-  <li><strong>Not built under <code>SANDBOX</code>.</strong> Whatever the authentication ownership is, CONTEXA builds no chain for your application's requests from a <code>PlatformConfig</code>, whether it is the default or yours. CONTEXA's chains are the console chain for <code>/contexa/admin/**</code> and, when your application has neither a security chain nor users, the isolation chain (<a href="#ownership">above</a>).</li>
-</ul>
-<p>The reference for the annotation attributes and the configuration of each mode is <a href="../reference/autoconfigure/ai-security.html#full">the <code>@EnableAISecurity</code> reference</a>.</p>
-
-<h3 id="chain-order">Relation to your existing chain</h3>
-<p>A chain of a CONTEXA flow with a path scope (<code>urlPrefix</code>) is registered early (<code>Ordered.HIGHEST_PRECEDENCE</code> + the flow's order), and one that matches every request is registered last (<code>Ordered.LOWEST_PRECEDENCE</code>). The default flow has no path scope, so it matches every request and stands last. Spring Security uses only the first chain that matches a request, and runs no chain after one that takes every request.</p>
-<p>So a chain of yours narrowed with <code>http.securityMatcher(...)</code> to the paths it protects takes those paths ahead of CONTEXA's main chain, and both run. From the release after 0.3.0 a sign-in that still waits for its second factor does not pass such a chain: an API request is answered <code>401</code> (<code>MFA_REQUIRED</code>) and a page request goes to the factor selection, on public pages as well. Signing out still works. When your chain takes every request as well, one of the two would never run, so under <code>FULL</code> CONTEXA refuses to start such an application, and the message names the chain. To keep your chain as your application's main security, use <code>@EnableAISecurity</code> without <code>mode = FULL</code>; otherwise narrow that chain or remove it. When you give the MFA flow a <code>urlPrefix</code>, that flow's chain matches only <code>&lt;urlPrefix&gt;/**</code> requests (<a href="../reference/identity/dsl.html">Identity DSL</a>).</p>
-
-<h3 id="existing-beans">Relation to existing beans</h3>
+<p>CONTEXA uses the browser language when it is Korean or English, and Korean otherwise.</p>
+<h3 id="compare-enforcement">Decisions and policies</h3>
 <table>
-  <thead><tr><th>What your application had</th><th>Under <code>FULL</code></th></tr></thead>
-  <tbody>
-    <tr><td><code>SecurityFilterChain</code></td><td>A chain for every request is not allowed. The start is refused with <code>With mode FULL Contexa's main chain takes every request, and the application declares its own security chain(s) [...] for every request as well.</code> (<a href="#chain-order">Relation to your existing chain</a>). Narrowed with <code>http.securityMatcher(...)</code> to the paths it protects, the chain runs ahead of CONTEXA's main chain. To keep your chain as your application's main security, use <code>@EnableAISecurity</code> without <code>mode = FULL</code>.</td></tr>
-    <tr><td><code>UserDetailsService</code></td><td>Yours stays as it is. CONTEXA registers its own user lookup (CONTEXA database) in both cases. Beside yours it is not visible to lookups by type, so it is not what your code gets when it injects a <code>UserDetailsService</code> by type. The authentication ownership sets the store the main chain signs your users in with. With <code>HOST_OWNED</code> it is your application's <code>UserDetailsService</code>. With <code>CONTEXA_OWNED</code> (the default), CONTEXA's sign-in (form, MFA password, REST, one-time code, passkey, code sending) reads only CONTEXA's lookup, however many <code>UserDetailsService</code> beans your application declares, and your application's users cannot sign in through CONTEXA and are refused as any name nobody holds is (a 401 from the REST sign-in). A WARN at start lists the stores of yours that CONTEXA does not read. The paths that name the user of a token (the resource server's token converter, the account check when a person's token is renewed) use your store when it is the only one or is marked <code>@Primary</code>, and CONTEXA's store otherwise.</td></tr>
-    <tr><td><code>AuthenticationProvider</code></td><td>Yours stays as it is. CONTEXA's authentication provider (<code>CustomAuthenticationProvider</code>) is an <code>AuthenticationProvider</code> bean only when your application has neither a <code>UserDetailsService</code> nor an <code>AuthenticationProvider</code>; otherwise it is not visible to lookups by type and serves only the flows that sign CONTEXA accounts in.</td></tr>
-    <tr><td>CSRF and CORS settings</td><td>Your chain's settings stay as they are. You change the CONTEXA chain's settings with <code>global()</code>.</td></tr>
-    <tr><td><code>spring.security.*</code></td><td>Unchanged. CONTEXA uses <code>contexa.*</code>. Outside it, CONTEXA sets the defaults <code>spring.ai.model.chat</code> and <code>spring.ai.model.embedding</code> from the provider order of <code>contexa.llm.selection.*</code>. 0.3.0 also sets <code>spring.threads.virtual.enabled=true</code>; from the release after 0.3.0 CONTEXA no longer does.</td></tr>
-  </tbody>
+<thead><tr><th>Item</th><th><code>SANDBOX</code> (default)</th><th><code>FULL</code></th></tr></thead>
+<tbody>
+<tr><td>Where stored decisions apply</td><td>On every path after the security chain and all servlet filters of the application, and just before a <code>@Protectable</code> method</td><td>Inside the chain of CONTEXA, and just before a <code>@Protectable</code> method</td></tr>
+<tr><td>Step-up authentication</td><td>Verification-only page <code>/contexa/step-up</code> (passkey, one-time mail code, the application's own re-authentication)</td><td>MFA flow of CONTEXA</td></tr>
+<tr><td>Asynchronous AI decisions, decision records, audit records</td><td colspan="2">Yes</td></tr>
+<tr><td>Agent request gate (call limits, sponsor confirmation, narrowed scope)</td><td colspan="2">Supported (<a href="../reference/agent/controls.html#ownership">agent controls by security mode</a>)</td></tr>
+<tr><td>Method policies with AI security expressions (<code>#ai</code>)</td><td colspan="2">Supported</td></tr>
+<tr><td>Method security (<code>@EnableMethodSecurity</code>)</td><td colspan="2">Not enabled for the whole application. The application's <code>@PreAuthorize</code> is unchanged, and CONTEXA evaluates only the <code>@PreAuthorize</code> on its own classes (admin console controllers). When the application enables method security, the application evaluates the classes of CONTEXA as well.</td></tr>
+<tr><td>URL policies (created in the admin console)</td><td>The URL policy filter, which runs after the chain of the application, applies them to requests on their paths. A request that no policy decides keeps the decision of the application's chain.</td><td>The main chain of CONTEXA evaluates them as dynamic authorization policies. On chains the application limits to certain paths, the same URL policy filter as under <code>SANDBOX</code> applies.</td></tr>
+<tr><td>Setting "Decision when no URL policy applies"</td><td>Used only when the application's chain is connected to <code>CustomDynamicAuthorizationManager</code>. URL policies themselves apply without that connection.</td><td>Used on paths without a policy.</td></tr>
+<tr><td>IP control (IP rules in the admin console)</td><td colspan="2">Applies before every security chain, to requests that match <code>contexa.iam.admin.ip-access.url-patterns</code> (default <code>/*</code>, every path). Requests pass when there are no rules or the rules cannot be read.</td></tr>
+</tbody>
 </table>
+<p>A request refused by a URL policy under <code>SANDBOX</code> receives <code>401</code> when the user is not signed in and <code>403</code> when the user is signed in.</p>
 
-<h3 id="full-datasource">What <code>FULL</code> does on top</h3>
-<p><code>FULL</code> sets the CONTEXA-owned application flag (<code>contexa.datasource.isolation.contexa-owned-application</code>) to <code>true</code> when your application has no database of its own. That means <code>spring.datasource.url</code> is not set, or names the same database as <code>contexa.datasource.url</code>. A value you set yourself always stands. With the flag <code>true</code>:</p>
+<h2 id="contexa-owned">Delegating sign-in to CONTEXA (<code>FULL</code>)</h2>
+<p><code>FULL</code> suits a new application. An application with its own sign-in stays on <code>SANDBOX</code> when one of its clients depends on a response listed below. Under <code>SANDBOX</code>, CONTEXA still creates the decisions and applies them on every path.</p>
+<h3 id="full-changes">Responses that change after switching</h3>
+<p>The main chain of CONTEXA responds to every request that no earlier chain handles. An earlier chain is, for example, a chain the application limits to certain paths with <code>http.securityMatcher(...)</code>. The following responses change even when the application code does not.</p>
+<table>
+<thead><tr><th>Target</th><th>Response that changes</th><th>Required action</th></tr></thead>
+<tbody>
+<tr><td>Paths without a URL policy<br>(including <code>/actuator/health</code>)</td><td>A new installation requires a sign-in. An anonymous JSON request receives <code>401</code>, and any other anonymous request goes to <code>/mfa/login</code>.</td><td>Choose the handling with "Decision when no URL policy applies" in the system settings (<a href="../reference/iam/dynamic-authorization.html#how-it-decides">URL Access Policies</a>).</td></tr>
+<tr><td>Write requests<br>(<code>POST</code>, <code>PUT</code>, <code>PATCH</code>, <code>DELETE</code>)</td><td>Without a CSRF token, the response is <code>403</code> before the controller runs.</td><td>Change SPAs and API clients to send the token.</td></tr>
+<tr><td>Existing user accounts<br>(<code>FULL</code> + <code>CONTEXA_OWNED</code>, default)</td><td>The sign-in of CONTEXA looks up CONTEXA accounts only. Users of the application cannot sign in without a CONTEXA account.</td><td>Set <code>contexa.bridge.ownership: HOST_OWNED</code> to use the accounts of the application.</td></tr>
+<tr><td>HTTP Basic and Bearer token clients</td><td>The default chain has neither method, so these requests are treated as not signed in.</td><td>Use <code>SANDBOX</code> when such clients exist.</td></tr>
+<tr><td>Code that uses the principal</td><td>After a password sign-in the principal is <code>io.contexa.contexacommon.security.UnifiedCustomUserDetails</code>.</td><td>Change code that casts it to the application's own user type, because it throws <code>ClassCastException</code>.</td></tr>
+<tr><td>Chains that Spring Boot created</td><td>They are not created. Their endpoints respond with <code>404</code>, <code>401</code> or <code>403</code>.</td><td>Check the list below for chains in use. The startup log does not mention them.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Detailed conditions for access, CSRF and accounts<small>What counts as a JSON request, token location, global authentication manager</small></summary><div>
 <ul>
-  <li>Unless your application declares a DataSource bean itself, your application's default database connection (<code>dataSource</code>) is the CONTEXA database. The default <code>JdbcTemplate</code> and <code>TransactionTemplate</code>, when your application declares none, use the CONTEXA database too.</li>
-  <li>The capability check becomes <code>FAIL_FAST</code>, so the startup stops when a required part such as the chat model or the vector store is missing (<a href="installation-guide.html#capability">Capability check</a>).</li>
+<li><strong>What counts as a JSON request:</strong> A request with <code>application/json</code> in <code>Accept</code>, with <code>X-Requested-With: XMLHttpRequest</code>, or on a path under <code>/api/</code>. A health check (<code>/actuator/health</code>) called without a sign-in also receives <code>401</code> or is sent to the login page.</li>
+<li><strong>CSRF token:</strong> It is stored in the session, and no <code>XSRF-TOKEN</code> cookie is created. The pages of CONTEXA provide the token in the <code>_csrf</code>, <code>_csrf_header</code> and <code>_csrf_parameter</code> meta tags. To exchange it in a cookie, configure <code>global()</code> (<a href="../reference/identity/dsl.html#csrf">CSRF in the Identity DSL</a>).</li>
+<li><strong>Requests that change from <code>401</code> to <code>403</code>:</strong> A sign-in with a wrong password, an unreadable body and an anonymous write received <code>401</code> from the application. Without a CSRF token they now receive <code>403</code>.</li>
+<li><strong>Global authentication manager:</strong> When the authentication provider of CONTEXA is the only <code>AuthenticationProvider</code> bean, Spring Security builds the global <code>AuthenticationManager</code> from it. Application code that uses this manager, such as a token endpoint <code>POST /api/authenticate</code>, then checks CONTEXA accounts as well.</li>
+<li><strong>Controller parameters:</strong> Parameters such as <code>@AuthenticationPrincipal MyUser</code> and <code>@AuthenticationPrincipal Jwt</code> receive <code>null</code>. An <code>Authorization: Basic …</code> header, or a Bearer token the application accepted, is not used for authentication.</li>
 </ul>
-<p>When <code>spring.datasource.url</code> names a database of your own, your application keeps it under <code>FULL</code>. The flag stays <code>false</code> and your default connection is not replaced. If you set the flag to <code>true</code> yourself anyway, the CONTEXA database serves your application, and the startup log says <code>[Contexa] contexa.datasource.isolation.contexa-owned-application=true: the application's spring.datasource is not used; Contexa's database serves the application.</code> (WARN).</p>
+</div></details>
+<details class="more"><summary>Spring Boot chains that are not created<small>Actuator, OAuth2, SAML2</small></summary><div>
+<p>Spring Boot creates its own chains only when the application has no <code>SecurityFilterChain</code> bean. The chain of CONTEXA is such a bean, so the following chains are not created. CONTEXA does not refuse startup for this reason.</p>
+<ul>
+<li>The default chain (form login, HTTP Basic)</li>
+<li>The management chain of Actuator, which allows <code>/actuator/health</code></li>
+<li>The chains created from application settings for an OAuth2 resource server, OAuth2 login, SAML2 login and Spring Authorization Server</li>
+</ul>
+<p>Affected endpoints include <code>/.well-known/openid-configuration</code>, <code>/oauth2/jwks</code>, and the metadata and assertion consumer service of a SAML2 service provider.</p>
+</div></details>
+<h3 id="full-logs">Startup log under <code>FULL</code></h3>
+<table>
+<thead><tr><th>Log entry (WARN)</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>[OAuth2] JWK KeyStore not configured (contexa.auth.oauth2.jwk-key-store-path) - using an ephemeral RSA signing key ...</code></td><td>Tokens are signed with a key created at startup, so a restart invalidates issued tokens. In production, set <code>contexa.auth.oauth2.jwk-key-store-path</code> (<a href="configuration/identity.html#issuer">token issuance settings</a>).</td></tr>
+<tr><td><code>Global AuthenticationManager configured with an AuthenticationProvider bean. UserDetailsService beans will not be used ...</code></td><td>This entry comes from Spring Security. The authentication provider of CONTEXA checks passwords, not the <code>UserDetailsService</code> of the application.</td></tr>
+<tr><td><code>You are asking Spring Security to ignore ...StaticResourceRequest$StaticResourceRequestMatcher... This is not recommended ...</code></td><td>This entry comes from Spring Security. CONTEXA excludes the static resource locations of Spring Boot (<code>/css/**</code>, <code>/js/**</code>, <code>/images/**</code>, <code>/webjars/**</code>, favicon) from the security chain, so static resources that required a sign-in also become public.</td></tr>
+</tbody>
+</table>
+<p>Entries that refuse startup and the other warnings are in <a href="../reference/autoconfigure/ai-security.html#startup-logs">Startup log entries that require action</a>.</p>
+<h3 id="default-chain">Configuration of the default chain</h3>
+<p>When the application declares no <code>PlatformConfig</code> bean, CONTEXA creates a default chain with form login, passkey, one-time token (OTT) MFA and sessions. Dynamic authorization policies evaluate every request except static resources. The login methods, the permitted paths and the features enabled with it are in <a href="../reference/autoconfigure/ai-security.html#full">Default configuration of <code>FULL</code></a>.</p>
 
-<h2 id="custom-chain">Build the chain yourself (<code>FULL</code>)</h2>
-<p>When you declare a <code>PlatformConfig</code> bean, CONTEXA builds its chain from it instead of from the default configuration. Under <code>FULL</code> the bean's flows become chains whatever the ownership, and outside <code>FULL + CONTEXA_OWNED</code> the flow of CONTEXA's administrators, <code>contexa-admin</code>, is added.</p>
+<h3 id="chain-order">Chains of the application and execution order</h3>
+<p>A chain of the application runs alongside the main chain of CONTEXA when it is limited to certain paths. Spring Security runs only the first chain that matches a request, so the order determines the response.</p>
+<table>
+<thead><tr><th>Chain</th><th>Order</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td>Chain of the application limited to certain paths with <code>http.securityMatcher(...)</code></td><td>Before the main chain of CONTEXA</td><td>It continues to handle those paths.</td></tr>
+<tr><td>Chain of the application that handles every request</td><td>None</td><td>Startup is refused, and the error message names the chain. Limit the chain to certain paths or remove it. To keep it as the main security, use <code>@EnableAISecurity</code> without <code>mode = FULL</code>.</td></tr>
+<tr><td>CONTEXA flow with a path scope (<code>urlPrefix</code>)</td><td>Early (<code>Ordered.HIGHEST_PRECEDENCE</code> + order of the flow)</td><td>It handles only <code>&lt;urlPrefix&gt;/**</code> requests (<a href="../reference/identity/dsl.html">Identity DSL</a>).</td></tr>
+<tr><td>CONTEXA flow without a path scope (default flow)</td><td>Last (<code>Ordered.LOWEST_PRECEDENCE</code>)</td><td>It handles all remaining requests.</td></tr>
+</tbody>
+</table>
+<p>From the release after 0.3.0, a sign-in that has not completed the second factor does not pass a path-limited chain of the application either. This includes public pages. An API request receives <code>401</code> (<code>MFA_REQUIRED</code>), and a page request goes to the page for selecting a verification method. Signing out is allowed.</p>
+
+<h3 id="existing-beans">Handling of existing beans</h3>
+<p>CONTEXA does not replace beans that the application declares. The exception is a chain that handles every request, which cannot be used together with <code>FULL</code>.</p>
+<table>
+<thead><tr><th>Configuration of the application</th><th>Handling under <code>FULL</code></th></tr></thead>
+<tbody>
+<tr><td><code>SecurityFilterChain</code></td><td>Only chains limited to certain paths can be used (<a href="#chain-order">execution order</a>).</td></tr>
+<tr><td><code>UserDetailsService</code></td><td>Kept as it is. The authentication ownership determines which store the sign-in uses.</td></tr>
+<tr><td><code>AuthenticationProvider</code></td><td>Kept as it is. The authentication provider of CONTEXA (<code>CustomAuthenticationProvider</code>) is registered as an <code>AuthenticationProvider</code> bean only when the application has neither a <code>UserDetailsService</code> nor an <code>AuthenticationProvider</code>.</td></tr>
+<tr><td>CSRF and CORS settings</td><td>The settings of the application's chain are kept. Change the settings of the CONTEXA chain with <code>global()</code>.</td></tr>
+<tr><td><code>spring.security.*</code></td><td>Unchanged.</td></tr>
+<tr><td>Other Spring settings</td><td>CONTEXA registers defaults for <code>spring.ai.model.chat</code> and <code>spring.ai.model.embedding</code> from the provider order of <code>contexa.llm.selection.*</code>. 0.3.0 also registers <code>spring.threads.virtual.enabled=true</code>; from the release after 0.3.0 it is not registered.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>User store used for sign-in<small>Authentication ownership, lookup by type, user of a token</small></summary><div>
+<ul>
+<li><strong><code>HOST_OWNED</code>:</strong> The main chain signs users in with the <code>UserDetailsService</code> of the application.</li>
+<li><strong><code>CONTEXA_OWNED</code> (default):</strong> The sign-in of CONTEXA (form, MFA password, REST, one-time code, passkey, code sending) looks up only the store of CONTEXA. The number of <code>UserDetailsService</code> beans in the application does not matter. Users of the application are refused in the same way as a name that does not exist, and the REST sign-in responds with <code>401</code>. A WARN log entry at startup lists the stores that are not looked up.</li>
+<li><strong>Lookup by type:</strong> The user lookup of CONTEXA (CONTEXA database) is always registered. When the application has a <code>UserDetailsService</code>, that of CONTEXA is excluded from lookups by type, so it is never injected into application code. An authentication provider that is not registered as a bean serves only the sign-in flows for CONTEXA accounts.</li>
+<li><strong>User of a token:</strong> The token converter of the resource server and the account check during token renewal use the store of the application when it is the only one or is marked <code>@Primary</code>. Otherwise they use the store of CONTEXA.</li>
+</ul>
+</div></details>
+
+<h3 id="full-datasource">Database handling</h3>
+<p>When the application has its own database, the existing connection is kept under <code>FULL</code> as well. Without one, the CONTEXA-owned application flag (<code>contexa.datasource.isolation.contexa-owned-application</code>) becomes <code>true</code>.</p>
+<table>
+<thead><tr><th>Condition</th><th>Flag</th><th>Default database of the application</th></tr></thead>
+<tbody>
+<tr><td><code>spring.datasource.url</code> names a database of the application</td><td><code>false</code></td><td>The existing connection is kept.</td></tr>
+<tr><td><code>spring.datasource.url</code> is missing or names the same database as <code>contexa.datasource.url</code></td><td><code>true</code></td><td>The database of CONTEXA is used.</td></tr>
+<tr><td>The flag is set explicitly</td><td>The value that is set</td><td>With <code>true</code>, the database of CONTEXA is used even when the application has its own, and a WARN log entry is written.</td></tr>
+</tbody>
+</table>
+<p>With the flag <code>true</code>, the application behaves as follows.</p>
+<ul>
+<li>Unless the application declares a <code>DataSource</code> bean, the default <code>dataSource</code> connects to the database of CONTEXA. The same applies to the default <code>JdbcTemplate</code> and <code>TransactionTemplate</code> when the application declares none.</li>
+<li>The default of the startup diagnostics (<code>AUTO</code>) acts as <code>FAIL_FAST</code>. Startup stops when a required component such as the chat model or the vector store is missing (<a href="installation-guide.html#capability">startup diagnostics</a>).</li>
+</ul>
+<details class="more"><summary>Log entry when the flag is set to <code>true</code> explicitly<small>WARN</small></summary><div>
+<p><code>[Contexa] contexa.datasource.isolation.contexa-owned-application=true: the application's spring.datasource is not used; Contexa's database serves the application.</code></p>
+</div></details>
+
+<h2 id="custom-chain">Custom security chains (<code>FULL</code>)</h2>
+<p>When a <code>PlatformConfig</code> bean is declared, CONTEXA creates the chains from its flows instead of the default configuration. This applies regardless of the authentication ownership. Outside <code>FULL + CONTEXA_OWNED</code>, the flow <code>contexa-admin</code> for CONTEXA administrators is added. Under <code>SANDBOX</code>, no chain is created from this bean.</p>
 
 <h3 id="scenario-rest-only">Example A: REST API only</h3>
 <pre><code class="language-java">@Bean
@@ -202,7 +286,7 @@ public PlatformConfig platformConfig(IdentityDslRegistry&lt;HttpSecurity&gt; reg
         .build();
 }</code></pre>
 
-<h3 id="scenario-existing-form-login">Example B: form login + dynamic authorization</h3>
+<h3 id="scenario-existing-form-login">Example B: form login and dynamic authorization</h3>
 <pre><code class="language-java">@Bean
 public PlatformConfig platformConfig(IdentityDslRegistry&lt;HttpSecurity&gt; registry,
                                      CustomDynamicAuthorizationManager customDynamicAuthorizationManager) throws Exception {
@@ -215,30 +299,33 @@ public PlatformConfig platformConfig(IdentityDslRegistry&lt;HttpSecurity&gt; reg
         .session(Customizer.withDefaults())
         .build();
 }</code></pre>
-<p>CONTEXA registers the session security context repository used for AI trust scores (<code>AISessionSecurityContextRepository</code>) on every flow automatically. You do not put it in <code>global()</code> yourself.</p>
+<p>CONTEXA registers the session security context repository used for AI trust scores (<code>AISessionSecurityContextRepository</code>) on every flow automatically, so it is not added in <code>global()</code>.</p>
 
-<h3 id="scenario-raw-http">Example C: direct access to the Spring Security configuration</h3>
-<p>When the DSL is not enough (custom filters, an <code>AuthenticationEntryPoint</code> and so on), you can reach Spring Security's configuration objects directly. Use <code>rawFormLogin</code> for form login and <code>rawHttp()</code> for the flow's whole <code>HttpSecurity</code>. CONTEXA's configuration (request-time filters and so on) is still applied to each flow.</p>
+<h3 id="scenario-raw-http">Example C: Spring Security configuration objects</h3>
+<p>Configuration that the DSL does not provide, such as a custom filter or an <code>AuthenticationEntryPoint</code>, is set on the Spring Security configuration objects. Use <code>rawFormLogin</code> for the form login and <code>rawHttp()</code> for the <code>HttpSecurity</code> of the whole flow. The request-time filters and the other configuration of CONTEXA still apply to each flow.</p>
 <pre><code class="language-java">.form(form -&gt; form
     .rawFormLogin(formLogin -&gt; formLogin
         .authenticationDetailsSource(customDetailsSource)
         .successHandler(customSuccessHandler)))</code></pre>
-
-<div class="note">
-  <p><strong>For reference: how CONTEXA builds the chains.</strong> CONTEXA calls the same Spring Security methods you would call yourself. The order is as follows.</p>
+<details class="more"><summary>Order in which CONTEXA creates the chains<small>Responsible classes</small></summary><div>
+<p>CONTEXA creates the chains by calling the same Spring Security methods that an application calls directly.</p>
 <ol>
-  <li><code>@EnableAISecurity</code> imports the CONTEXA configuration (<code>AiSecurityImportSelector</code> → <code>AiSecurityConfiguration</code>), which builds the default configuration when your application has no <code>PlatformConfig</code>.</li>
-  <li>CONTEXA creates an <code>HttpSecurity</code> per flow (<code>FlowContextFactory</code>).</li>
-  <li>It applies the Spring Security configuration for each authentication method (<code>formLogin</code>, <code>webAuthn</code>, <code>oneTimeTokenLogin</code>) and the request-time filters (<code>SecurityConfigurerOrchestrator</code>).</li>
-  <li>It registers each chain as a bean (<code>SecurityFilterChainRegistrar</code>).</li>
+<li><code>@EnableAISecurity</code> registers the configuration of CONTEXA (<code>AiSecurityImportSelector</code>, <code>AiSecurityConfiguration</code>). When the application has no <code>PlatformConfig</code>, the default configuration is created.</li>
+<li>A separate <code>HttpSecurity</code> is created for each flow (<code>FlowContextFactory</code>).</li>
+<li>The Spring Security configuration for the authentication method (<code>formLogin</code>, <code>webAuthn</code>, <code>oneTimeTokenLogin</code>) and the request-time filters are applied. <code>SecurityConfigurerOrchestrator</code> is responsible for this step.</li>
+<li>Each chain is registered as a bean (<code>SecurityFilterChainRegistrar</code>).</li>
 </ol>
-</div>
-<p>The whole DSL is in <a href="../reference/identity/dsl.html">Identity DSL</a>, authentication flows in <a href="../reference/identity/authentication.html">Authentication</a>, MFA in <a href="../reference/identity/mfa.html">Adaptive MFA</a>.</p>
+</div></details>
 
-<h2 id="next">Where to go next</h2>
-<ul>
-  <li><a href="shadow-mode.html">Start Safely in Shadow Mode</a></li>
-  <li><a href="../reference/common/bridge.html">Connect your existing sign-in (authentication bridge)</a></li>
-  <li><a href="../reference/agent/overview.html">Agent security</a> · <a href="../reference/architecture/decision-engine.html">Decision engine</a></li>
-  <li><a href="configuration.html">Configuration guide</a></li>
+<h2 id="next">Related documents</h2>
+<ul class="links">
+<li><a href="shadow-mode.html">Starting in Shadow Mode</a><span>Procedure for reviewing decisions and switching to enforcement mode</span></li>
+<li><a href="../reference/autoconfigure/ai-security.html">Enabling CONTEXA and Security Modes</a><span>Selection criteria, requirements and verification of activation</span></li>
+<li><a href="../reference/common/bridge.html">Connecting an Existing Login</a><span>Ways to pass the signed-in user, and the settings</span></li>
+<li><a href="../reference/identity/dsl.html">Identity DSL</a><span>How to configure security chains directly</span></li>
+<li><a href="../reference/identity/authentication.html">Login Methods</a><span>Authentication flows provided by CONTEXA</span></li>
+<li><a href="../reference/identity/mfa.html">Adaptive MFA</a><span>Second factors, pages and policies</span></li>
+<li><a href="../reference/agent/overview.html">Agents as Security Subjects</a><span>Identification and control of AI agent requests</span></li>
+<li><a href="../reference/architecture/decision-engine.html">Decision Engine</a><span>How decisions are created, stored and applied</span></li>
+<li><a href="configuration.html">Settings Guide</a><span>Settings grouped by purpose</span></li>
 </ul>

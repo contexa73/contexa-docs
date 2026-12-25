@@ -1,65 +1,96 @@
 <h1>Sessions and Tokens</h1>
-  <p class="lead">How to choose whether the state after login lives in a server session (<code>.session()</code>) or travels as tokens (JWT, <code>.oauth2()</code>). It covers the settings required to turn it on and how to check it, how to give people sessions and agents tokens, token checks and delegated tokens.</p>
+<p class="lead">This page compares keeping the signed-in user in a server session with passing it as tokens (JWT), and describes how to set up each. It also covers a setup in which users have sessions and AI agents have tokens.</p>
+<div class="learn"><b>What this page covers</b><ul><li>Differences between the session state and the token state, and how to choose</li><li>Requirements, transport, refresh and logout of the token state</li><li>Separate authentication states for users and agents in one application</li></ul></div>
+<div class="note"><b>This page applies to the security mode <code>FULL</code></b><p>With the default security mode <code>SANDBOX</code>, the application's Spring Security handles sessions and tokens, and CONTEXA's authorization server and resource server are not configured. To keep an existing login, see <a href="../common/bridge.html">Connecting an Existing Login</a>.</p></div>
 
-<div class="note">
-  <strong>This is a feature of <code>FULL</code> (its main flow), where CONTEXA handles login.</strong> In the default <code>SANDBOX</code>, your application's Spring Security handles sessions and tokens, and CONTEXA's authorization server and resource server configuration are not built. To keep your application's existing login, see <a href="../common/bridge.html">Connecting Your Existing Login</a>.
-</div>
-
-<div class="note">
-  <strong>Terms on this page.</strong> An <strong>access token</strong> is the proof a logged-in user or application sends when it calls an API, and a <strong>refresh token</strong> is the proof used to get a new access token when it has expired. A <strong>JWT</strong> is a token format that carries a signature, so a server can verify it without storing it. The <strong>authorization server</strong> issues tokens, the <strong>resource server</strong> verifies tokens and protects the API, and a <strong>client</strong> is an application that asks for tokens. A <strong>grant</strong> is a way of getting a token. The <strong>state</strong> is where the login is kept after login. <strong>CSRF</strong> is an attack in which another site forges a request by relying on the browser sending cookies automatically. Terms such as flow and chain are in <a href="dsl.html">Identity DSL</a>.
-</div>
-
-<h2 id="choose">Choosing between sessions and tokens</h2>
-<p>Each flow picks one state after its authentication method (<a href="dsl.html#flows">Choosing methods and states</a>). Each flow can pick differently.</p>
+<h2 id="choose">Comparison of sessions and tokens</h2>
+<p>The authentication state is how the user is kept after login. Choose the session state for pages that the server renders, and the token state for calls from API clients and agents.</p>
+<table>
+<thead><tr><th>Item</th><th>Session state <code>.session()</code></th><th>Token state <code>.oauth2()</code></th></tr></thead>
+<tbody>
+<tr><td>Suitable for</td><td>Server-rendered pages</td><td>SPAs, mobile applications, APIs, agents</td></tr>
+<tr><td>Location</td><td>The servlet container's HTTP session</td><td>Nothing is kept; the token is validated on every request (<code>STATELESS</code>). Authorizations and refresh tokens are stored in the CONTEXA database.</td></tr>
+<tr><td>Required setting</td><td>None</td><td><code>contexa.auth.oauth2.client-secret</code></td></tr>
+<tr><td>CSRF protection<br>(against requests forged through automatic cookies)</td><td>Active, as in Spring's default</td><td>The <code>HEADER</code> transport follows <code>contexa.auth.oauth2-csrf</code> (disabled by default). With the <code>COOKIE</code> transport it is always active.</td></tr>
+<tr><td>Session fixation protection</td><td>The session ID changes at login.</td><td>Not applicable</td></tr>
+<tr><td>Logout</td><td>Invalidates the session, removes the login and the token cookies, and runs CONTEXA's cleanup.</td><td><code>POST /logout</code> invalidates the token's authorization and removes the token cookies. This applies to a server mode that includes the authorization server.</td></tr>
+<tr><td>When the Zero Trust decision is applied</td><td>When the login is read from the session</td><td>Right after token validation (<code>AIOAuth2ZeroTrustFilter</code>)</td></tr>
+</tbody>
+</table>
+<p>Each flow specifies one authentication state after its login method, and flows can use different states (<a href="dsl.html#flows">Identity DSL</a>).</p>
 <pre><code class="language-java">registry
         .form(form -&gt; form.defaultSuccessUrl("/home"))
-        .session(Customizer.withDefaults())       // people: session
+        .session(Customizer.withDefaults())       // users: session
         .rest(rest -&gt; rest.order(50))
         .oauth2(Customizer.withDefaults())        // API clients: tokens
         .build();</code></pre>
-<table>
-  <thead><tr><th>Item</th><th><code>.session()</code></th><th><code>.oauth2()</code></th></tr></thead>
-  <tbody>
-    <tr><td>Where the login lives</td><td>The servlet container's HTTP session. To share sessions across servers, the application sets up Spring Session or similar itself</td><td>Not stored; the token is validated on every request (<code>STATELESS</code>). Authorizations and refresh tokens are kept in the CONTEXA database</td></tr>
-    <tr><td>Fits</td><td>Server-rendered pages</td><td>SPAs, mobile apps, APIs, agents</td></tr>
-    <tr><td>Session fixation protection</td><td>Changes the session ID at login</td><td>Not applicable</td></tr>
-    <tr><td>CSRF</td><td>On, as in Spring's default</td><td><code>HEADER</code> transport follows <code>contexa.auth.oauth2-csrf</code> (off by default); <code>COOKIE</code> transport is always on</td></tr>
-    <tr><td>Logout</td><td>Invalidates the session, clears the login, clears token cookies, CONTEXA cleanup</td><td><code>POST /logout</code>: CONTEXA's logout handler invalidates the token's authorization and clears token cookies (in a mode that includes the authorization server)</td></tr>
-    <tr><td>Where the Zero Trust decision applies</td><td>When the session login repository reads the login</td><td><code>AIOAuth2ZeroTrustFilter</code> right after token validation</td></tr>
-    <tr><td>Required setting</td><td>none</td><td><code>contexa.auth.oauth2.client-secret</code></td></tr>
-  </tbody>
-</table>
-<p>CONTEXA's Redis (distributed mode) is used for the decision store, MFA sessions and session tracking; it does not hold the application's HTTP sessions.</p>
+<div class="note"><b>Sharing sessions across servers</b><p>To share sessions, the application configures Spring Session or a similar solution itself. CONTEXA's Redis (distributed mode) holds the decision store, MFA sessions and session tracking. It does not store the application's HTTP sessions.</p></div>
 
 <h2 id="session">Session state</h2>
-<p>Turned on with <code>.session(Customizer.withDefaults())</code>.</p>
+<p>Enable it with <code>.session(Customizer.withDefaults())</code>. The session ID changes at login (<code>changeSessionId</code>), and the session is invalidated at logout.</p>
+<h3 id="session-id">Change of the session ID and the CSRF token</h3>
+<p>Login changes both the session ID and the CSRF token. A page that signs in with REST and stays open must read the CSRF token again before its next request.</p>
+<details class="more"><summary>Scope and exceptions of the session ID change<small>Time of the change in MFA, other session fixation policies</small></summary><div>
 <ul>
-  <li>Changes the session ID at login (<code>changeSessionId</code>), unless <code>sessionManagement(...)</code> in global or in the flow option sets another session fixation policy (such as <code>sessionFixation(fixation -&gt; fixation.none())</code>), which is then used. This holds for every login that ends in a session: form, REST, one-time code, passkey, and MFA (when the factors are completed, or at the primary login when no factor is required). Login also replaces the CSRF token, so a page that logs in with REST and stays open reads the token again before its next request.</li>
-  <li>The logout address is <code>/logout</code>; for an MFA flow with a prefix it is <code>&lt;prefix&gt;/logout</code>. The address is fixed: a <code>logoutUrl(...)</code> written in global or in the flow option <code>logout(...)</code> is not used, because the request-time access control and the MFA-in-progress access control let a restricted session through to exactly this address.</li>
-  <li>Logout invalidates the session and clears the login, and CONTEXA's logout handler (<code>CompositeLogoutHandler</code>, bean <code>contexaCompositeLogoutHandler</code>) does CONTEXA's cleanup and clears token cookies. From the release after 0.3.0, when an administrator is signed in to the admin console in the same browser session, logout removes only the application's login and changes the session ID, and the console login stays; 0.3.0 ended the whole session.</li>
-  <li>After logout: an MFA flow with a prefix goes to <code>&lt;prefix&gt;/mfa/login</code>; every other session flow goes to <code>/contexa/admin/login</code>. These are defaults: a <code>logoutSuccessUrl(...)</code> or <code>logoutSuccessHandler(...)</code> written in global or in the flow option <code>logout(...)</code> is used instead.</li>
+<li><strong>Scope:</strong> Every login that is kept in a session. This includes form, REST, one-time code, passkey and MFA.</li>
+<li><strong>Time of the change in MFA:</strong> When all factors are completed. When no factor is required, it is the completion of the primary login.</li>
+<li><strong>Exception:</strong> When <code>sessionManagement(...)</code> in the <code>global</code> settings or in the flow option specifies another session fixation policy, that policy applies. An example is <code>sessionFixation(fixation -&gt; fixation.none())</code>.</li>
 </ul>
-<p>The configurer passed to <code>.session(...)</code> has no options to change. Session settings such as the number of concurrent sessions go in the flow option <code>sessionManagement(...)</code>.</p>
+</div></details>
+<h3 id="session-limit">Limit of concurrent sessions</h3>
+<p>Session settings are specified in the flow option <code>sessionManagement(...)</code>. The configurer passed to <code>.session(...)</code> has no options to change.</p>
 <pre><code class="language-java">registry
         .form(form -&gt; form.sessionManagement(session -&gt; session.maximumSessions(1)))
         .session(Customizer.withDefaults())
         .build();</code></pre>
-<p>The limit applies to every login that ends in a session, whichever method logged the user in. With <code>maxSessionsPreventsLogin(true)</code>, a login over the limit is refused as a failed login (a REST login and the MFA primary login answer 401; a form login moves to its failure address) and is not counted as a wrong password.</p>
-<h3 id="session-verify">Checking it</h3>
 <ul>
-  <li>The session cookie value changes between before and after login.</li>
-  <li>After <code>POST /logout</code> the session ends and the browser moves to the address above.</li>
+<li>The limit applies to every login that is kept in a session, whatever the login method.</li>
+<li>With <code>maxSessionsPreventsLogin(true)</code>, a login over the limit is refused as a failed login. A REST login and the primary login of MFA respond with 401, and a form login redirects to its failure address.</li>
+<li>This refusal is not counted as a wrong password.</li>
+</ul>
+<h3 id="session-logout">Logout</h3>
+<table>
+<thead><tr><th>Item</th><th>MFA flow with a prefix</th><th>Other session flows</th></tr></thead>
+<tbody>
+<tr><td>Logout address (fixed)</td><td><code>&lt;prefix&gt;/logout</code></td><td><code>/logout</code></td></tr>
+<tr><td>Address after logout (default)</td><td><code>&lt;prefix&gt;/mfa/login</code></td><td><code>/contexa/admin/login</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Changing the address after logout:</strong> Specify <code>logoutSuccessUrl(...)</code> or <code>logoutSuccessHandler(...)</code> in the global settings or in the flow option <code>logout(...)</code>.</li>
+<li><strong>Logout address:</strong> A <code>logoutUrl(...)</code> setting has no effect. The request-time access control and the MFA-in-progress access control allow a restricted session to reach exactly this address only.</li>
+<li><strong>Admin console login:</strong> From the release after 0.3.0, when the same browser session also has an admin console login, only the application's login is removed and the session ID changes. The console login stays. 0.3.0 ends the whole session.</li>
+<li><strong>Cleanup:</strong> CONTEXA's logout handler (<code>CompositeLogoutHandler</code>, bean name <code>contexaCompositeLogoutHandler</code>) runs CONTEXA's cleanup and removes the token cookies.</li>
+</ul>
+<h3 id="session-verify">Verifying the behavior</h3>
+<ul>
+<li>The session cookie value differs before and after login.</li>
+<li>After <code>POST /logout</code>, the session ends and the browser is redirected to the address in the table above.</li>
 </ul>
 
 <h2 id="oauth2">Token state (OAuth2)</h2>
-<p>Turned on with <code>.oauth2(Customizer.withDefaults())</code>. CONTEXA configures Spring Authorization Server and a Spring resource server in that chain.</p>
-<h3 id="oauth2-required">What it needs</h3>
+<p>Enable it with <code>.oauth2(Customizer.withDefaults())</code>. In that chain, CONTEXA configures an authorization server that issues tokens (Spring Authorization Server) and a resource server that validates them.</p>
 <ul>
-  <li><strong>Conditions:</strong> <code>FULL</code> (whatever the ownership), the CONTEXA database (the <code>contexaJdbcTemplate</code> and <code>contexaTransactionTemplate</code> beans), and Spring Authorization Server on the class path.</li>
-  <li><strong><code>contexa.auth.oauth2.client-secret</code>:</strong> required when there is at least one token flow and the server mode includes the authorization server (default <code>COMBINED</code>). When empty, startup fails. The old default value (<code>173f8245-…</code>) is refused, and startup also fails when a client already stored in the database has a secret that does not match this value. Keep the same value across restarts.</li>
-  <li><strong>Signing key store:</strong> without <code>contexa.auth.oauth2.jwk-key-store-path</code>, tokens are signed with a temporary RSA key that changes at every start, so a restart invalidates every existing token (a warning is logged at startup). The path is looked up on the class path; for a file, prefix <code>file:</code>. The key store format is PKCS12, and a missing file makes startup fail.</li>
+<li><strong>Access token:</strong> The token sent with an API call. It is a signed JWT, so a server can validate it without storing it.</li>
+<li><strong>Refresh token:</strong> The token used to obtain a new access token when the previous one has expired.</li>
+<li><strong>Client:</strong> An application that requests tokens from the authorization server. A way of obtaining a token is called a grant.</li>
 </ul>
-<pre><code class="language-yaml">contexa:
+<h3 id="oauth2-required">Requirements</h3>
+<p>All of the following environment and settings are required.</p>
+<ul>
+<li>The security mode <code>FULL</code> (whatever the authentication ownership)</li>
+<li>The CONTEXA database (the <code>contexaJdbcTemplate</code> and <code>contexaTransactionTemplate</code> beans)</li>
+<li>Spring Authorization Server on the class path</li>
+</ul>
+<table>
+<thead><tr><th>Setting item</th><th>Condition</th><th>When it is not met</th></tr></thead>
+<tbody>
+<tr><td>Client secret<br><code>contexa.auth.oauth2.client-secret</code></td><td>Required when there is at least one token flow and the server mode includes the authorization server (default <code>COMBINED</code>). Keep the same value across restarts.</td><td>Startup fails when the value is empty, is the previous default (<code>173f8245-…</code>), or differs from the secret of the client stored in the database.</td></tr>
+<tr><td>Signing key store<br><code>contexa.auth.oauth2.jwk-key-store-path</code></td><td>PKCS12 format. The path is looked up on the class path; for a file, add the prefix <code>file:</code>.</td><td>Without a path, tokens are signed with a temporary RSA key that changes at every startup, and a warning is logged. When the specified file is missing, startup fails.</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>Specify a signing key store in production</b><p>With a temporary key, a restart invalidates every existing token. The key store is also required when several servers run.</p></div>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   datasource:
     url: jdbc:postgresql://localhost:5432/contexa
     username: contexa
@@ -74,65 +105,97 @@
       jwk-key-store-password: change-me
       jwk-key-alias: contexa
       jwk-key-password: change-me</code></pre>
-<h3 id="oauth2-applied">What is attached automatically</h3>
-<ul>
-  <li><strong>Resource server:</strong> JWT validation, CONTEXA's token converter, 401 and 403 handlers, stateless (<code>STATELESS</code>).</li>
-  <li><strong>Authorization server:</strong> <code>OAuth2AuthorizationService</code>, <code>RegisteredClientRepository</code>, the token endpoint, OIDC, and a grant that gives tokens to a logged-in user (<a href="#authenticated-user-grant">below</a>).</li>
-  <li><strong>Server mode</strong> <code>contexa.auth.oauth2-server-mode</code>: <code>RESOURCE_SERVER</code> (validate only), <code>AUTHORIZATION_SERVER</code> (issue only), <code>COMBINED</code> (both, default). A login flow in the token state needs the issuing side: with <code>RESOURCE_SERVER</code> such a flow stops startup. Use <code>COMBINED</code> (or <code>AUTHORIZATION_SERVER</code>) where the application logs people in, or give those flows the session state. With <code>AUTHORIZATION_SERVER</code> the login succeeds and the next requests are anonymous, since nothing validates the token.</li>
-  <li>When the application defines one <code>OAuth2TokenGenerator</code> bean, that bean issues the tokens after CONTEXA's token checks. When it defines one <code>BearerTokenResolver</code> bean, CONTEXA uses it as it is.</li>
-  <li><strong>Logout</strong> (in a mode that includes the authorization server): <code>POST /logout</code>; from the release after 0.3.0 it is <code>&lt;prefix&gt;/logout</code> for an MFA flow with a prefix. An API request is answered 200 with <code>status</code> <code>LOGGED_OUT</code>; a plain browser submission moves to the login page of the flow (an MFA flow's own, a form flow's login page, the login address of a REST or passkey flow, otherwise <code>contexa.auth.urls.single.form-login-page</code>). In 0.3.0 every flow without MFA moved to <code>contexa.auth.urls.primary.form-login-page</code>. A <code>logoutSuccessUrl(...)</code> or <code>logoutSuccessHandler(...)</code> written in global or in <code>logout(...)</code> is not used in the token state; to change the answer, define a <code>LogoutSuccessHandler</code> bean named <code>contexaOauth2LogoutSuccessHandler</code>.</li>
-</ul>
-<h3 id="transport">Token transport</h3>
-<table>
-  <thead><tr><th><code>contexa.auth.token-transport-type</code></th><th>Access token</th><th>Refresh token</th><th>Fits</th></tr></thead>
-  <tbody>
-    <tr><td><code>HEADER</code> (default)</td><td>Response body → the request's <code>Authorization</code> header</td><td>Response body</td><td>SPAs, mobile apps, APIs</td></tr>
-    <tr><td><code>COOKIE</code></td><td>Cookie <code>accessToken</code></td><td>Cookie <code>refreshToken</code></td><td>Server-rendered pages. CSRF is always on, and filters that read and refresh cookie tokens are attached</td></tr>
-    <tr><td><code>HEADER_COOKIE</code></td><td>Response body → header</td><td>Cookie <code>refreshToken</code></td><td>When the refresh token should be hidden from scripts</td></tr>
-  </tbody>
-</table>
-<div class="note warn">
-  <strong>Use the <code>COOKIE</code> transport for server-rendered pages.</strong> With the <code>HEADER</code> or <code>HEADER_COOKIE</code> transport and in-memory token storage (<code>contexa.auth.token-persistence: memory</code>, default), the browser's page navigations carry no access token, so pages after login look logged out. CONTEXA reports this combination with a warning log at startup.
-</div>
-<h3 id="authenticated-user-grant">Tokens after login</h3>
-<p>There is a grant, <code>urn:ietf:params:oauth:grant-type:authenticated-user</code>, that gives tokens to a user who finished a login: form, REST, one-time code, passkey or MFA. When a login succeeds, CONTEXA requests this grant with its internal client inside the same application, receives the tokens and puts them in the success response. It is configured when the <code>contexaTransactionTemplate</code> bean exists. From the release after 0.3.0, under <code>HOST_OWNED</code> the user is read from your application's <code>UserDetailsService</code>, and an account that is disabled, locked or expired gets no token; 0.3.0 always read the user from the CONTEXA database, so a user known only to your application got no token.</p>
-<figure class="dia">
-  <figcaption><strong>The authenticated-user grant</strong>The steps that issue tokens to a user who finished login.</figcaption>
-  <ol class="flow">
-    <li class="request"><b>Login finished</b><span>Form, REST, one-time code, passkey or MFA</span></li>
-    <li><b>Check the client · look up the user</b><span>A registered client; the user with roles and permissions</span></li>
-    <li><b>Decide the scope · create the access token (JWT)</b><span>Within the scopes registered for the client</span></li>
-    <li><b>Refresh token</b><span>Only when the client has the <code>refresh_token</code> grant</span></li>
-    <li class="store"><b>Store the authorization</b><span>In the CONTEXA database, inside a transaction</span></li>
-  </ol>
-</figure>
-<h3 id="oauth2-verify">Checking it</h3>
+<h3 id="oauth2-verify">Verifying the behavior</h3>
+<p>Obtain tokens with a REST login.</p>
 <pre><code class="language-http">POST /api/login
 Content-Type: application/json
 
 {"username": "alice", "password": "s3cret"}</code></pre>
-<p>Send the response's <code>accessToken</code> as <code>Authorization: Bearer …</code> and the protected API answers; without it you get 401. Refresh is <code>POST /api/refresh</code> (<code>contexa.auth.internal.refresh-uri</code>); for an MFA flow with a prefix it is <code>&lt;prefix&gt;/api/refresh</code>.</p>
-<p>Every refresh answers a new refresh token, and the old one is no longer accepted. From the release after 0.3.0, sending a refresh token that was already renewed also revokes the current refresh and access tokens of that login, and the user logs in again; 0.3.0 only refused the old token. So keep the refresh token of the last answer and send one refresh at a time. From the release after 0.3.0, with the <code>COOKIE</code> transport, browser tabs that refresh within 3 seconds of each other receive the same answer.</p>
-
-<h2 id="request-scope">People on sessions, agents on tokens (request scope)</h2>
-<p>One application can let people use a session flow while agents and API clients call with tokens. By default a token flow's chain takes every request the flow covers (all requests, or those under its <code>urlPrefix</code>). With the request scope <code>TOKEN_REQUESTS</code> it takes only requests that belong to tokens and passes the rest to the next flow.</p>
-<figure class="dia">
-  <figcaption><strong>Splitting by request scope</strong>Put the token flow before the session flow (smaller order).</figcaption>
-  <ol class="flow">
-    <li class="request"><b>Request</b></li>
-    <li><small>order 50</small><b>Token flow (<code>TOKEN_REQUESTS</code>)</b><span>Handled here when it carries an access token or is a token or authentication address</span></li>
-    <li class="host"><small>order 100</small><b>Session flow</b><span>Remaining requests (people's pages)</span></li>
-  </ol>
-</figure>
-<p>Requests a <code>TOKEN_REQUESTS</code> flow takes:</p>
+<p>With the <code>accessToken</code> of the response sent as <code>Authorization: Bearer …</code>, the protected API responds normally. Without it, the response is 401.</p>
+<h3 id="transport">Token transport</h3>
+<p>Select it with <code>contexa.auth.token-transport-type</code>. Use <code>COOKIE</code> for server-rendered pages.</p>
+<table>
+<thead><tr><th>Value</th><th>Access token</th><th>Refresh token</th><th>Suitable for</th></tr></thead>
+<tbody>
+<tr><td><code>HEADER</code> (default)</td><td>Received in the response body, sent in the <code>Authorization</code> header of requests</td><td>Response body</td><td>SPAs, mobile applications, APIs</td></tr>
+<tr><td><code>COOKIE</code></td><td>Cookie <code>accessToken</code></td><td>Cookie <code>refreshToken</code></td><td>Server-rendered pages. CSRF protection is always active, and filters that read and refresh the cookie tokens are added.</td></tr>
+<tr><td><code>HEADER_COOKIE</code></td><td>Received in the response body, sent in the header</td><td>Cookie <code>refreshToken</code></td><td>When scripts must not read the refresh token</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>A combination that shows pages as signed out</b><p>With the <code>HEADER</code> or <code>HEADER_COOKIE</code> transport and tokens kept in memory (<code>contexa.auth.token-persistence: memory</code>, default), the browser sends no access token when it navigates between pages. Pages after login therefore appear signed out. CONTEXA logs a warning about this combination at startup.</p></div>
+<h3 id="refresh">Token refresh</h3>
+<p>Refresh with <code>POST /api/refresh</code> (<code>contexa.auth.internal.refresh-uri</code>). For an MFA flow with a prefix, the address is <code>&lt;prefix&gt;/api/refresh</code>.</p>
 <ul>
-  <li>Requests carrying an access token the way the chain reads it: the <code>Authorization: Bearer</code> header, or with the <code>COOKIE</code> transport the access token cookie (or the application's <code>BearerTokenResolver</code> bean when it defines one). A malformed token also comes here and is refused with 401. From the release after 0.3.0 a request with an <code>Authorization: DPoP</code> header comes here too.</li>
-  <li>CORS preflight requests announcing an <code>Authorization</code> header.</li>
-  <li>From the release after 0.3.0, requests for the protected resource metadata (<code>/.well-known/oauth-protected-resource</code> and below).</li>
-  <li>The chain's authorization server endpoints (token, JWK set, introspection, revocation, metadata, OIDC) and the refresh address.</li>
-  <li>The flow's authentication addresses (login processing path, one-time code and passkey endpoints, an MFA flow's pages and endpoints) and its <code>urlPrefix</code>.</li>
-  <li>Requests added with <code>tokenScopeRequests(...)</code>, for example a metadata path clients read before they hold a token.</li>
+<li><strong>Replacement of the refresh token:</strong> Every refresh issues a new refresh token, and the previous one is refused. The client keeps the refresh token of the last response and sends refresh requests one at a time.</li>
+<li><strong>Reuse detection:</strong> From the release after 0.3.0, sending a refresh token that was already used also invalidates the current refresh token and access token of that login. The user must sign in again. 0.3.0 refuses the previous token only.</li>
+<li><strong>Concurrent refreshes:</strong> From the release after 0.3.0, with the <code>COOKIE</code> transport, browser tabs that refresh within 3 seconds of each other receive the same response.</li>
 </ul>
+<h3 id="oauth2-logout">Logout</h3>
+<p>Log out with <code>POST /logout</code>. From the release after 0.3.0, the address for an MFA flow with a prefix is <code>&lt;prefix&gt;/logout</code>. This applies to a server mode that includes the authorization server.</p>
+<ul>
+<li><strong>API requests:</strong> The response is 200 with <code>status</code> set to <code>LOGGED_OUT</code>.</li>
+<li><strong>Requests that the browser submits directly:</strong> The browser is redirected to the login page of the flow.</li>
+<li><strong>Changing the response:</strong> Define a <code>LogoutSuccessHandler</code> bean named <code>contexaOauth2LogoutSuccessHandler</code>. In the token state, a <code>logoutSuccessUrl(...)</code> or <code>logoutSuccessHandler(...)</code> in the global settings or in <code>logout(...)</code> has no effect.</li>
+</ul>
+<details class="more"><summary>Page after logout<small>Address per flow and the difference in 0.3.0</small></summary><div>
+<table>
+<thead><tr><th>Flow</th><th>Page</th></tr></thead>
+<tbody>
+<tr><td>MFA</td><td>The login page of the flow</td></tr>
+<tr><td>Form</td><td>The login page</td></tr>
+<tr><td>REST, passkey</td><td>The login address</td></tr>
+<tr><td>Other flows</td><td><code>contexa.auth.urls.single.form-login-page</code></td></tr>
+</tbody>
+</table>
+<p>In 0.3.0, every flow without MFA redirects to <code>contexa.auth.urls.primary.form-login-page</code>.</p>
+</div></details>
+<h3 id="oauth2-applied">Scope of the automatic configuration (server mode)</h3>
+<p><code>contexa.auth.oauth2-server-mode</code> selects whether the authorization server and the resource server are configured. An application that provides login uses the default <code>COMBINED</code>.</p>
+<table>
+<thead><tr><th>Server mode</th><th>Scope</th><th>Login flows in the token state</th></tr></thead>
+<tbody>
+<tr><td><code>COMBINED</code> (default)</td><td>Issue and validate</td><td>They work normally.</td></tr>
+<tr><td><code>AUTHORIZATION_SERVER</code></td><td>Issue</td><td>The login succeeds, but the next request is anonymous because nothing validates the token.</td></tr>
+<tr><td><code>RESOURCE_SERVER</code></td><td>Validate</td><td>Startup fails. Change those flows to the session state or use another server mode.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Configured items and how to replace them<small>Resource server, authorization server, <code>OAuth2TokenGenerator</code> and <code>BearerTokenResolver</code> beans</small></summary><div>
+<ul>
+<li><strong>Resource server:</strong> JWT validation, CONTEXA's token converter, handlers for 401 and 403, and the policy that creates no session (<code>STATELESS</code>).</li>
+<li><strong>Authorization server:</strong> <code>OAuth2AuthorizationService</code>, <code>RegisteredClientRepository</code>, the token endpoint, OIDC, and a grant that issues tokens to a signed-in user.</li>
+<li>When the application defines one <code>OAuth2TokenGenerator</code> bean, that bean issues the tokens after CONTEXA's token checks.</li>
+<li>When the application defines one <code>BearerTokenResolver</code> bean, CONTEXA uses that bean as it is.</li>
+</ul>
+</div></details>
+<h3 id="authenticated-user-grant">Token issue after login</h3>
+<p>When a login succeeds, CONTEXA issues tokens and includes them in the success response. This applies to form, REST, one-time code, passkey and MFA logins.</p>
+<div class="note warn"><b>In 0.3.0, a user who exists only in the application receives no token</b><p>0.3.0 always looks up the user in the CONTEXA database. From the release after 0.3.0, under <code>HOST_OWNED</code> the user is looked up in the application's <code>UserDetailsService</code>, and an account that is disabled, locked or expired receives no token.</p></div>
+<details class="more"><summary>How tokens are issued<small>Steps, grant name, configuration condition</small></summary><div>
+<figure class="dia">
+<figcaption><strong>How tokens are issued</strong>Inside the application, CONTEXA's internal client requests the tokens with a dedicated grant.</figcaption>
+<ol class="flow">
+<li class="request"><b>Login completed</b><span>Form, REST, one-time code, passkey, MFA</span></li>
+<li><b>Client check and user lookup</b><span>Confirms that the client is registered and looks up the user's roles and permissions.</span></li>
+<li><b>Scope selection and access token (JWT) creation</b><span>The scope stays within the scopes registered for the client.</span></li>
+<li><b>Refresh token creation</b><span>Only when the client has the <code>refresh_token</code> grant.</span></li>
+<li class="store"><b>Authorization storage</b><span>Stored in the CONTEXA database inside a transaction.</span></li>
+</ol>
+</figure>
+<ul>
+<li><strong>Grant:</strong> Its name is <code>urn:ietf:params:oauth:grant-type:authenticated-user</code>. It is configured when the <code>contexaTransactionTemplate</code> bean exists.</li>
+</ul>
+</div></details>
+
+<h2 id="request-scope">Separate authentication states for users and agents</h2>
+<p>With the request scope <code>TOKEN_REQUESTS</code>, a token flow handles only requests that relate to tokens and passes the rest to the next flow. In one application, users can then work with sessions while agents and API clients use tokens.</p>
+<figure class="dia">
+<figcaption><strong>Handling by request scope</strong>Place the token flow before the session flow (smaller <code>order</code>).</figcaption>
+<ol class="flow">
+<li class="request"><b>Request</b></li>
+<li><small>order 50</small><b>Token flow (<code>TOKEN_REQUESTS</code>)</b><span>Handles requests that carry an access token or go to a token or authentication address.</span></li>
+<li class="host"><small>order 100</small><b>Session flow</b><span>Handles the remaining requests (pages for users).</span></li>
+</ol>
+</figure>
 <pre><code class="language-java">registry
         .rest(rest -&gt; rest
                 .loginProcessingUrl("/api/agent/login")
@@ -141,17 +204,45 @@ Content-Type: application/json
         .form(form -&gt; form.defaultSuccessUrl("/home"))
         .session(Customizer.withDefaults())
         .build();</code></pre>
+<p>Without a request scope, the chain of a token flow handles every request of the flow. That means all requests, or the requests under its <code>urlPrefix</code>.</p>
+<h3 id="token-requests">Requests that the token flow handles</h3>
+<table>
+<thead><tr><th>Request</th><th>Condition</th></tr></thead>
+<tbody>
+<tr><td>Requests with an access token</td><td>Recognized by the <code>Authorization: Bearer</code> header, or by the access token cookie with the <code>COOKIE</code> transport. When the application defines a <code>BearerTokenResolver</code> bean, that bean is used.</td></tr>
+<tr><td>Malformed tokens</td><td>The token flow handles them and refuses them with 401.</td></tr>
+<tr><td>Requests with an <code>Authorization: DPoP</code> header <em class="since">After 0.3.0</em></td><td>The token flow handles them.</td></tr>
+<tr><td>CORS preflight requests</td><td>When they announce an <code>Authorization</code> header.</td></tr>
+<tr><td>Protected resource metadata <em class="since">After 0.3.0</em></td><td><code>/.well-known/oauth-protected-resource</code> and the addresses below it.</td></tr>
+<tr><td>Authorization server endpoints</td><td>The token, JWK set, introspection, revocation, metadata and OIDC addresses of the chain, and the refresh address.</td></tr>
+<tr><td>Authentication addresses of the flow</td><td>The login processing path, one-time code and passkey endpoints, the pages and endpoints of an MFA flow, and <code>urlPrefix</code>.</td></tr>
+<tr><td>Requests that you add</td><td>Specify them with <code>tokenScopeRequests(...)</code>. An example is a metadata path that clients read before they receive a token.</td></tr>
+</tbody>
+</table>
+<h3 id="request-scope-notes">Configuration notes</h3>
 <ul>
-  <li>Flows with the same order follow the order they are written in. A flow after a flow that takes every request receives none, and CONTEXA logs an error at startup.</li>
-  <li>Without <code>urlPrefix</code> all MFA flows share the same addresses, so give a token-scoped MFA flow its own prefix.</li>
-  <li>The request scope sets the chain's request matcher, so do not set a matcher with <code>rawHttp</code>; add paths with <code>tokenScopeRequests(...)</code>.</li>
-  <li>Log out of a token-scoped flow with the access token attached. A logout without a token goes to the session flow, except at the <code>&lt;prefix&gt;/logout</code> of an MFA flow with a prefix.</li>
+<li><strong>Order of flows:</strong> Flows with the same <code>order</code> follow the order in which they are written. A flow placed after a flow that handles every request receives none, and CONTEXA logs an error at startup.</li>
+<li><strong>MFA flows:</strong> Without <code>urlPrefix</code>, all MFA flows share the same addresses. Give an MFA flow that handles only token requests its own prefix.</li>
+<li><strong>Request matcher:</strong> The request scope determines the request matcher of the chain, so do not set a matcher with <code>rawHttp</code>. Add paths with <code>tokenScopeRequests(...)</code>.</li>
+<li><strong>Logout:</strong> Send the request with the access token. A logout request without a token is handled by the session flow. The <code>&lt;prefix&gt;/logout</code> address of an MFA flow with a prefix is an exception.</li>
 </ul>
 
-<h2 id="token-checks">Token checks and decisions</h2>
-<p>CONTEXA's resource server checks every access token with Spring validators before CONTEXA reads the request: signature, lifetime, issuer (<code>contexa.auth.oauth2.issuer-validation-enabled</code>, on by default), and the audience (<code>aud</code>) when <code>contexa.auth.oauth2.audiences</code> is set. CONTEXA's authorization server names the ID of the client a token was issued to as the audience, so list the clients whose tokens this application accepts. From the release after 0.3.0, <code>contexa.auth.oauth2.allowed-token-types</code> (empty by default) accepts only tokens whose <code>typ</code> header is one of the listed values, <code>at+jwt</code> for example. A token that fails these checks is refused with 401, and no CONTEXA filter or decision runs for that request.</p>
-<p>A CONTEXA decision never adds authorities. ALLOW keeps the token's authorities; CHALLENGE, BLOCK and ESCALATE remove the original authorities and leave only the decision's marker authority (<a href="zero-trust-filters.html#authorities">How authorities change</a>). To tie an operation to a scope, use a Spring rule such as <code>hasAuthority("SCOPE_reports.write")</code>; a token without that scope is refused whatever the decision.</p>
-<p>If the application validates tokens with its own resource server, put the same checks on its decoder.</p>
+<h2 id="token-checks">Token validation and decisions</h2>
+<p>CONTEXA's resource server validates every access token with Spring validators before CONTEXA reads the request. A token that fails is refused with 401, and no CONTEXA filter or decision runs for that request.</p>
+<table>
+<thead><tr><th>Check</th><th>Setting</th><th>Default behavior</th></tr></thead>
+<tbody>
+<tr><td>Signature, lifetime</td><td>None</td><td>Always checked.</td></tr>
+<tr><td>Issuer (<code>iss</code>)</td><td><code>contexa.auth.oauth2.issuer-validation-enabled</code></td><td>Enabled</td></tr>
+<tr><td>Audience (<code>aud</code>)</td><td><code>contexa.auth.oauth2.audiences</code></td><td>Checked only when it is set. CONTEXA's authorization server records the ID of the client that received the token as the audience, so specify the IDs of the clients to accept.</td></tr>
+<tr><td>Token type (<code>typ</code> header) <em class="since">After 0.3.0</em></td><td><code>contexa.auth.oauth2.allowed-token-types</code></td><td>Empty by default. When it is set, only tokens with a listed value, such as <code>at+jwt</code>, are accepted.</td></tr>
+</tbody>
+</table>
+<h3 id="token-authorities">Decisions and token authorities</h3>
+<p>A CONTEXA decision never adds authorities. Allow keeps the authorities of the token. Step-up, block and hold for review remove the original authorities and leave only the marker authority of the decision (<a href="zero-trust-filters.html#authorities">Authority changes</a>).</p>
+<p>To limit an operation to a token scope, use a Spring rule such as <code>hasAuthority("SCOPE_reports.write")</code>. A token without that scope is refused whatever the decision.</p>
+<details class="more" id="host-decoder"><summary>With the application's own resource server<small>Example that applies the same checks to the decoder</small></summary><div>
+<p>When the application validates tokens with its own resource server, apply the same checks to its decoder.</p>
 <pre><code class="language-java">@Bean
 JwtDecoder jwtDecoder() {
     NimbusJwtDecoder decoder = NimbusJwtDecoder.withIssuerLocation("https://idp.example.com").build();
@@ -160,38 +251,68 @@ JwtDecoder jwtDecoder() {
             new JwtAudienceValidator("https://api.example.com")));
     return decoder;
 }</code></pre>
+</div></details>
 
 <h2 id="token-exchange">Delegated tokens (token exchange)</h2>
-<p>An agent working for a person gets a token that names both: the person as <code>sub</code> and the agent as the actor (<code>act</code>, RFC 8693). Turn this grant on with <code>contexa.auth.oauth2.token-exchange-enabled: true</code>. It is off by default, and while off the token endpoint refuses every client's exchange request with <code>unsupported_grant_type</code>.</p>
-<p>Register the agent's client in Spring's <code>RegisteredClientRepository</code> bean with the <code>client_credentials</code> and <code>urn:ietf:params:oauth:grant-type:token-exchange</code> grants and the scopes the agent may receive, and register the agent with that client ID (<a href="../agent/overview.html#register">Registering an agent</a>). The agent then presents its own token as the actor token and exchanges the person's token.</p>
+<p>An agent that acts for a user uses a token that names both the delegator and the agent. The delegator is in <code>sub</code>, and the agent is in the actor claim (<code>act</code>, RFC 8693).</p>
+<figure class="dia">
+<figcaption><strong>Issue of a delegated token</strong>The agent sends its own token together with the delegator's token.</figcaption>
+<ol class="msgs">
+<li><b class="request">Agent</b><b>Authorization server</b><span>Requests its own access token with the <code>client_credentials</code> grant.</span></li>
+<li><b class="request">Agent</b><b>Authorization server</b><span>Requests the exchange with the delegator's token (<code>subject_token</code>) and its own token (<code>actor_token</code>).</span></li>
+<li><b>Authorization server</b><b class="request">Agent</b><span>Issues a token whose <code>sub</code> is the delegator and whose <code>act.sub</code> is the agent.</span></li>
+</ol>
+</figure>
+<h3 id="exchange-setup">Setup and request</h3>
+<ol>
+<li>Enable the grant with <code>contexa.auth.oauth2.token-exchange-enabled: true</code>. It is disabled by default, and the token endpoint then refuses every client's exchange request with <code>unsupported_grant_type</code>.</li>
+<li>Register the agent's client in Spring's <code>RegisteredClientRepository</code> bean. Specify the grants <code>client_credentials</code> and <code>urn:ietf:params:oauth:grant-type:token-exchange</code>, and the scopes that the agent may receive.</li>
+<li>Register the agent with the same client ID (<a href="../agent/overview.html#register">Registering an agent</a>).</li>
+<li>The agent exchanges the token with the following request.</li>
+</ol>
 <pre><code class="language-http">POST /oauth2/token
 Authorization: Basic (the agent client's credentials)
 Content-Type: application/x-www-form-urlencoded
 
 grant_type=urn:ietf:params:oauth:grant-type:token-exchange
-&amp;subject_token=(the person's access token)
+&amp;subject_token=(the delegator's access token)
 &amp;subject_token_type=urn:ietf:params:oauth:token-type:access_token
 &amp;actor_token=(the agent's own access token)
 &amp;actor_token_type=urn:ietf:params:oauth:token-type:access_token
 &amp;scope=reports.read</code></pre>
+<h3 id="exchange-rules">Exchange conditions and the issued token</h3>
 <ul>
-  <li>Both tokens must have been issued by this authorization server and still be valid. If the person's token has <code>may_act</code>, only the actor named there can exchange it.</li>
-  <li>The scope is the requested scope and must be within both the scopes registered for the agent client and the scopes of the person's token.</li>
-  <li>The issued token has <code>sub</code> = the person, <code>act.sub</code> = the agent client and <code>client_id</code> = the agent client. The resource server authenticates the request as the person (the person's authorities and the token's scopes), and every decision records the registered agent acting for that person.</li>
-  <li>Every token CONTEXA issues is made by Spring Authorization Server's token generator, which adds the token exchange <code>act</code> and the <code>cnf</code> binding of DPoP and mTLS clients before CONTEXA's claims (<code>client_id</code>, login facts, roles). So a token request with a DPoP proof receives a sender-bound token (<code>token_type</code> <code>DPoP</code>). When you define your own <code>OAuth2TokenGenerator</code> bean, that bean must add <code>act</code> and <code>cnf</code> itself; CONTEXA adds its own claims to a JWT that bean signed with the authorization server's key.</li>
+<li><strong>Token conditions:</strong> Both tokens must have been issued by this authorization server and still be valid. When the delegator's token has <code>may_act</code>, only the actor named there can exchange it.</li>
+<li><strong>Scope:</strong> The requested scope is issued. It must be within both the scopes registered for the agent client and the scopes of the delegator's token.</li>
+<li><strong>Claims:</strong> <code>sub</code> is the delegator. <code>act.sub</code> and <code>client_id</code> are the agent client.</li>
+<li><strong>Authentication and decisions:</strong> The resource server authenticates the request as the delegator and applies the delegator's authorities and the scopes of the token. Each decision records the registered agent that acts for the delegator.</li>
 </ul>
+<details class="more"><summary>Token generator and DPoP or mTLS binding<small>Order in which <code>act</code> and <code>cnf</code> are added, your own generator</small></summary><div>
+<ul>
+<li>Spring Authorization Server's token generator creates the tokens that CONTEXA issues. It first adds <code>act</code> for a token exchange and the <code>cnf</code> binding of DPoP and mTLS clients. CONTEXA's claims (<code>client_id</code>, login facts, roles) follow.</li>
+<li>A token request with a DPoP proof receives a token bound to the requesting client (<code>token_type</code> <code>DPoP</code>).</li>
+<li>When you define your own <code>OAuth2TokenGenerator</code> bean, that bean must add <code>act</code> and <code>cnf</code>. CONTEXA adds its claims to a JWT that the bean signed with the authorization server's key.</li>
+</ul>
+</div></details>
 
-<h2 id="settings">Settings you often change</h2>
+<h2 id="settings">Key settings</h2>
 <table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning · when to change</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.auth.oauth2.client-secret</code></td><td>none</td><td>Required when there is a token flow. Keep the same value across restarts</td></tr>
-    <tr><td><code>contexa.auth.oauth2.jwk-key-store-path</code></td><td>none</td><td>Token signing key store. Required for production and for several servers</td></tr>
-    <tr><td><code>contexa.auth.token-transport-type</code></td><td><code>HEADER</code></td><td>Token transport. <code>COOKIE</code> for server-rendered pages</td></tr>
-    <tr><td><code>contexa.auth.oauth2-server-mode</code></td><td><code>COMBINED</code></td><td>When this application only issues or only validates tokens</td></tr>
-    <tr><td><code>contexa.auth.oauth2.token-exchange-enabled</code></td><td><code>false</code></td><td>To turn on the agent's delegated token exchange</td></tr>
-    <tr><td><code>contexa.auth.oauth2.refresh-token-reuse-detection-enabled</code></td><td><code>true</code></td><td>From the release after 0.3.0. <code>false</code> when a reused refresh token should only be refused and the login kept</td></tr>
-    <tr><td><code>contexa.auth.oauth2.issuer-uri</code></td><td><code>http://localhost:9000</code></td><td>The issuer (<code>iss</code>) address of the tokens. Change it to the address other systems know when they check the issuer of these tokens</td></tr>
-  </tbody>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.auth.oauth2.client-secret</code></td><td>None</td><td>The secret that CONTEXA's internal OAuth2 client uses to request tokens.</td><td>Required when there is a token flow. Keep the same value across restarts.</td></tr>
+<tr><td><code>contexa.auth.oauth2.jwk-key-store-path</code></td><td>None</td><td>The path of the key store that signs tokens.</td><td>Required in production and with several servers.</td></tr>
+<tr><td><code>contexa.auth.oauth2.issuer-uri</code></td><td><code>http://localhost:9000</code></td><td>The issuer (<code>iss</code>) address recorded in tokens.</td><td>When another system checks the issuer, change it to the address registered there.</td></tr>
+<tr><td><code>contexa.auth.token-transport-type</code></td><td><code>HEADER</code></td><td>Selects how tokens are transported. The values are <code>HEADER</code>, <code>COOKIE</code> and <code>HEADER_COOKIE</code>.</td><td>Specify <code>COOKIE</code> for server-rendered pages.</td></tr>
+<tr><td><code>contexa.auth.oauth2-server-mode</code></td><td><code>COMBINED</code></td><td>Selects whether the authorization server and the resource server are configured. <code>COMBINED</code> issues and validates, <code>AUTHORIZATION_SERVER</code> issues, and <code>RESOURCE_SERVER</code> validates.</td><td>When the application only issues or only validates tokens.</td></tr>
+<tr><td><code>contexa.auth.oauth2.token-exchange-enabled</code></td><td><code>false</code></td><td>Whether the token exchange grant, which issues delegated tokens, is enabled. With <code>false</code>, every exchange request is refused.</td><td>Set it to <code>true</code> when agents use delegated tokens.</td></tr>
+<tr><td><code>contexa.auth.oauth2.refresh-token-reuse-detection-enabled</code> <em class="since">After 0.3.0</em></td><td><code>true</code></td><td>Whether refresh token reuse detection is enabled. With <code>false</code>, only the reused refresh token is refused and the login is kept.</td><td>When the login must be kept even if reuse is detected.</td></tr>
+</tbody>
 </table>
-<p>All settings, including token lifetimes, cookies, issuer and audiences, are in <a href="../../install/configuration/identity.html">Authentication and sign-in settings</a>.</p>
+<p>All settings, including token lifetimes, cookies, issuer and audiences, are listed in <a href="../../install/configuration/identity.html">Authentication and Login Settings</a>.</p>
+
+<h2 id="summary">Summary</h2>
+<ul>
+<li>Use the session state for server-rendered pages, and the token state for API clients and agents.</li>
+<li>The token state requires a client secret. In production, also specify a signing key store.</li>
+<li>To use both states, place the token flow first and set its request scope to <code>TOKEN_REQUESTS</code>.</li>
+</ul>

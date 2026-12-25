@@ -1,339 +1,119 @@
 <h1>운영 모드와 판정 조정</h1>
-  <p class="lead">CONTEXA가 AI 판정을 만들고 요청에 적용하는 방식을 정하는 설정입니다. 대부분의 앱은 운영 모드(<code>contexa.security.zerotrust.mode</code>) 하나만 정하면 됩니다. 나머지 설정은 기본값으로 동작하며, 분석이 느리거나 처리량이 부족할 때처럼 문제가 나타날 때 해당 절에서 조정합니다. 판정이 만들어지고 적용되는 과정은 <a href="../../reference/architecture/decision-engine.html">판정 엔진</a>과 <a href="../../reference/identity/zero-trust-filters.html">요청 시점 적용</a>에 있습니다.</p>
+<p class="lead">AI 판정을 생성하고 요청에 적용하는 방식을 지정하는 설정입니다. 대부분의 애플리케이션은 운영 모드 하나만 지정하며, 나머지는 분석 지연처럼 해당 상황이 발생할 때 조정합니다.</p>
 
-<h2 id="overview">먼저 정할 것과 나중에 조정할 것</h2>
-<p>이 페이지의 설정에는 모두 기본값이 있으므로 반드시 적어야 하는 설정은 없습니다. 먼저 정할 것은 도입 단계에 맞는 운영 모드 하나입니다. 모드를 적지 않으면 적용 모드(<code>ENFORCE</code>)로 동작하므로, 처음 도입하는 앱은 관찰 모드(<code>SHADOW</code>)를 직접 지정합니다. 판정을 만들려면 채팅 모델과 벡터 저장소가 연결되어 있어야 합니다(<a href="../index.html#requirements">준비물</a>). 모델을 연결하는 설정은 <a href="ai.html">AI 모델 연결</a>에 있습니다.</p>
-<p>나머지 설정은 운영 중에 아래와 같은 증상이 나타날 때 조정합니다. 표는 상황별로 볼 절을 안내합니다.</p>
+<h2 id="overview">상황별 설정 선택</h2>
+<p>모든 설정에 기본값이 있으므로 필수 설정은 없습니다. 먼저 도입 단계에 맞는 운영 모드를 지정하고, 다음 상황에 해당하면 연결된 절의 설정을 조정합니다.</p>
 <table>
-  <thead><tr><th>구분</th><th>이런 때</th><th>조정하는 설정</th><th>볼 절</th></tr></thead>
-  <tbody>
-    <tr><td>먼저 정할 것</td><td>도입 단계에 맞춰 판정을 만들지, 만든 판정을 요청에 적용할지 정할 때</td><td>운영 모드(<code>contexa.security.zerotrust.mode</code>)</td><td><a href="#mode">운영 모드 고르기</a> · <a href="#mode-console">관리 화면에서 바꾸기</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>AI 모델의 응답이 느려 분석이 시간 초과로 끝날 때</td><td>1차 · 2차 분석의 시간 제한</td><td><a href="#timeouts">판정 시간 제한</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>동시 요청이 많아 분석 대기열이 가득 차거나, AI 공급자의 호출 한도에 걸릴 때</td><td>분석 대기열 · 스레드, 공급자 호출 속도 조절</td><td><a href="#throughput">처리량과 대기열</a> · <a href="#provider-throttle">AI 공급자 호출 속도 조절</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>2차 분석도 정하지 못한 요청을 더 엄격하게 처리하려 할 때</td><td>대체 대응</td><td><a href="#escalate">판정을 정하지 못할 때</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>위험한 상황에서 모델이 허용 같은 약한 대응을 내지 못하도록 하한을 두려 할 때</td><td>최소 대응 규칙</td><td><a href="#minimum-action">최소 대응 규칙</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>행위 기준선이 너무 늦게 또는 너무 일찍 자리 잡거나, 보관 기간이 조직의 정책과 다를 때</td><td>행위 기준선 학습</td><td><a href="#baseline">행위 기준선 학습</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>프롬프트 버전을 설정 파일로 고정하거나, 프롬프트가 길어 비용과 시간이 클 때</td><td>판정 프롬프트</td><td><a href="#prompt">판정 프롬프트 조정</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>앱 앞에 부하 분산기나 게이트웨이가 있을 때</td><td>믿을 프록시</td><td><a href="#trusted-proxies">클라이언트 IP와 믿을 프록시</a></td></tr>
-    <tr><td>상황에 따라 바꿀 것</td><td>IdP 등 다른 시스템이 보내는 위험 신호를 받으려 할 때</td><td>외부 위험 신호 수신</td><td><a href="#risk-signals">외부 위험 신호 받기</a></td></tr>
-    <tr><td>거의 바꾸지 않는 것</td><td>추가 인증(MFA) 시작 잠금, 세션 · 로그아웃 추적, 위협 점수 초기값을 바꿀 때</td><td>요청 시점 적용</td><td><a href="#request-time">요청 시점 적용 조정</a></td></tr>
-    <tr><td>거의 바꾸지 않는 것</td><td>한 요청이 같은 <code>@Protectable</code> 메서드를 두 번 이상 부를 때</td><td><code>@Protectable</code> 메서드의 재진입 시간</td><td><a href="#protectable"><code>@Protectable</code> 메서드</a></td></tr>
-    <tr><td>거의 바꾸지 않는 것</td><td>세션 쿠키나 헤더의 이름을 바꿨을 때</td><td>세션 식별자 이름</td><td><a href="#session-id">세션 식별자 이름</a></td></tr>
-  </tbody>
+<thead><tr><th>상황</th><th>조정하는 설정</th><th>절</th></tr></thead>
+<tbody>
+<tr><td><b>도입 단계에 맞춰 판정의 생성과 적용 여부를 지정(우선 결정)</b></td><td>운영 모드 <code>contexa.security.zerotrust.mode</code></td><td><a href="#mode">운영 모드 지정</a>, <a href="#mode-console">관리 콘솔에서 변경</a></td></tr>
+<tr><td>판정이 유지되는 시간을 변경</td><td>판정의 유효 시간</td><td><a href="#validity">판정의 유효 시간</a></td></tr>
+<tr><td>AI 모델의 응답이 느려 분석이 시간 초과로 종료</td><td>1차, 2차 분석의 시간 제한</td><td><a href="#timeouts">판정 시간 제한</a></td></tr>
+<tr><td>동시 요청이 많아 분석 대기열이 가득 참</td><td>분석 대기열과 스레드</td><td><a href="#throughput">처리량과 대기열</a></td></tr>
+<tr><td>호출이 AI 공급자의 한도를 초과</td><td>공급자 호출 속도 제한</td><td><a href="#provider-throttle">AI 공급자 호출 속도 제한</a></td></tr>
+<tr><td>2차 분석도 결정하지 못한 요청을 더 엄격하게 처리</td><td>대체 대응</td><td><a href="#escalate">판정 미확정 시의 대체 대응</a></td></tr>
+<tr><td>위험한 상황에서 모델이 허용처럼 약한 대응을 선택하지 못하도록 하한을 지정</td><td>최소 대응 규칙</td><td><a href="#minimum-action">최소 대응 규칙</a></td></tr>
+<tr><td>행위 기준선이 너무 늦거나 빠르게 확정되거나, 보관 기간이 조직의 정책과 다름</td><td>행위 기준선 학습</td><td><a href="#baseline">행위 기준선 학습</a></td></tr>
+<tr><td>프롬프트 버전을 설정 파일로 고정하거나, 긴 프롬프트의 비용과 시간을 절감</td><td>판정 프롬프트</td><td><a href="#prompt">판정 프롬프트 조정</a></td></tr>
+<tr><td>애플리케이션 앞에 로드 밸런서나 게이트웨이가 있음</td><td>신뢰할 프록시</td><td><a href="#trusted-proxies">클라이언트 IP와 신뢰할 프록시</a></td></tr>
+<tr><td>IdP 등 다른 시스템이 전송하는 위험 신호를 수신</td><td>외부 위험 신호 수신</td><td><a href="#risk-signals">외부 위험 신호 수신</a></td></tr>
+<tr><td>추가 인증(MFA) 시작 잠금, 세션과 로그아웃 추적, 위협 점수 초기값을 변경(드묾)</td><td>저장된 판정의 적용</td><td><a href="#request-time">저장된 판정의 적용 조정</a></td></tr>
+<tr><td>한 요청이 같은 <code>@Protectable</code> 메서드를 두 번 이상 호출(드묾)</td><td>재진입 확인 시간</td><td><a href="#protectable"><code>@Protectable</code> 메서드</a></td></tr>
+<tr><td>세션 쿠키나 헤더의 이름을 변경(드묾)</td><td>세션 식별자 이름</td><td><a href="#session-id">세션 식별자 이름</a></td></tr>
+</tbody>
 </table>
+<p>판정을 생성하려면 채팅 모델과 벡터 저장소가 연결되어 있어야 합니다(<a href="../index.html#requirements">설치 개요의 요구 사항</a>). 모델을 연결하는 설정은 <a href="ai.html">AI 모델 연결</a>에 있습니다.</p>
 
-<h3 id="flow">판정이 만들어지는 순서와 설정 절</h3>
-<p>판정 하나는 아래 순서로 만들어지고 적용됩니다. 요청 시점 적용은 요청이 들어올 때 CONTEXA의 필터가 그 사용자에게 저장된 판정을 확인해, 추가 인증 요구 · 차단 · 검토 보류 응답으로 바꾸는 단계입니다.</p>
+<h3 id="flow">판정 처리 순서와 관련 절</h3>
 <figure class="dia">
-  <figcaption><strong>판정이 지나는 순서와 설정 절</strong>꼬리표는 이 페이지의 절 이름입니다. 1~2는 요청 시점에, 3~7은 기본(비동기) 메서드에서 응답이 나간 뒤에 일어납니다.</figcaption>
-  <ol class="flow">
-    <li class="request"><small><a href="#request-time">요청 시점 적용</a></small><b>1. 저장된 판정을 요청에 적용</b><span>추가 인증 요구 · 차단 · 검토 보류 응답, 세션 식별</span></li>
-    <li><small><a href="#mode">운영 모드</a></small><b>2. 분석할지 결정</b><span>끔이면 여기서 끝나고, 관찰 · 적용이면 분석으로 넘어갑니다</span></li>
-    <li><small><a href="#throughput">처리량</a></small><b>3. 분석 대기열과 스레드</b></li>
-    <li class="model"><small><a href="#timeouts">시간 제한</a> · <a href="#prompt">프롬프트</a></small><b>4. 1차 분석, 정하지 못하면 2차 분석</b><span>2차에서도 정하지 못하면 <a href="#escalate">대체 대응</a></span></li>
-    <li><small><a href="#minimum-action">최소 대응 규칙</a></small><b>5. 모델이 낸 대응 검사</b></li>
-    <li class="store"><small><a href="#mode">운영 모드</a></small><b>6. 판정 저장, 다음 요청부터 적용</b><span>관찰 모드는 전용 기억에만 남기고 적용하지 않습니다</span></li>
-    <li><small><a href="#baseline">행위 기준선 학습</a></small><b>7. 학습</b><span>허용 판정만(적용 모드는 실제로 적용된 판정)</span></li>
-  </ol>
+<figcaption><strong>판정이 생성되어 적용되는 순서</strong>상자 위의 링크는 해당 단계를 조정하는 절입니다. 1~2단계는 요청 시점에, 3~7단계는 기본(비동기) 메서드에서 응답을 전송한 후 실행합니다.</figcaption>
+<ol class="flow num">
+<li class="request"><small><a href="#request-time">저장된 판정의 적용</a></small><b>저장된 판정 확인</b><span>추가 인증 요구, 차단, 검토 보류로 응답하고 세션을 식별</span></li>
+<li><small><a href="#mode">운영 모드</a></small><b>분석 여부 결정</b><span>비활성이면 종료, 관찰 모드와 적용 모드이면 분석 진행</span></li>
+<li><small><a href="#throughput">처리량과 대기열</a></small><b>분석 대기열과 스레드</b></li>
+<li class="model"><small><a href="#timeouts">시간 제한</a>, <a href="#prompt">프롬프트</a></small><b>1차 분석, 결정하지 못하면 2차 분석</b><span>2차 분석도 결정하지 못하면 <a href="#escalate">대체 대응</a> 적용</span></li>
+<li><small><a href="#minimum-action">최소 대응 규칙</a></small><b>모델이 선택한 대응 검사</b></li>
+<li class="store"><small><a href="#mode">운영 모드</a></small><b>판정 저장, 다음 요청부터 적용</b><span>관찰 모드는 전용 저장 영역에만 보관하고 적용하지 않음</span></li>
+<li><small><a href="#baseline">행위 기준선 학습</a></small><b>학습</b><span>허용 판정만 학습. 적용 모드에서는 실제로 적용된 판정만 해당</span></li>
+</ol>
 </figure>
+<p>전체 과정은 <a href="../../reference/architecture/decision-engine.html">판정 엔진</a>과 <a href="../../reference/identity/zero-trust-filters.html">저장된 판정의 적용</a>에서 설명합니다.</p>
 
-<h2 id="mode">운영 모드 고르기</h2>
-<p>운영 모드(<code>contexa.security.zerotrust.mode</code>)는 CONTEXA가 AI 모델로 판정을 만들지, 만든 판정을 실제 요청에 적용할지를 정합니다. 판정(Decision)은 AI가 한 사용자의 요청을 분석해 내리는 결론으로, 허용(ALLOW) · 추가 인증(CHALLENGE) · 검토 보류(ESCALATE) · 차단(BLOCK) 중 하나입니다. 처음 도입할 때는 관찰 모드(<code>SHADOW</code>)로 시작해 판정을 확인한 뒤 적용 모드(<code>ENFORCE</code>)로 올립니다. 세 모드의 동작 차이와 올리는 절차는 <a href="../shadow-mode.html">관찰 모드로 안전하게 시작하기</a>에 있으며, 이 절은 표로 요약합니다.</p>
-<table>
-  <thead><tr><th>모드</th><th>AI 분석</th><th>판정 저장 · 적용</th><th>학습</th><th>쓰는 때</th></tr></thead>
-  <tbody>
-    <tr><td><code>DISABLED</code>(끔)</td><td>하지 않음</td><td>하지 않음</td><td>하지 않음</td><td>AI 판정을 쓰지 않을 때</td></tr>
-    <tr><td><code>OBSERVE</code>(옛 이름)</td><td colspan="3">옛 설정을 위해 받아들이는 이름입니다. 코드가 <code>DISABLED</code>로 읽고, 시작할 때 경고 로그를 남깁니다.</td><td>—</td></tr>
-    <tr><td><code>SHADOW</code>(관찰)</td><td>함</td><td>판정 기록 · 감사 기록과 관찰 모드 전용 기억에 판정을 남깁니다. 요청을 막거나 응답을 바꾸지 않습니다</td><td>허용 판정만</td><td>도입 첫 단계에서 판정의 품질을 확인할 때</td></tr>
-    <tr><td><code>ENFORCE</code>(적용, 기본)</td><td>함</td><td>판정을 저장하고 같은 사용자의 다음 요청부터 적용합니다</td><td>실제로 적용된 허용 판정만</td><td>운영 환경</td></tr>
-  </tbody>
-</table>
-<p>정확히는 AI 분석은 <code>enabled</code>가 켜져 있고 모드가 <code>SHADOW</code> 또는 <code>ENFORCE</code>일 때 실행되고, 판정 저장과 적용은 <code>enabled</code>가 켜져 있고 모드가 <code>ENFORCE</code>일 때만 실행됩니다.</p>
-<ul>
-  <li><strong>관찰 모드 전용 기억</strong>은 관찰 모드가 만든 판정을 적용용 저장소와 따로 보관하는 곳입니다. 같은 사용자의 다음 요청에 AI를 다시 부르지 않으려고 쓰며, 어떤 요청도 막지 않습니다.</li>
-  <li><strong>관찰 모드에서도 요청 안에서 분석을 기다리는 경우가 있습니다.</strong> 즉시 판정 메서드(<code>@Protectable(sync = true)</code>)는 그 요청 안에서 분석 결과를 기다립니다. 0.3.0 다음 배포부터는 요청 안에서 판정하는 고위험 메서드(<a href="#protectable"><code>escalate-high-risk-async-to-sync</code></a>)도 기다립니다. 결과가 허용이 아니어도 막지 않고 진행합니다. 판정 기록이 없는 AI 에이전트의 요청은 관찰 모드에서 기다리지 않습니다.</li>
-  <li><strong>관찰 모드에서도 거부되는 호출이 있습니다.</strong> 로그인하지 않았거나 익명인 사용자가 <code>@Protectable</code> 메서드를 호출하면 <code>SHADOW</code>와 <code>ENFORCE</code>에서는 CONTEXA가 거부합니다. <code>DISABLED</code>에서는 거부하지 않으므로, 모드를 <code>DISABLED</code>에서 <code>SHADOW</code>로 바꾸면 이런 호출이 처음으로 거부될 수 있습니다(<a href="../shadow-mode.html#shadow-behavior">관찰 모드에서 실제로 일어나는 일</a>).</li>
-  <li><strong><code>contexa.security.zerotrust.enabled: false</code>는 <code>DISABLED</code>보다 넓게 끕니다.</strong> AI 분석을 하지 않는 데 더해, CONTEXA가 만든 로그인 체인의 세 단계(로그인 맥락에 판정 적용, 세션 추적, 강제 로그아웃 등으로 무효화된 세션 거부)도 멈춥니다.</li>
-  <li>결과를 보는 곳, <code>ENFORCE</code>로 넘기기 전에 확인할 기준, 되돌리는 방법은 <a href="../shadow-mode.html#where-to-look">결과 확인 위치</a> · <a href="../shadow-mode.html#go-enforce"><code>ENFORCE</code>로 넘기기</a> · <a href="../shadow-mode.html#rollback">되돌리기</a>에 있습니다.</li>
-</ul>
-<pre><code class="language-yaml">contexa:
+<h2 id="mode">운영 모드 지정</h2>
+<p>기본값은 적용 모드(<code>ENFORCE</code>)입니다. 최초 도입 시에는 관찰 모드(<code>SHADOW</code>)를 지정하여 판정을 확인한 후 <code>ENFORCE</code>로 전환합니다. 전환 절차는 <a href="../shadow-mode.html">관찰 모드로 도입 시작</a>에 있습니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   security:
     zerotrust:
-      mode: SHADOW     # 지켜본 뒤 ENFORCE로</code></pre>
+      mode: SHADOW     # 판정을 확인한 후 ENFORCE로 전환</code></pre>
+<p>판정은 AI가 한 사용자의 요청을 분석한 결과이며 허용(ALLOW), 추가 인증(CHALLENGE), 검토 보류(ESCALATE), 차단(BLOCK) 중 하나입니다.</p>
 <table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.zerotrust.enabled</code></td><td><code>true</code></td><td>AI 판정 기능 전체를 켭니다. <code>false</code>이면 AI 분석과 로그인 맥락에 대한 판정 적용이 멈춥니다(위 설명 참고)</td><td>CONTEXA의 판정을 통째로 멈춰야 할 때(<code>mode: DISABLED</code>보다 넓게 꺼집니다)</td></tr>
-    <tr><td><code>contexa.security.zerotrust.mode</code></td><td><code>ENFORCE</code></td><td>운영 모드입니다. 허용 값은 <code>DISABLED</code> · <code>OBSERVE</code> · <code>SHADOW</code> · <code>ENFORCE</code>이며, <code>OBSERVE</code>는 옛 이름이라 <code>DISABLED</code>와 같게 읽습니다. 관리 화면에 저장한 값이 있으면 그 값이 이깁니다</td><td>도입 단계에 맞춰 바꿉니다(처음에는 <code>SHADOW</code>, 확인한 뒤 <code>ENFORCE</code>)</td></tr>
-    <tr><td><code>contexa.security.zerotrust.allow-validity</code></td><td><code>15m</code></td><td>허용(ALLOW) 판정이 유효한 시간입니다. 이 시간 안에는 같은 세션 · IP · 브라우저에서 들어오는 비동기 요청을 새로 분석하지 않고 그 허용을 씁니다. 셋 중 하나라도 바뀌면 바로 분석하고, 즉시 판정(<code>sync</code>) 메서드는 매번 판정합니다. 운영 환경에서는 10~20분을 권하며, 범위 밖의 값도 그대로 쓰되 시작할 때 한 번 알립니다. 0 이하의 값은 기본값으로 읽습니다</td><td>허용을 더 짧게 또는 길게 유지해야 할 때(시험 환경에서는 짧게)</td></tr>
-    <tr><td><code>contexa.security.zerotrust.challenge-validity</code></td><td><code>30m</code></td><td>추가 인증(CHALLENGE) 판정이 유효한 시간입니다. 0 이하의 값은 기본값으로 읽고 오류 로그를 남깁니다</td><td>추가 인증을 더 짧게 또는 길게 유지해야 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.escalate-validity</code></td><td><code>5m</code></td><td>검토 보류(ESCALATE) 판정이 유효한 시간입니다. 0 이하의 값은 기본값으로 읽고 오류 로그를 남깁니다</td><td>검토 보류를 더 짧게 또는 길게 유지해야 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.technical-challenge-validity</code></td><td><code>60s</code></td><td>공급자 장애나 호출 시간 초과처럼 모델이 판정하지 못해 정해진 추가 인증이 유효한 시간입니다. 사용자에 대해 알아낸 것이 없으므로 더 짧습니다. 0 이하의 값은 기본값으로 읽고 오류 로그를 남깁니다</td><td>드물게</td></tr>
-  </tbody>
+<thead><tr><th>모드</th><th>AI 분석</th><th>판정의 저장과 적용</th><th>학습</th><th>사용 시점</th></tr></thead>
+<tbody>
+<tr><td><code>DISABLED</code><br>비활성</td><td>미수행</td><td>미수행</td><td>미수행</td><td>AI 판정을 사용하지 않는 경우</td></tr>
+<tr><td><code>SHADOW</code><br>관찰 모드</td><td>수행</td><td>판정 기록, 감사 기록, 관찰 모드 전용 저장 영역에 보관합니다. 요청을 차단하거나 응답을 변경하지 않습니다.</td><td>허용 판정만</td><td>도입 초기에 판정의 품질을 확인하는 경우</td></tr>
+<tr><td><code>ENFORCE</code><br>적용 모드(기본)</td><td>수행</td><td>판정을 저장하고 같은 사용자의 다음 요청부터 적용합니다.</td><td>실제로 적용된 허용 판정만</td><td>운영 환경</td></tr>
+<tr><td><code>OBSERVE</code><br>이전 이름</td><td colspan="3">이전 설정과의 호환을 위해 허용하는 이름입니다. <code>DISABLED</code>로 처리하고 기동 시 경고 로그를 기록합니다.</td><td>해당 없음</td></tr>
+</tbody>
 </table>
-
-<h3 id="mode-console">관리 화면에서 바꾸기</h3>
-<p>관리 화면의 시스템 설정(<code>/contexa/admin/system-settings</code>)에서도 운영 모드를 바꿀 수 있습니다. 저장하면 재시작 없이 바로 적용되므로, 운영 중에 모드를 바꿀 때는 이 방법을 씁니다. 저장한 값과 YAML 중 어느 쪽이 이기는지는 <a href="../shadow-mode.html#change-mode">모드를 바꾸는 두 방법과 우선순위</a>에 정리되어 있습니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.mode</code></td><td><code>ENFORCE</code></td><td>AI 판정의 생성과 적용 여부를 정하는 운영 모드입니다. <code>DISABLED</code>, <code>OBSERVE</code>, <code>SHADOW</code>, <code>ENFORCE</code>를 지정할 수 있으며, 관리 콘솔에서 저장한 값이 있으면 그 값이 우선 적용됩니다.</td><td>도입 초기에는 <code>SHADOW</code>, 판정을 확인한 후에는 <code>ENFORCE</code>를 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.enabled</code></td><td><code>true</code></td><td>AI 판정 기능 전체의 활성화 여부입니다. <code>false</code>이면 AI 분석과 보안 컨텍스트에 대한 판정 적용을 중지합니다.</td><td>CONTEXA의 판정을 모두 중지할 때 변경합니다. <code>mode: DISABLED</code>보다 중지 범위가 넓습니다.</td></tr>
+</tbody>
+</table>
 <ul>
-  <li>한 번 저장하면 그 뒤로는 <strong>저장한 값이 YAML을 이깁니다.</strong> CONTEXA는 기동할 때마다 저장한 값으로 <code>contexa.security.zerotrust.mode</code>를 덮어씁니다. 따라서 YAML만 바꿔서는 모드가 바뀌지 않으며, 관리 화면에서 바꿔야 합니다.</li>
-  <li>저장한 적이 없으면 화면에는 지금 적용 중인 모드가 미리 채워져 있습니다. 이 상태로 다른 항목만 바꿔 저장하거나 모드 칸을 비워 저장해도 모드는 저장되지 않으며, YAML 값이 계속 적용됩니다. 지금과 다른 모드를 고르면 그때부터 저장한 값이 YAML을 이깁니다.</li>
-  <li>이미 저장한 값이 있을 때 모드 칸을 비워 저장하면 <code>SHADOW</code>가 저장됩니다.</li>
+<li>AI 분석은 <code>enabled</code>가 <code>true</code>이고 모드가 <code>SHADOW</code> 또는 <code>ENFORCE</code>인 경우에 실행합니다.</li>
+<li>판정의 저장과 적용은 <code>enabled</code>가 <code>true</code>이고 모드가 <code>ENFORCE</code>인 경우에만 실행합니다.</li>
+<li><code>contexa.security.zerotrust.enabled: false</code>는 AI 분석 외에 CONTEXA가 생성한 로그인 체인의 세 단계도 중지합니다. 보안 컨텍스트에 대한 판정 적용, 세션 추적, 강제 로그아웃 등으로 무효화된 세션의 거부가 해당합니다.</li>
 </ul>
-<div class="note warn">
-  <strong>모드를 낮추면 이미 저장된 제한은 효력을 멈출 뿐 지워지지 않습니다.</strong> <code>@Protectable</code> 메서드는 운영 모드를 따릅니다. 관찰 모드에서는 저장된 제한을 기록만 하고, 끔에서는 확인하지 않습니다. 요청이 들어올 때 CONTEXA가 거는 필터 두 개(추가 인증 · 접근 제어)도 앱이 로그인을 맡는 <code>SANDBOX</code>와 CONTEXA가 로그인을 맡는 <code>FULL</code> 모두에서(소유권과 무관) 운영 모드를 따라, <code>enabled</code>가 켜져 있고 모드가 <code>ENFORCE</code>일 때만 요청을 막습니다. 이미 저장된 차단(BLOCK) · 추가 인증(CHALLENGE) · 검토 보류(ESCALATE)는 남아 있다가 모드가 <code>ENFORCE</code>로 돌아오면 다시 적용되며, 관리자가 해제하거나 판정의 유효 시간이 지나야 없어집니다.
-</div>
+<details class="more"><summary>관찰 모드에서도 판정을 대기하거나 거부되는 호출<small>즉시 판정 메서드, 로그인하지 않은 호출</small></summary><div>
+<ul>
+<li><strong>판정을 대기하는 호출:</strong> 즉시 판정 메서드(<code>@Protectable(sync = true)</code>)는 요청 안에서 분석 결과를 대기합니다. 0.3.0 다음 배포부터는 요청 안에서 판정하는 고위험 메서드(<a href="#protectable"><code>escalate-high-risk-async-to-sync</code></a>)도 대기합니다. 결과가 허용이 아니어도 차단하지 않고 진행합니다.</li>
+<li><strong>대기하지 않는 호출:</strong> 저장된 판정이 없는 AI 에이전트의 요청은 관찰 모드에서 대기하지 않습니다.</li>
+<li><strong>거부되는 호출:</strong> 로그인하지 않았거나 익명인 사용자가 <code>@Protectable</code> 메서드를 호출하면 <code>SHADOW</code>와 <code>ENFORCE</code>에서 CONTEXA가 거부합니다. <code>DISABLED</code>에서는 거부하지 않으므로, <code>DISABLED</code>에서 <code>SHADOW</code>로 변경하면 이러한 호출이 처음으로 거부될 수 있습니다(<a href="../shadow-mode.html#shadow-behavior">관찰 모드의 동작 범위</a>).</li>
+<li><strong>관찰 모드 전용 저장 영역:</strong> 관찰 모드의 판정을 적용용 저장소와 분리하여 보관합니다. 같은 사용자의 다음 요청에서 AI를 다시 호출하지 않는 데 사용하며, 요청을 차단하는 데는 사용하지 않습니다.</li>
+</ul>
+</div></details>
+<p>모드를 전환하기 전후의 확인 방법은 <a href="../shadow-mode.html#where-to-look">판정 결과 검토</a>, <a href="../shadow-mode.html#go-enforce">적용 모드 전환</a>, <a href="../shadow-mode.html#rollback">롤백</a>에 있습니다.</p>
+
+<h3 id="mode-console">관리 콘솔에서 변경</h3>
+<p>운영 중에는 관리 콘솔의 시스템 설정(<code>/contexa/admin/system-settings</code>)에서 모드를 변경합니다. 저장하면 재시작 없이 즉시 적용됩니다. <strong>한 번 저장한 값은 YAML보다 우선 적용됩니다.</strong></p>
+<ul>
+<li>CONTEXA는 기동할 때마다 저장된 값으로 <code>contexa.security.zerotrust.mode</code>를 덮어씁니다. 저장된 값이 있으면 YAML만 변경해서는 모드가 변경되지 않으므로 관리 콘솔에서 변경합니다.</li>
+<li>저장된 값이 없으면 화면은 현재 적용 중인 모드를 표시합니다. 이 상태에서 다른 항목만 변경하거나 모드 항목을 비우고 저장하면 모드는 저장되지 않으며 YAML 값이 계속 적용됩니다. 현재와 다른 모드를 선택하여 저장하면 그때부터 저장한 값이 우선 적용됩니다.</li>
+<li>저장된 값이 있을 때 모드 항목을 비우고 저장하면 <code>SHADOW</code>로 저장됩니다.</li>
+</ul>
+<p>두 방법의 우선순위는 <a href="../shadow-mode.html#change-mode">관찰 모드 활성화</a>에 정리되어 있습니다.</p>
+<div class="note warn"><b>모드를 낮추어도 저장된 제한은 삭제되지 않습니다</b><p>저장된 차단(BLOCK), 추가 인증(CHALLENGE), 검토 보류(ESCALATE)는 적용만 중지됩니다. 모드가 <code>ENFORCE</code>로 돌아오면 다시 적용되며, 관리자가 해제하거나 판정의 유효 시간이 지나야 없어집니다.</p></div>
+<details class="more"><summary>모드에 따라 중지되는 위치<small><code>@Protectable</code> 메서드, 요청 시점 필터</small></summary><div>
+<ul>
+<li><strong><code>@Protectable</code> 메서드:</strong> 관찰 모드에서는 저장된 제한을 기록만 하고, 비활성에서는 확인하지 않습니다.</li>
+<li><strong>요청 시점 필터(추가 인증, 접근 제어):</strong> <code>enabled</code>가 <code>true</code>이고 모드가 <code>ENFORCE</code>인 경우에만 요청을 중단합니다. <code>SANDBOX</code>(애플리케이션이 로그인을 담당)와 <code>FULL</code>(CONTEXA가 로그인을 담당) 모두 해당하며 인증 소유권과 관계없습니다.</li>
+</ul>
+</div></details>
+
+<h3 id="validity">판정의 유효 시간</h3>
+<p>추가 인증과 검토 보류는 유효 시간이 지나면 만료됩니다. 차단(BLOCK)에는 유효 시간이 없으며 해제될 때까지 유지됩니다(<a href="../../reference/architecture/decision-engine.html#storage">판정 엔진</a>).</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.allow-validity</code></td><td><code>15m</code></td><td>허용(ALLOW) 판정의 유효 시간입니다. 이 시간에는 같은 세션, IP, 브라우저의 비동기 요청을 새로 분석하지 않고 저장된 허용을 사용합니다.</td><td>허용을 더 짧게 또는 길게 유지할 때 변경합니다. 운영 환경에서는 10~20분을 권장하고, 시험 환경에서는 짧게 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.challenge-validity</code></td><td><code>30m</code></td><td>추가 인증(CHALLENGE) 판정의 유효 시간입니다.</td><td>추가 인증 요구를 더 짧게 또는 길게 유지할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.escalate-validity</code></td><td><code>5m</code></td><td>검토 보류(ESCALATE) 판정의 유효 시간입니다.</td><td>검토 보류를 더 짧게 또는 길게 유지할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.technical-challenge-validity</code></td><td><code>60s</code></td><td>공급자 장애나 호출 시간 초과로 모델이 판정하지 못하여 정해진 추가 인증의 유효 시간입니다. 사용자에 대해 확인된 정보가 없으므로 일반 추가 인증보다 짧습니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li>세션, IP, 브라우저 중 하나라도 변경되면 허용이 유효해도 즉시 분석합니다. 즉시 판정(<code>sync</code>) 메서드는 호출할 때마다 판정합니다.</li>
+<li><code>allow-validity</code>가 권장 범위를 벗어나도 지정한 값을 그대로 사용하며, 기동 시 로그에 한 번 기록합니다.</li>
+<li>0 이하의 값은 기본값으로 처리합니다. <code>allow-validity</code>를 제외한 세 설정은 이때 오류 로그도 기록합니다.</li>
+</ul>
 
 <h2 id="timeouts">판정 시간 제한</h2>
-<p>AI 모델이 느리거나 응답하지 않을 때 판정을 얼마나 기다릴지 정하는 설정입니다. 기본값으로 분석이 시간 초과로 끝나는 일이 드물면 바꾸지 않습니다. 분석은 두 단계로 진행되며, 1차 분석이 정하지 못하면(ESCALATE) 2차 분석이 다시 판정합니다(<a href="../../reference/architecture/decision-engine.html#layers">판정 엔진</a>). 시간 제한의 단위는 모두 밀리초입니다.</p>
-<p>로컬 모델처럼 느린 모델을 쓸 때는 <a href="#examples">상황별 예</a>처럼 1차 · 2차 분석의 제한, 모델 호출 하나의 제한, 분석 사건 전체의 예산을 함께 늘립니다. 한 값만 늘리면 그보다 짧은 다른 제한이 먼저 적용됩니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.layer1.timeout.llm-ms</code></td><td><code>90000</code></td><td>1차 분석이 AI 모델 호출의 결과를 기다리는 최대 시간입니다. 모델 호출 하나에는 이 값과 <code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> 중 짧은 쪽이 적용됩니다</td><td>모델이 느려 1차 분석이 시간 초과로 끝날 때</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.timeout.rag-ms</code></td><td><code>8000</code></td><td>1차 분석이 과거 판정 기록 검색(벡터 저장소 조회)을 기다리는 최대 시간입니다. 이 값과 아래 <code>interactive-rag-wait-ms</code> 중 짧은 쪽이 적용되므로, 기본값에서 이 값만 늘리면 달라지는 것이 없습니다</td><td>벡터 저장소의 응답이 느릴 때(<code>interactive-rag-wait-ms</code>도 함께 늘립니다)</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.timeout.interactive-rag-wait-ms</code></td><td><code>600</code></td><td>1차 분석이 과거 기록 검색을 기다리는 시간입니다. 넘으면 기록 없이 분석을 이어 갑니다. 요청 안에서 하는 판정뿐 아니라 모든 1차 분석에 적용됩니다. 0 이하이면 <code>rag-ms</code>만 적용됩니다</td><td>즉시 판정의 지연을 줄이거나, 기록을 더 오래 기다릴 때</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.timeout.background-rag-warmup-on-interactive-timeout</code></td><td><code>true</code></td><td>위 대기 시간이 끝난 뒤에도 검색을 백그라운드에서 끝까지 실행합니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.layer2.timeout-ms</code></td><td><code>30000</code></td><td>2차 분석의 제한 시간입니다. 넘으면 2차 분석은 실패로 끝나고, 기본 설정에서는 추가 인증(CHALLENGE)이 최종 판정이 됩니다(<a href="#escalate">판정을 정하지 못할 때</a>)</td><td>2차 모델이 느려 2차 분석이 시간 초과로 끝날 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code></td><td><code>60000</code></td><td>AI 모델 호출 하나의 제한 시간입니다. 1차 분석의 제한이 이보다 짧으면 그 값이 적용됩니다</td><td>AI 공급자의 응답이 느릴 때</td></tr>
-    <tr><td><code>contexa.security.plane.agent.event-timeout-ms</code></td><td><code>180000</code></td><td>분석 사건 하나에 쓸 수 있는 전체 시간입니다(최소 1000). 넘으면 판정 없이 끝나고 분석 대기열에 다시 들어갑니다</td><td>1차와 2차 분석을 합친 시간이 이 값을 넘길 때</td></tr>
-  </tbody>
-</table>
-<ul>
-  <li>기본값에서는 2차 분석의 제한(30초)이 모델 호출의 제한(60초)보다 짧으므로, 응답이 느린 2차 분석은 30초에 시간 초과로 끝납니다. 이때 기본 설정에서는 추가 인증(CHALLENGE)이 최종 판정이 됩니다. <code>contexa.security.tiered.layer2.allow-escalate-final-action</code>을 <code>true</code>로 바꾼 경우에는 검토 보류(ESCALATE)가 5분 동안 저장됩니다.</li>
-  <li>1차 분석에서 AI 모델 호출이 답을 받지 못하면(공급자 장애 · 호출 시간 초과) 2차 분석으로 넘기지 않고 추가 인증(CHALLENGE)으로 끝납니다(<a href="../../reference/architecture/decision-engine.html#overrides">모델의 답이 바뀌는 경우</a>).</li>
-</ul>
-
-<h2 id="throughput">처리량과 대기열</h2>
-<p>CONTEXA는 분석 요청(판정 사건)을 먼저 대기열에 넣고, 작업자가 사건을 꺼내 AI 모델로 분석합니다. 이 절의 설정은 대기열의 크기와, 분석을 동시에 몇 개까지 실행할지를 정합니다. 동시 사용자가 많거나 대기열이 가득 차는 일이 반복될 때만 조정합니다.</p>
-<p>AI 모델 분석에 쓰는 스레드 풀은 기본 크기 <code>32</code>개로 시작해 최대 <code>64</code>개까지 늘어납니다. 최대 크기에 이른 뒤에야 작업이 <code>256</code>개의 대기 자리에 쌓이고, 대기 자리도 모두 차면 새 작업을 거부합니다.</p>
-<div class="note">
-  <strong><code>contexa.security.plane.agent.*</code>는 AI 에이전트 설정이 아닙니다.</strong> CONTEXA 판정 엔진의 분석 작업자 설정입니다. AI 에이전트(사용자를 대신해 호출하는 AI)의 제한은 <a href="../../reference/agent/controls.html#settings">에이전트 제한</a>에 있습니다.
-</div>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.plane.monitor.queue-size</code></td><td><code>10000</code></td><td>분석 대기열의 크기(사건 수)입니다. 가득 차면 사건을 버리고 경고 로그를 남깁니다. Kafka를 쓰지 않으면 바로 버리고, Kafka를 쓰면 <code>enqueue-timeout-ms</code>만큼 자리를 기다린 뒤에 버립니다. 0.3.0에서는 사건을 넣으려는 스레드가 여유가 생길 때까지 기다립니다</td><td>짧은 시간에 사건이 아주 많이 몰릴 때</td></tr>
-    <tr><td><code>contexa.security.plane.monitor.enqueue-timeout-ms</code></td><td><code>1000</code></td><td>0.3.0 다음 배포부터 있습니다. Kafka를 쓸 때, 가득 찬 분석 대기열에 자리가 날 때까지 사건이 기다리는 최대 시간(ms)입니다. 넘으면 그 사건을 버립니다. 0이면 제한 없이 기다립니다</td><td>짧은 시간에 몰린 사건이 버려질 때</td></tr>
-    <tr><td><code>contexa.security.plane.monitor.batch-size</code></td><td><code>8</code></td><td>대기열에서 한 번에 꺼내 처리하는 사건 수입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.plane.monitor.flush-interval-ms</code></td><td><code>500</code></td><td>대기열에서 사건을 꺼내려고 기다리는 주기(ms)입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.plane.agent.analysis-stripes</code></td><td><code>64</code></td><td>동시에 실행할 분석의 최대 수입니다(분석 하나에 스레드 하나). 같은 사용자 · 세션의 분석은 한 번에 하나씩 실행합니다. AI 모델 서버가 받을 수 있는 동시 호출 수가 더 적으면 그 수까지 줄어듭니다</td><td>동시 사용자가 아주 많을 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-executor.core-pool-size</code></td><td><code>32</code></td><td>AI 모델 분석 스레드 풀의 기본 크기입니다</td><td>AI 모델 호출의 동시 실행 수를 공급자의 한도에 맞출 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-executor.max-pool-size</code></td><td><code>64</code></td><td>그 스레드 풀의 최대 크기입니다</td><td>위와 같음</td></tr>
-    <tr><td><code>contexa.security.plane.llm-executor.queue-capacity</code></td><td><code>256</code></td><td>그 스레드 풀의 대기 자리 수입니다. 모두 차면 작업을 거부하고 과부하로 기록합니다</td><td>위와 같음</td></tr>
-    <tr><td><code>contexa.security.plane.llm-executor.queue-timeout-ms</code></td><td><code>60000</code></td><td>대기 자리에서 기다리는 최대 시간입니다. 넘으면 시간 초과로 기록합니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.plane.llm-executor.prestart-core-threads</code></td><td><code>false</code></td><td><code>true</code>이면 기본 크기만큼의 스레드를 시작할 때 미리 만들어 둡니다. <code>false</code>이면 필요할 때 만듭니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.plane.llm-executor.backpressure-enabled</code></td><td><code>true</code></td><td>적용 모드에서 분석이 쌓여 있는 동안, 아직 판정이 없는 사람이 민감한 자원을 호출하면 판정을 최대 3초 기다리게 합니다. 그 안에 판정이 나오지 않으면 그 호출만 추가 인증(CHALLENGE)으로 거부합니다. 0.3.0 다음 배포부터는 인스턴스마다 한 번에 16건까지만 기다리고, 나머지는 기다리지 않고 거부합니다. <code>false</code>이면 이렇게 기다리게 하지 않습니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.plane.llm-executor.backpressure-queue-threshold</code></td><td><code>96</code></td><td>인스턴스 하나에서 끝나지 않은 분석이 이 수에 이르면 분석이 쌓여 있다고 봅니다(차례를 기다리는 분석 포함)</td><td>분석이 쌓여 민감한 호출이 CHALLENGE를 자주 받을 때</td></tr>
-    <tr><td><code>contexa.security.plane.agent.max-deferred-retries</code></td><td><code>3</code></td><td>일시적으로 실패한 사건을 대기열에 다시 넣는 최대 횟수입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.plane.agent.auto-start</code></td><td><code>true</code></td><td>판정 엔진 작업자를 자동으로 시작합니다. <code>false</code>이면 분석이 멈추고 사건은 재시도 뒤 버려집니다</td><td>운영 환경에서는 바꾸지 않습니다(시험용)</td></tr>
-    <tr><td><code>contexa.security.plane.agent.name</code></td><td><code>SecurityPlaneAgent-1</code></td><td>작업자의 이름입니다(처리 기록 · 지표에 쓰입니다)</td><td>여러 노드를 구분할 때</td></tr>
-    <tr><td><code>contexa.security.plane.agent.deleted-account-fence-margin-ms</code></td><td><code>60000</code></td><td>삭제한 계정에 늦게 도착한 분석 결과를, 같은 이름의 새 계정의 결과와 구별하는 여유 시간(ms)입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.analysis.audit-failure-cooldown-ms</code></td><td><code>30000</code></td><td>판정의 감사용 관찰 기록을 DB에 쓰지 못했을 때, 같은 맥락의 새 분석을 멈추는 시간(ms)입니다. 이 기록이 없으면 판정을 적용하지 않습니다(제한 판정은 아래 설정으로 예외를 둘 수 있습니다)</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.analysis.enforce-restrictive-decision-during-audit-outage</code></td><td><code>false</code></td><td>0.3.0 다음 배포부터 있습니다. <code>true</code>이면 적용 모드에서 감사용 관찰 기록을 쓰지 못했더라도 제한 판정(BLOCK · ESCALATE · CHALLENGE)은 적용합니다. 허용(ALLOW)은 그대로 적용하지 않습니다</td><td>DB 장애 중에도 제한을 적용해야 할 때</td></tr>
-  </tbody>
-</table>
-
-<h3 id="virtual-threads">가상 스레드(Java 21 이상)</h3>
-<p>CONTEXA는 가상 스레드를 켜지 않습니다. <code>spring.threads.virtual.enabled</code>는 Spring Boot의 설정이고 기본값은 <code>false</code>이므로, CONTEXA를 추가해도 애플리케이션의 스레드는 그대로입니다. Java 21 이상에서 이 값을 직접 <code>true</code>로 정하면 Spring Boot가 웹 요청 처리와 Spring 작업 실행기를 가상 스레드로 실행하고, CONTEXA 자체의 대기 작업 풀(분석 작업자 · AI 모델 호출 · 과거 기록 검색 · 로그인 메일 · 백그라운드 작업)도 풀의 스레드 이름 접두어(예: <code>contexa-mail-</code>)를 유지한 가상 스레드 작업자를 씁니다. 풀의 크기 · 대기열 · 거부 규칙은 위에서 설명한 그대로이므로, 동시에 도는 분석 수는 두 종류의 스레드에서 같습니다. Java 17에서는 이 키가 아무 영향도 주지 않습니다.</p>
-<p>AI 판정을 기다린 뒤 실행하는 요청(<code>@Protectable(sync = true)</code>)은 그동안 요청 스레드 하나를 차지합니다. 일반 스레드에서는 동시에 처리하는 요청 수가 <code>server.tomcat.threads.max</code>(기본 200)로 제한되므로, 기다리는 요청이 많은 애플리케이션은 이 값을 늘리거나 가상 스레드를 켜세요.</p>
-<p><strong>Windows의 Java 21 · 22 · 23에서는 켜지 마세요.</strong> 이 버전의 Java에는 가상 스레드가 대기를 마치고 이어서 실행될 때 프로세스가 로그 없이 끝날 수 있는 결함이 있습니다(<a href="https://bugs.openjdk.org/browse/JDK-8335362">JDK-8335362</a>, 종료 코드 <code>0xC0000005</code>). 이 환경에서 직접 켜면 시작할 때 경고가 남습니다. Java 24 이상이나 Linux에서는 이 결함이 없습니다.</p>
-<p>0.3.0은 Java 21 이상에서 이 값을 스스로 <code>true</code>로 둡니다. 0.3.0을 Windows의 Java 21~23에서 실행한다면 <code>spring.threads.virtual.enabled=false</code>를 직접 정하세요.</p>
-
-<h3 id="provider-throttle">AI 공급자 호출 속도 조절(기본 꺼짐)</h3>
-<p>AI 공급자(유료 API)의 분당 요청 · 토큰 한도를 넘지 않도록, 모델을 호출하기 전에 필요한 만큼 기다리게 합니다. 기본으로는 꺼져 있고, 켜면 OpenAI 모델 호출만 조절합니다. 호출이 공급자의 한도에 걸릴 때 켭니다. 0.3.0 다음 배포부터는 스트리밍 호출도 조절합니다. 0.3.0은 스트리밍이 아닌 호출만 조절합니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.enabled</code></td><td><code>false</code></td><td>속도 조절을 켭니다</td><td>유료 API의 한도에 걸릴 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.open-ai-only</code></td><td><code>true</code></td><td>OpenAI 모델 호출만 조절합니다</td><td>다른 공급자도 조절하려면 <code>false</code></td></tr>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.requests-per-minute</code></td><td><code>0</code></td><td>분당 요청 한도입니다. 0이면 요청 수는 보지 않습니다</td><td>공급자 계정의 분당 요청 한도에 맞출 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.tokens-per-minute</code></td><td><code>0</code></td><td>분당 토큰 한도입니다. 0이면 토큰 수는 보지 않으며, 두 한도가 모두 0이면 조절하지 않습니다</td><td>공급자 계정의 분당 토큰 한도에 맞출 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.max-burst-requests</code></td><td><code>0</code></td><td>한꺼번에 허용하는 요청 수의 상한입니다. 0이면 분당 요청 한도와 같은 값을 씁니다</td><td>짧은 시간의 요청 급증을 더 허용할 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.max-burst-tokens</code></td><td><code>0</code></td><td>한꺼번에 허용하는 토큰 수의 상한입니다. 0이면 분당 토큰 한도와 같은 값을 씁니다</td><td>짧은 시간의 요청 급증을 더 허용할 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.estimated-output-tokens</code></td><td><code>1024</code></td><td>호출 하나의 토큰 수를 셀 때 프롬프트 토큰에 더하는 출력 토큰의 추정치입니다</td><td>판정 답이 이보다 훨씬 길거나 짧을 때</td></tr>
-    <tr><td><code>contexa.security.plane.llm-provider-throttle.max-wait-ms</code></td><td><code>120000</code></td><td>한도 때문에 호출이 기다릴 수 있는 최대 시간(ms)입니다. 넘으면 그 호출은 실패로 처리되며, 0 이하이면 제한 없이 기다립니다</td><td>사건 예산(<code>event-timeout-ms</code>) 안에 맞출 때</td></tr>
-  </tbody>
-</table>
-
-<h3 id="context">판정에 쓰는 업무 컨텍스트 수집</h3>
-<p>판정이 받는 업무 컨텍스트(요청 시각, 최근 로그인 실패, 행위 기준선의 근거가 되는 관찰)를 모으는 방식을 정합니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.plane.context.time-zone</code></td><td>없음</td><td>사건의 시 · 분 · 요일을 읽는 조직의 시간대입니다(예: <code>Asia/Seoul</code>). 비우면 서버의 시스템 시간대를 씁니다</td><td>서버와 조직의 시간대가 다를 때</td></tr>
-    <tr><td><code>contexa.security.plane.context.login-failure-window-minutes</code></td><td><code>5</code></td><td>판정에 쓰는 사실로 넣는 그 사용자의 최근 로그인 실패 횟수를 세는 기간(분)입니다</td><td>로그인 실패를 더 긴 기간으로 볼 때</td></tr>
-    <tr><td><code>contexa.security.plane.context.observation-capacity</code></td><td><code>5000</code></td><td>작업 프로필 · 역할 범위마다 보관하는 관찰의 수입니다. 가득 차면 오래된 것부터 지웁니다. 행위 기준선은 최대 이만큼의 관찰에서 읽으므로, 값이 클수록 판정마다 더 많이 읽습니다</td><td>더 긴 이력을 보거나 메모리를 줄일 때</td></tr>
-  </tbody>
-</table>
-
-<h2 id="escalate">판정을 정하지 못할 때</h2>
-<p>1차 분석이 정하지 못한 요청은 2차 분석으로 넘어갑니다. 2차 분석도 검토 보류(ESCALATE)를 고르거나 실패하면, 그 뒤에는 넘길 분석도 검토하는 사람도 없으므로 CONTEXA가 대체 대응으로 판정을 끝냅니다. 기본 대체 대응은 추가 인증(CHALLENGE)입니다. 아래 설정은 이 대체 대응을 정합니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.layer2.escalate-fallback-action</code></td><td><code>CHALLENGE</code></td><td>2차 분석의 결과가 검토 보류(ESCALATE)로 남을 때(검토 보류를 골랐거나 분석이 실패했을 때) 대신 쓰는 최종 대응입니다. <code>ESCALATE</code> · <code>PENDING_ANALYSIS</code>를 적으면 <code>CHALLENGE</code>로 읽습니다</td><td>정하지 못한 요청을 더 엄격하게(<code>BLOCK</code>) 다룰 때</td></tr>
-    <tr><td><code>contexa.security.tiered.layer2.allow-escalate-final-action</code></td><td><code>false</code></td><td><code>true</code>이면 2차 분석의 검토 보류를 대체 대응으로 바꾸지 않고 그대로 저장합니다. 저장된 뒤의 요청 처리는 <a href="../../reference/identity/zero-trust-filters.html">요청 시점 적용</a>에 있습니다</td><td>정하지 못한 요청을 대체 대응 없이 검토 보류로 두어야 할 때</td></tr>
-    <tr><td><code>contexa.security.coldpath.max-escalation-windows</code></td><td><code>10000</code></td><td>과부하 보호가 범위 · 시나리오별로 유지하는 집계 창의 최대 수입니다. 넘으면 가장 오래 쓰이지 않은 창부터 지웁니다</td><td>범위가 아주 많을 때</td></tr>
-  </tbody>
-</table>
-<p>과부하 보호는 검토 보류가 대량으로 나오는 범위 · 시나리오에서 2차 분석을 건너뛰는 장치입니다. 같은 범위 · 시나리오에서 분석이 11건 이상 모였고(100건이 차면 처음부터 다시 셉니다) 그 가운데 검토 보류의 비율이 절반을 넘으면, 1차 분석이 검토 보류를 낸 요청은 2차 분석 없이 추가 인증(CHALLENGE)으로 끝납니다. 100건 · 11건 · 절반은 코드에 고정된 값입니다.</p>
-
-<h2 id="minimum-action">최소 대응 규칙</h2>
-<p>최소 대응 규칙은 판정에 쓰는 사실이 아래 조건에 맞으면 모델이 낸 대응이 적어도 그 하한 이상이어야 한다고 정하는 규칙입니다. 위험한 상황에서 모델이 허용 같은 약한 대응을 내는 일을 막는 데 씁니다. 허용보다 추가 인증이, 추가 인증보다 검토 보류가 강한 대응입니다. 규칙의 모드는 <code>OBSERVE</code>와 <code>ENFORCE</code> 두 가지입니다.</p>
-<ul>
-  <li><code>OBSERVE</code>(기본): 하한을 어긴 것을 기록만 합니다.</li>
-  <li><code>ENFORCE</code>: 시스템 프롬프트에 하한을 적어 모델에 알리고, 모델의 답이 하한보다 약하면 한 번 고쳐 묻습니다. 그래도 약하면 검토 보류로 바꿉니다.</li>
-</ul>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.mode</code></td><td><code>OBSERVE</code></td><td>최소 대응 규칙의 모드이며 운영 모드와 별개입니다. <code>OBSERVE</code>(기록만) 또는 <code>ENFORCE</code></td><td>하한을 강제할 때 <code>ENFORCE</code></td></tr>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.identity.enabled</code></td><td><code>true</code></td><td>규칙 1입니다. 민감 자원에서 시간 · 요일 · 네트워크 · 단말 가운데 설명되지 않는 차이가 기준 수 이상이면 하한을 추가 인증(CHALLENGE)으로 정합니다</td><td>규칙 1을 끌 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.identity.min-deviations</code></td><td><code>2</code></td><td>규칙 1이 적용되는 차이의 수입니다</td><td>규칙 1을 더 엄격하게 또는 느슨하게 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.identity.min-resource-class</code></td><td><code>SENSITIVE</code></td><td>규칙 1을 적용하는 최소 자원 등급입니다</td><td>규칙 1의 적용 자원 범위를 바꿀 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.new-device-export.enabled</code></td><td><code>true</code></td><td>규칙 2입니다. 민감 이상 자원의 내보내기(EXPORT)가 설명되지 않는 새 단말 · 네트워크에서 오면 하한을 추가 인증(CHALLENGE)으로 정합니다</td><td>규칙 2를 끌 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.policy-satisfaction.enabled</code></td><td><code>true</code></td><td>규칙 3입니다. 정책 사실이 "충족하지 않음"이면 아래 하한을 적용합니다</td><td>규칙 3을 끌 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.policy-satisfaction.action</code></td><td><code>ESCALATE</code></td><td>규칙 3의 하한입니다. <code>CHALLENGE</code> 또는 <code>ESCALATE</code>만 쓸 수 있고, 다른 값이면 기동이 멈춥니다</td><td>정책 미충족을 추가 인증으로 낮출 때 <code>CHALLENGE</code></td></tr>
-  </tbody>
-</table>
-
-<h2 id="baseline">행위 기준선 학습</h2>
-<p>행위 기준선은 사용자와 조직별로 일하는 시간 · 단말 · 네트워크 · 대상을 학습해 둔 정상 행동의 기준입니다. CONTEXA는 이 기준선을 다음 판정에 쓰는 사실로 모델에 제공하며, 모델은 요청이 기준선에서 벗어났는지를 평가합니다. 허용 판정만 학습합니다. 적용 모드에서는 실제로 적용된 허용 판정을, 관찰 모드에서는 전용 기억에 남은 허용 판정을 학습합니다(<a href="../../reference/architecture/decision-engine.html#learning">무엇을 배우나</a>). 학습한 요청이 충분히 쌓이기 전에는 기준선이 자리 잡지 않은 상태이며, 개인 기준선은 학습 요청 수 · 학습 기간 · 새 값의 비율 세 조건을 모두 충족할 때 자리 잡습니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.zerotrust.baseline.learning.enabled</code></td><td><code>true</code></td><td>기준선 학습을 켭니다</td><td>학습을 멈춰야 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.learning.alpha</code></td><td><code>0.1</code></td><td>지수 이동 평균의 계수입니다. 클수록 최근 요청을 크게 반영합니다</td><td>기준선이 변화에 더 빨리 또는 더 느리게 반응하게 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.learning.verified-weight</code></td><td><code>0.5</code></td><td>추가 인증을 통과했거나 관리자가 차단을 푼 요청을 학습할 때의 가중치입니다(허용된 요청은 1)</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.learning.shadow-challenge-as-verified</code></td><td><code>false</code></td><td><code>true</code>이면 관찰 모드에서 추가 인증(CHALLENGE)으로 기록한 요청도 사용자가 추가 인증을 통과한 것처럼 학습합니다. 관찰 모드는 추가 인증을 요구하지 않으므로, 기본값에서는 이런 요청을 학습하지 않습니다</td><td>관찰 모드에서 새 값이 학습되지 않아 같은 사용자에게 CHALLENGE가 계속 나올 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.learning.unverified-expiry</code></td><td><code>30d</code></td><td>검증 없이 학습한 값이 다시 보이지 않을 때 기준선에 남아 있는 기간입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.learning.half-life</code></td><td><code>14d</code></td><td>한 항목에서 값끼리 자리를 다툴 때 오래된 빈도를 덜 세는 반감기입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.retention</code></td><td><code>30d</code></td><td>마지막 학습 뒤 이 기간 동안 새 학습이 없으면 기준선을 지웁니다</td><td>조직의 보관 정책이 다를 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.statistical.min-samples</code></td><td><code>20</code></td><td>개인 기준선이 자리 잡는 데 필요한 최소 학습 요청 수입니다</td><td>기준선이 자리 잡는 데 너무 오래 걸리거나 너무 일찍 자리 잡을 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.statistical.min-days</code></td><td><code>5</code></td><td>학습이 걸쳐야 하는 최소 날짜 수입니다</td><td>기준선이 자리 잡는 데 너무 오래 걸리거나 너무 일찍 자리 잡을 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.statistical.convergence-window</code></td><td><code>10</code></td><td>새 값의 비율을 보는 최근 학습의 횟수입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.statistical.max-new-value-ratio</code></td><td><code>0.2</code></td><td>그 횟수 안에서 처음 보는 값의 비율이 이 값 이하이면 기준선이 자리 잡은 것으로 봅니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.statistical.min-organization-members</code></td><td><code>3</code></td><td>조직 기준선이 자리 잡는 데 필요한 서로 다른 구성원의 수입니다</td><td>구성원이 적은 조직일 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.promotion.enabled</code></td><td><code>true</code></td><td>설명되지 않는 새 값을 바로 학습하지 않고 보류합니다. 보류한 값은 같은 값이 여러 날 반복해 보이거나 그 값으로 검증을 통과하면 학습합니다</td><td>새 값을 바로 학습하게 할 때 <code>false</code></td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.promotion.min-resource-class</code></td><td><code>SENSITIVE</code></td><td>사람의 요청에서 새 시각 · 요일 · 네트워크 · 단말을 보류하는 최소 자원 등급입니다</td><td>보류할 자원의 범위를 바꿀 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.promotion.origin-min-resource-class</code></td><td><code>NORMAL</code></td><td>0.3.0 다음 배포부터 있습니다. 새 네트워크나 새 단말만 따로 보류하는 최소 자원 등급입니다. 일반 자료를 한 번 허용받았다고 해서 그 네트워크나 단말이 평소의 것이 되지 않습니다. 그래서 이어서 민감한 자료를 요청하면 여전히 처음 보는 곳에서 온 요청으로 적힙니다. 거기서 추가 인증을 통과하거나 다른 날에 다시 쓰면 평소의 것이 됩니다</td><td>민감 등급보다 낮은 자료의 요청에서도 새 네트워크와 단말을 바로 학습하려면 <code>SENSITIVE</code></td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.promotion.min-observations</code></td><td><code>2</code></td><td>보류한 값을 학습하기 전에 같은 값이 보여야 하는 횟수입니다</td><td>보류한 값을 더 빨리 또는 더 늦게 학습하게 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.promotion.min-distinct-days</code></td><td><code>2</code></td><td>그 값이 보여야 하는 서로 다른 날짜 수입니다</td><td>보류한 값을 더 빨리 또는 더 늦게 학습하게 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.promotion.verified-promotes</code></td><td><code>true</code></td><td>그 값으로 검증을 통과하면 바로 학습합니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.baseline.promotion.agent.enabled</code></td><td><code>true</code></td><td>AI 에이전트 요청은 자원 등급과 관계없이 처음 보는 대상 · 행동 · 크기 · 속도 · 네트워크 · 단말을 보류합니다</td><td>AI 에이전트의 보류를 끌 때</td></tr>
-  </tbody>
-</table>
-<p>단독 모드는 학습 상태를 메모리에 두므로 재시작하면 학습 상태가 사라집니다. 학습 상태를 유지하려면 분산 모드를 씁니다(<a href="infrastructure.html#modes">단독과 분산</a>).</p>
-
-<h2 id="prompt">판정 프롬프트 조정</h2>
-<p>판정 프롬프트는 AI 모델에 보내는 지시문과 판정의 근거(요청 정보, 행위 기준선, 과거 판정 기록)를 담은 입력입니다. 이 절의 설정은 어떤 프롬프트 버전을 쓸지, 프롬프트에 무엇을 얼마나 넣을지, 답을 어떤 형식으로 받을지를 정합니다. 기본값으로 판정이 정상적으로 나오면 바꾸지 않습니다. 프롬프트의 내용은 <a href="../../reference/architecture/prompt-engineering.html">판정 프롬프트</a>에 있고, 분석 단계(1차 · 2차)마다 쓸 모델 · 출력 토큰 한도 · 공급자 옵션은 <a href="ai.html">AI 모델 연결</a>에 있습니다.</p>
-
-<h3 id="prompt-bundle">프롬프트 버전 고르기</h3>
-<p>판정은 관리 콘솔에서 고른 프롬프트 버전을 씁니다(<a href="../../reference/architecture/prompt-versions.html">프롬프트 버전 관리</a>). 아래 설정은 콘솔에서 고른 버전이 없을 때 쓸 버전을 가리킵니다. 둘 다 없으면 CONTEXA가 제공하는 가장 새 버전을 씁니다. 옛 묶음 v19 · v20 · v21은 없어졌습니다. 설정이 아직 옛 이름(<code>2026.10.30-v21.19</code> 등)을 가리키면 경고 로그를 한 번 남기고 그 값은 쓰지 않습니다.</p>
-<pre><code class="language-yaml">contexa:
-  security:
-    tiered:
-      prompt-bundle:
-        active: v2.0</code></pre>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.prompt-bundle.active</code></td><td>없음</td><td>콘솔에서 고른 버전이 없을 때 판정에 쓸 버전입니다(<code>v2.0</code> 꼴). 판정할 때마다 다시 읽습니다</td><td>설정 파일로 버전을 고정할 때</td></tr>
-    <tr><td><code>contexa.prompt.versions.directory</code></td><td>없음</td><td>버전 문서가 들어 있는 폴더입니다. 서버는 시작할 때와 그 뒤 1분마다 이 폴더를 읽습니다</td><td>버전을 파일로 관리할 때</td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-bundle.shadow.sample-percent</code></td><td><code>0</code></td><td>버전의 등록 정보(레지스트리 행)에 비율이 없을 때, 시험용 버전을 함께 실행할 요청의 비율입니다(0~100, 0이면 실행하지 않습니다). 시험 버전의 비율은 보통 관리 화면에서 정합니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-bundle.shadow.daily-call-cap</code></td><td><code>100</code></td><td>버전의 등록 정보(레지스트리 행)에 값이 없을 때, 서버마다 UTC 하루 동안 그 버전을 함께 실행하는 최대 횟수입니다(실행마다 모델 호출 1회)</td><td>드물게</td></tr>
-  </tbody>
-</table>
-
-<h3 id="prompt-content">프롬프트에 넣는 양</h3>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.layer1.vector-search-limit</code></td><td><code>12</code></td><td>1차 분석이 과거 판정 기록에서 가져오는 건수입니다. 정확 조회와 유사 사례를 찾는 유사도 검색에 모두 적용합니다</td><td>과거 기록을 더 많이 또는 더 적게 보여 줄 때</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.rag.similarity-threshold</code></td><td><code>0.5</code></td><td>1차 분석의 유사도 검색이 기록으로 인정하는 최소 유사도입니다</td><td>관련 없는 기록이 섞이면 올립니다</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.rag.multi-query-search-enabled</code></td><td><code>false</code></td><td>1차 분석은 기본으로 그 사용자 범위의 검색을 한 번만 합니다. 켜면 더 넓은 범위의 검색도 합니다(진단용)</td><td>진단할 때만</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.rag.supporting-search-enabled</code></td><td><code>false</code></td><td>1차 분석의 보조 검색입니다(진단용)</td><td>진단할 때만</td></tr>
-    <tr><td><code>contexa.security.tiered.layer2.rag-top-k</code></td><td><code>5</code></td><td>2차 분석이 1차 분석의 기록을 다시 쓰지 않고 검색할 때 가져오는 건수입니다</td><td>2차 분석에 기록을 더 많이 줄 때</td></tr>
-    <tr><td><code>contexa.security.tiered.layer2.rag.similarity-threshold</code></td><td><code>0.5</code></td><td>2차 분석의 유사도 검색이 기록으로 인정하는 최소 유사도입니다</td><td>관련 없는 기록이 섞이면 올립니다</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.prompt.max-similar-events</code></td><td><code>2</code></td><td>이 값을 읽는 코드가 현재 없어 효과가 없습니다(<a href="../configuration.html#unused-keys">효과가 없는 설정</a>)</td><td>—</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.prompt.max-rag-documents</code></td><td><code>12</code></td><td>효과가 없습니다. 이 값으로 만드는 요약이 프롬프트에 들어가지 않습니다. 이 값과 관계없이 프롬프트에는 과거 기록 줄이 최대 5개 들어갑니다</td><td>—</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.prompt.include-event-id</code></td><td><code>false</code></td><td>이 값을 읽는 코드가 현재 없어 효과가 없습니다</td><td>—</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.prompt.include-raw-timestamp</code></td><td><code>false</code></td><td>이 값을 읽는 코드가 현재 없어 효과가 없습니다</td><td>—</td></tr>
-    <tr><td><code>contexa.security.tiered.truncation.layer1.payload</code></td><td><code>200</code></td><td>요청 본문을 프롬프트에 넣을 때 자르는 길이(글자 수)입니다</td><td>요청 본문이 판정에 중요할 때 늘립니다</td></tr>
-    <tr><td><code>contexa.security.tiered.truncation.layer1.rag-document</code></td><td><code>180</code></td><td>효과가 없습니다. 이 길이로 자른 글이 프롬프트에 들어가지 않습니다</td><td>—</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.session.max-recent-actions</code></td><td><code>100</code></td><td>1차 분석의 세션 맥락이 들고 있는 최근 행동의 수입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.cache.max-size</code></td><td><code>1000</code></td><td>1차 분석의 세션 맥락 캐시의 최대 항목 수입니다</td><td>동시 세션이 아주 많을 때</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.cache.ttl-minutes</code></td><td><code>30</code></td><td>그 캐시의 유지 시간(분, 마지막으로 읽은 뒤부터)입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.argument-origin.quote-excerpt</code></td><td><code>true</code></td><td>AI 에이전트가 호출한 보호 메서드의 인자가 처음 나타난 도구 출력의 문장을 판정에 인용합니다. 끄면 어느 도구에서 왔는지만 적습니다</td><td>도구 출력에 민감한 글이 있을 수 있으면 <code>false</code></td></tr>
-    <tr><td><code>contexa.security.tiered.argument-origin.max-excerpt-chars</code></td><td><code>300</code></td><td>인용 문장의 최대 길이입니다(0~300, 0이면 인용하지 않습니다)</td><td>인용을 줄이거나 끌 때</td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-runtime.isolate-argument-origin-excerpt</code></td><td><code>false</code></td><td>0.3.0 다음 배포부터 있습니다. <code>true</code>이면 인용 문장을 프롬프트의 신뢰할 수 없는 글 블록에만 적고, 판정 사실에는 그 번호만 적습니다</td><td>도구 출력의 글을 판정 사실과 분리할 때</td></tr>
-  </tbody>
-</table>
-
-<h3 id="prompt-runtime">결정성과 출력 형식</h3>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.determinism.temperature</code></td><td><code>0.0</code></td><td>판정 호출의 온도입니다. 값이 낮을수록 같은 입력에 같은 답이 나오기 쉽습니다. 공급자 · 모델이 받는 경우에만 전달합니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.determinism.seed</code></td><td><code>1</code></td><td>판정 호출의 시드입니다. 같은 입력에서 같은 답이 나오게 하려는 값이며, 공급자 · 모델이 받는 경우에만 전달합니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.default-budget-profile</code></td><td><code>CORTEX_L1_INTERACTIVE_STRICT</code></td><td>1차 분석 프롬프트의 기본 토큰 예산 프로필입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.layer2.default-budget-profile</code></td><td><code>CORTEX_L2_EXPERT_STRICT</code></td><td>2차 분석 프롬프트의 기본 토큰 예산 프로필입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-runtime.budget-enforcement</code></td><td><code>OBSERVE_ONLY</code></td><td><code>ENFORCE</code>이면 예산을 넘는 사용자 글에서 우선순위가 낮은 항목부터 제외합니다. 기본(<code>OBSERVE_ONLY</code>)은 기록만 합니다</td><td>프롬프트 크기를 예산 안으로 맞출 때</td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-runtime.native-structured-output-enabled</code></td><td><code>true</code></td><td>모델의 구조화 출력 기능을 씁니다. 끄면 답을 검증하는 변환 방식으로 읽습니다</td><td>모델이 구조화 출력을 제대로 받지 못할 때 <code>false</code></td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-runtime.native-structured-output-disabled-profiles</code></td><td>없음</td><td>구조화 출력을 쓰지 않을 예산 프로필의 목록입니다</td><td>일부 프로필에서만 끌 때</td></tr>
-  </tbody>
-</table>
-
-<h3 id="vector-cache">과거 기록 검색 캐시</h3>
-<p>과거 판정 기록을 검색한 결과를 캐시합니다. 새 기록이 검색 결과에 반영되는 시점을 조정할 때만 바꿉니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.vector-cache.enabled</code></td><td><code>true</code></td><td>과거 기록 검색 결과를 캐시합니다</td><td>검색 결과를 매번 새로 읽어야 할 때 <code>false</code></td></tr>
-    <tr><td><code>contexa.security.tiered.vector-cache.max-size</code></td><td><code>10000</code></td><td>캐시의 최대 항목 수입니다</td><td>사용자가 아주 많을 때</td></tr>
-    <tr><td><code>contexa.security.tiered.vector-cache.expire-minutes</code></td><td><code>5</code></td><td>캐시 항목의 유지 시간(분)입니다</td><td>새 기록을 더 빨리 반영하려면 줄입니다</td></tr>
-    <tr><td><code>contexa.security.tiered.vector-cache.record-stats</code></td><td><code>true</code></td><td>캐시 통계를 기록합니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.tiered.vector-cache.invalidate-on-write</code></td><td><code>true</code></td><td>새 기록을 저장하면 그 사용자 · 조직의 검색 결과 캐시를 비웁니다</td><td>드물게</td></tr>
-  </tbody>
-</table>
-
-<h2 id="trusted-proxies">클라이언트 IP와 믿을 프록시</h2>
-<p>판정 사건 · 세션 지문 · IP 접근 제한이 요청의 클라이언트 IP를 정할 때 쓰는 설정입니다. 앱 앞에 부하 분산기나 게이트웨이가 있으면 요청의 접속 주소는 그 장비의 주소이므로, 그 장비를 믿을 프록시로 등록해야 실제 클라이언트 IP를 읽습니다. 기본(검사 켬, 목록 비움)에서는 <code>X-Forwarded-For</code>를 믿지 않고 접속한 주소를 씁니다. 기존 로그인 연결의 <code>contexa.bridge.network.trusted-proxies</code>와는 별개의 설정입니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.security.trusted-proxies</code></td><td>없음</td><td>믿을 프록시의 주소 · CIDR 목록입니다. 접속 주소가 이 목록 안에 있을 때만 <code>X-Forwarded-For</code>(없으면 <code>X-Real-IP</code>)를 씁니다</td><td>앞에 부하 분산기나 게이트웨이가 있을 때</td></tr>
-    <tr><td><code>contexa.security.tiered.security.trusted-proxy-validation-enabled</code></td><td><code>true</code></td><td><code>false</code>이면 프록시를 가리지 않고 전달 헤더를 믿습니다</td><td>바꾸지 않습니다(전달 헤더를 위조할 수 있게 됩니다)</td></tr>
-  </tbody>
-</table>
-
-<h2 id="risk-signals">외부 위험 신호 받기(기본 꺼짐)</h2>
-<p>IdP 등 다른 시스템이 보낸 철회 · 위험 신호(Security Event Token, OpenID SSF · CAEP · RISC)를 <code>POST /contexa/api/risk-signals</code>로 받습니다. 받은 신호는 아래처럼 처리합니다.</p>
-<ul>
-  <li>서명을 검증한 신호에는 <code>202</code>로 응답하고, 그 주체의 판정을 지워 다음 요청에서 다시 판정하게 합니다.</li>
-  <li>이미 걸린 제한(BLOCK · ESCALATE · CHALLENGE)은 그대로 남습니다.</li>
-  <li>세션을 끝내는 신호(세션 철회 · 자격 증명 유출 · 계정 정지 등)는 그 사용자의 모든 세션을 로그아웃시킵니다.</li>
-  <li>검증에 실패한 신호에는 <code>400</code>으로 응답합니다.</li>
-</ul>
-<p>보내는 쪽이 이 경로에 접근할 수 있도록 앱의 인가 정책이 허용해야 합니다.</p>
-<table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.zerotrust.risk-signals.receiver-enabled</code></td><td><code>false</code></td><td>신호 수신 경로를 켭니다</td><td>IdP나 다른 시스템이 위험 신호를 보낼 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.risk-signals.audience</code></td><td>없음</td><td>받아들일 토큰의 수신자(aud)입니다</td><td>수신 경로를 켤 때 함께 적습니다</td></tr>
-    <tr><td><code>contexa.security.zerotrust.risk-signals.transmitters[].issuer</code></td><td>없음</td><td>신호를 보내는 쪽의 발급자(iss)입니다</td><td>보내는 쪽마다 하나씩 적습니다</td></tr>
-    <tr><td><code>contexa.security.zerotrust.risk-signals.transmitters[].jwks-uri</code></td><td>없음</td><td>보내는 쪽이 서명 키를 공개하는 주소입니다</td><td>보내는 쪽마다 하나씩 적습니다</td></tr>
-  </tbody>
-</table>
-
-<h2 id="examples">상황별 예</h2>
-<p><strong>도입 첫 주: 관찰 모드로 판정만 기록하기</strong></p>
-<pre><code class="language-yaml">contexa:
-  security:
-    zerotrust:
-      mode: SHADOW</code></pre>
-<p><strong>느린 모델(로컬 모델 등): 시간 제한 늘리기</strong> — 1차 · 2차 분석의 제한, 모델 호출 하나의 제한, 분석 사건 전체의 예산을 함께 늘립니다.</p>
-<pre><code class="language-yaml">contexa:
+<p>AI 모델이 느리거나 응답하지 않을 때 판정을 대기하는 최대 시간입니다. 기본값에서 시간 초과가 드물면 변경하지 않습니다. 1차 분석이 결정하지 못하면(ESCALATE) 2차 분석이 다시 판정하므로 단계마다 제한이 있습니다(<a href="../../reference/architecture/decision-engine.html#layers">판정 엔진</a>).</p>
+<p id="examples">로컬 모델처럼 응답이 느린 모델을 사용하면 다음 네 값을 함께 늘립니다. 하나만 늘리면 더 짧은 다른 제한이 먼저 적용됩니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   security:
     tiered:
       layer1:
@@ -346,83 +126,491 @@
         provider-call-timeout-ms: 120000
       agent:
         event-timeout-ms: 300000</code></pre>
-<p><strong>유료 API 한도 안에서 호출하기(OpenAI)</strong></p>
-<pre><code class="language-yaml">contexa:
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.layer1.timeout.llm-ms</code></td><td><code>90000</code></td><td>1차 분석이 AI 모델 호출의 결과를 대기하는 최대 시간(ms)입니다. 모델 호출 하나에는 이 설정과 <code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> 중 짧은 값이 적용됩니다.</td><td>모델이 느려 1차 분석이 시간 초과로 종료될 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.timeout-ms</code></td><td><code>30000</code></td><td>2차 분석의 제한 시간(ms)입니다. 초과하면 2차 분석은 실패로 종료되고, 기본 설정에서는 추가 인증(CHALLENGE)이 최종 판정이 됩니다(<a href="#escalate">판정 미확정 시의 대체 대응</a>).</td><td>2차 모델이 느려 2차 분석이 시간 초과로 종료될 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code></td><td><code>60000</code></td><td>AI 모델 호출 하나의 제한 시간(ms)입니다. 1차 분석의 제한이 더 짧으면 1차 분석의 제한이 적용됩니다.</td><td>AI 공급자의 응답이 느릴 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.agent.event-timeout-ms</code></td><td><code>180000</code></td><td>분석 이벤트 하나에 사용할 수 있는 전체 시간(ms, 최소 1000)입니다. 초과하면 판정 없이 종료하고 분석 대기열에 다시 등록합니다.</td><td>1차와 2차 분석의 합계 시간이 설정값을 초과할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.timeout.interactive-rag-wait-ms</code></td><td><code>600</code></td><td>1차 분석이 과거 판정 기록 검색을 대기하는 시간(ms)입니다. 초과하면 완료되지 않은 검색의 기록 없이 분석을 계속하며, 0 이하이면 <code>rag-ms</code>만 적용합니다.</td><td>즉시 판정의 지연을 줄이거나 기록을 더 오래 대기할 때 변경합니다. 요청 안의 판정뿐 아니라 모든 1차 분석에 적용됩니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.timeout.rag-ms</code></td><td><code>8000</code></td><td>1차 분석의 과거 판정 기록 검색(벡터 저장소 조회)에 허용하는 최대 시간(ms)입니다. 이 설정과 <code>interactive-rag-wait-ms</code> 중 짧은 값이 적용되므로, 기본값에서 <code>rag-ms</code>만 늘리면 동작이 달라지지 않습니다.</td><td>벡터 저장소의 응답이 느릴 때 <code>interactive-rag-wait-ms</code>와 함께 늘립니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.timeout.background-rag-warmup-on-interactive-timeout</code></td><td><code>true</code></td><td>과거 판정 기록 검색의 대기 시간(<code>interactive-rag-wait-ms</code>)이 지난 후에도 검색을 백그라운드에서 완료할지 여부입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>응답이 느린 2차 분석:</strong> 기본값에서는 2차 분석의 제한(30초)이 모델 호출의 제한(60초)보다 짧으므로 30초에 시간 초과로 종료됩니다. 최종 판정은 추가 인증(CHALLENGE)입니다. <code>contexa.security.tiered.layer2.allow-escalate-final-action</code>이 <code>true</code>이면 검토 보류(ESCALATE)를 5분 동안 저장합니다.</li>
+<li><strong>응답이 없는 1차 분석:</strong> 공급자 장애나 호출 시간 초과로 모델이 응답하지 않으면 2차 분석을 수행하지 않고 추가 인증(CHALLENGE)으로 종료합니다(<a href="../../reference/architecture/decision-engine.html#overrides">판정 엔진</a>).</li>
+</ul>
+
+<h2 id="throughput">처리량과 대기열</h2>
+<p>분석 요청은 대기열에 등록되고, 작업자가 순서대로 추출하여 AI 모델로 분석합니다. 동시 사용자가 많거나 대기열이 반복해서 가득 차는 경우에만 조정합니다.</p>
+<figure class="dia">
+<figcaption><strong>분석 요청의 처리 단계와 기본 크기</strong>스레드가 최대 크기에 도달한 후에 작업이 대기하고, 대기 자리도 모두 차면 새 작업을 거부합니다.</figcaption>
+<ol class="flow row">
+<li><b>분석 대기열</b><span>이벤트 10,000건</span></li>
+<li><b>분석 작업자</b><span>동시 분석 최대 64건</span></li>
+<li><b>모델 분석 스레드</b><span>32개, 최대 64개. 대기 256건</span></li>
+<li class="model"><b>AI 모델</b><span>필요하면 호출 속도 제한</span></li>
+</ol>
+</figure>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.plane.monitor.queue-size</code></td><td><code>10000</code></td><td>분석 대기열의 크기(이벤트 수)입니다. 가득 차면 이벤트를 폐기하고 경고 로그를 기록합니다.</td><td>짧은 시간에 매우 많은 이벤트가 집중될 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.monitor.enqueue-timeout-ms</code> <em class="since">0.3.0 다음 배포</em></td><td><code>1000</code></td><td>Kafka를 사용할 때 이벤트가 가득 찬 분석 대기열의 빈자리를 대기하는 최대 시간(ms)입니다. 초과하면 이벤트를 폐기하고, 0이면 제한 없이 대기합니다.</td><td>짧은 시간에 집중된 이벤트가 폐기될 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.agent.analysis-stripes</code></td><td><code>64</code></td><td>동시에 실행하는 분석의 최대 수입니다(분석 하나에 스레드 하나). AI 모델 서버가 허용하는 동시 호출 수가 더 적으면 그 수까지 줄어듭니다.</td><td>동시 사용자가 매우 많을 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-executor.core-pool-size</code></td><td><code>32</code></td><td>AI 모델 분석 스레드 풀의 기본 크기입니다.</td><td>AI 모델 호출의 동시 실행 수를 공급자의 한도에 맞출 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-executor.max-pool-size</code></td><td><code>64</code></td><td>AI 모델 분석 스레드 풀의 최대 크기입니다.</td><td>AI 모델 호출의 동시 실행 수를 공급자의 한도에 맞출 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-executor.queue-capacity</code></td><td><code>256</code></td><td>AI 모델 분석 스레드 풀의 대기 자리 수입니다. 모두 차면 작업을 거부하고 과부하로 기록합니다.</td><td>AI 모델 호출의 동시 실행 수를 공급자의 한도에 맞출 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-executor.backpressure-queue-threshold</code></td><td><code>96</code></td><td>분석이 지연된 것으로 처리하는 미완료 분석의 수입니다. 인스턴스마다 집계하며 순서를 대기하는 분석도 포함합니다.</td><td>분석이 누적되어 민감한 호출에 CHALLENGE가 자주 발생할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-executor.backpressure-enabled</code></td><td><code>true</code></td><td>분석이 지연되는 동안 민감한 리소스의 호출이 판정을 대기하게 하는 기능의 활성화 여부입니다. <code>false</code>이면 판정을 대기하게 하지 않습니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>같은 사용자의 분석:</strong> 같은 사용자와 세션의 분석은 한 번에 하나씩 실행합니다.</li>
+<li><strong>대기열이 가득 찬 경우:</strong> Kafka를 사용하지 않으면 이벤트를 즉시 폐기하고, 사용하면 <code>enqueue-timeout-ms</code> 동안 빈자리를 대기한 후 폐기합니다. 0.3.0에서는 이벤트를 등록하는 스레드가 빈자리가 생길 때까지 대기합니다.</li>
+<li><strong>분석이 지연되는 동안의 민감한 호출:</strong> 적용 모드에서 저장된 판정이 없는 사용자가 민감한 리소스를 호출하면 판정을 최대 3초 대기합니다. 그 안에 판정이 생성되지 않으면 해당 호출만 추가 인증(CHALLENGE)으로 거부합니다. 0.3.0 다음 배포부터는 인스턴스마다 동시에 16건까지만 대기하고, 나머지는 대기 없이 거부합니다.</li>
+</ul>
+<details class="more"><summary>거의 변경하지 않는 분석 작업자 설정<small>추출 단위, 스레드 생성, 재시도, 이름</small></summary><div>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.plane.monitor.batch-size</code></td><td><code>8</code></td><td>분석 대기열에서 한 번에 추출하여 처리하는 이벤트 수입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.plane.monitor.flush-interval-ms</code></td><td><code>500</code></td><td>분석 대기열에서 이벤트를 추출하기 위해 대기하는 주기(ms)입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-executor.queue-timeout-ms</code></td><td><code>60000</code></td><td>AI 모델 분석 스레드 풀의 대기 자리에서 작업이 대기하는 최대 시간(ms)입니다. 초과하면 시간 초과로 기록합니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-executor.prestart-core-threads</code></td><td><code>false</code></td><td>AI 모델 분석 스레드 풀의 기본 스레드를 기동 시 미리 생성할지 여부입니다. <code>false</code>이면 필요할 때 생성합니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.plane.agent.max-deferred-retries</code></td><td><code>3</code></td><td>일시적으로 실패한 이벤트를 분석 대기열에 다시 등록하는 최대 횟수입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.plane.agent.auto-start</code></td><td><code>true</code></td><td>판정 엔진 작업자의 자동 시작 여부입니다. <code>false</code>이면 분석을 수행하지 않으며, 이벤트는 재시도 후 폐기됩니다.</td><td>운영 환경에서는 변경하지 않습니다(시험용).</td></tr>
+<tr><td><code>contexa.security.plane.agent.name</code></td><td><code>SecurityPlaneAgent-1</code></td><td>처리 기록과 지표에 표시하는 판정 엔진 작업자의 이름입니다.</td><td>여러 노드를 구분할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.plane.agent.deleted-account-fence-margin-ms</code></td><td><code>60000</code></td><td>삭제된 계정의 지연된 분석 결과를 같은 이름의 새 계정의 결과와 구별하기 위한 여유 시간(ms)입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+</div></details>
+<div class="note"><b><code>contexa.security.plane.agent.*</code>는 AI 에이전트 설정이 아닙니다</b><p>CONTEXA 판정 엔진의 분석 작업자 설정입니다. 사용자를 대신하여 호출하는 AI 에이전트의 제한은 <a href="../../reference/agent/controls.html#settings">정지, 책임자 확인, 제한</a>에 있습니다.</p></div>
+
+<h3 id="provider-throttle">AI 공급자 호출 속도 제한(기본 비활성)</h3>
+<p>유료 API의 분당 요청 한도와 토큰 한도를 초과하지 않도록 모델 호출 전에 필요한 시간만큼 대기합니다. 활성화하면 기본적으로 OpenAI 모델 호출에만 적용합니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   security:
     plane:
       llm-provider-throttle:
         enabled: true
         requests-per-minute: 500
         tokens-per-minute: 200000</code></pre>
-
-<h2 id="request-time">요청 시점 적용 조정</h2>
-<p>요청 시점 적용은 요청이 들어올 때 CONTEXA의 필터가 그 사용자에게 저장된 판정을 확인하고, 필요하면 추가 인증을 요구하거나 요청을 막는 단계입니다. 이 절의 설정은 MFA 시작 잠금, 세션 · 로그아웃 추적, 위협 점수 초기값처럼 그 동작의 세부를 정하며, 대부분 기본값을 그대로 씁니다.</p>
-<div class="note">
-  <strong>요청 시점 필터는 두 보안 모드 모두에서(소유권과 무관) 동작합니다.</strong> CONTEXA가 로그인을 맡는 <code>FULL</code>에서는 CONTEXA가 만든 보안 체인 안에서, 기본 <code>SANDBOX</code>에서는 앱의 보안 체인과 서블릿 필터가 모두 끝난 뒤의 서블릿 필터로 동작합니다. <code>SANDBOX</code>에서는 추가 인증(CHALLENGE)이 CONTEXA MFA 대신 CONTEXA의 추가 인증 화면(<code>/contexa/step-up</code>)으로 이어집니다. 따라서 아래 설정 가운데 CONTEXA MFA를 시작할 때의 잠금(<code>challenge.*</code>)은 <code>FULL</code>에서만 동작합니다. CONTEXA 자체 로그인 맥락에 관한 설정은 CONTEXA가 만든 로그인 체인(<code>FULL</code>의 주 체인, 관리 콘솔 로그인 체인)에 쓰입니다. 저장된 판정은 <a href="#protectable"><code>@Protectable</code> 메서드</a> 앞에서도 적용합니다. 판정별 응답과 해제 방법은 <a href="../../reference/identity/zero-trust-filters.html">요청 시점 적용</a>에 있습니다. 보안 모드와 인증 소유권의 설명은 <a href="../spring-boot.html#ownership">기존 Spring Security 앱에 붙이기</a>에 있습니다.
-</div>
 <table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.zerotrust.max-block-mfa-attempts</code></td><td><code>2</code></td><td>차단(BLOCK)된 사용자가 차단 해제를 요청하기 전에 거치는 MFA의 최대 시도 횟수입니다. 접근 제어 필터 · 해제 API · 안내 화면이 이 값을 씁니다. MFA 실패 처리기는 이 값과 관계없이 두 번째 실패에서 해제 대기를 지웁니다</td><td>해제 MFA를 더 많이 허용할 때(실패 처리기 쪽 한도는 2로 유지됩니다)</td></tr>
-    <tr><td><code>contexa.security.zerotrust.challenge.lock-wait-time</code></td><td><code>0</code></td><td>추가 인증(MFA)을 시작할 때 사용자별 잠금을 얻으려고 기다리는 시간입니다. 0이면 기다리지 않고 바로 포기합니다</td><td>같은 사용자의 요청이 동시에 들어올 때 하나의 MFA를 함께 기다리게 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.challenge.lock-lease-time</code></td><td><code>30s</code></td><td>그 잠금을 유지하는 최대 시간입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.challenge.busy-retry-after-seconds</code></td><td><code>3</code></td><td>잠금을 얻지 못했을 때 응답하는 <code>503 MFA_BUSY_RETRY</code>에 싣는 <code>Retry-After</code> 값(초)입니다</td><td>클라이언트의 재시도 간격을 맞출 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.threat.initial</code></td><td><code>0.3</code></td><td>위협 점수가 아직 없는 사용자에게 부여하는 위협 점수입니다(신뢰 점수 = 1 − 위협 점수)</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.cache.ttl-hours</code></td><td><code>24</code></td><td>강제 로그아웃 등으로 무효화한 세션 · 토큰의 기록을 유지하는 시간(시)입니다. 판정 캐시의 유지 시간이 아닙니다</td><td>무효화 기록을 더 오래 기억해야 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.cache.session-ttl-minutes</code></td><td><code>30</code></td><td>로그아웃을 감지하려고 세션마다 기억해 두는 "직전 로그인 사용자"의 유지 시간(분, 마지막 접근 기준)입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.cache.invalidated-ttl-minutes</code></td><td><code>60</code></td><td>무효화된 세션을 이 JVM이 기억하는 시간(분)입니다</td><td>드물게</td></tr>
-    <tr><td><code>contexa.security.zerotrust.session.tracking-enabled</code></td><td><code>true</code></td><td>로그인 맥락을 저장할 때 사용자의 세션을 함께 기록합니다. <code>false</code>여도 요청을 처리할 때의 세션 추적은 계속되므로, 강제 로그아웃은 그대로 적용됩니다</td><td>로그인 맥락을 저장할 때의 기록을 생략할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.redis.update-interval-seconds</code></td><td><code>30</code></td><td>같은 세션의 추적 기록을 다시 쓰는 최소 간격(초)입니다. 이름과 달리 단독 모드에도 적용됩니다</td><td>저장소 쓰기 횟수를 줄일 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.session-tracking.max-untimed-sessions-per-user</code></td><td><code>64</code></td><td>만료 시각을 알 수 없는 세션 식별자를 사용자당 몇 개까지 추적할지 정합니다. 넘으면 가장 오래 보이지 않은 것부터 추적 대상에서 제외하며, 제외된 세션은 다음 요청으로 다시 등록되기 전까지 강제 로그아웃이 닿지 않습니다. 0 이하이면 제한이 없습니다</td><td>한 사용자가 세션을 아주 많이 쓸 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.analysis.max-age-ms</code></td><td><code>3600000</code></td><td>로그인 MFA 정책이 저장된 분석 결과를 신뢰하는 최대 경과 시간(ms)입니다. 이보다 오래된 분석은 추가 인증이 필요한 것으로 봅니다</td><td>로그인 때 더 최근의 분석을 요구할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.analysis.new-context-limit.decisions</code> / <code>.window</code></td><td><code>6</code> / <code>1m</code></td><td>한 사람이 창 시간 안에 변경된 맥락(다른 세션 · IP · 브라우저)으로 요청할 수 있는 새 판정의 상한입니다. 넘으면 모델에 묻지 않고 그 호출만 추가 인증(CHALLENGE)으로 거부합니다. 0 이하이면 제한이 없습니다. 횟수는 서버마다 메모리에서 세며, 0.3.0 다음 배포부터 분산 모드는 Redis(<code>NewContextDecisionLimitStore</code>)로 인스턴스 사이에 공유합니다</td><td>변경 맥락 재판정 상한을 조정할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.url-policy.fail-closed-on-error</code></td><td><code>false</code></td><td>0.3.0 다음 배포부터 있습니다. 오류 때문에 URL 정책을 평가하지 못했을 때 애플리케이션 요청을 어떻게 처리할지 정합니다. 기본값에서는 요청을 진행하고, <code>true</code>이면 거부합니다. 어느 쪽이든 오류 로그를 남깁니다</td><td>URL 정책을 확인하지 못한 요청을 통과시키지 않으려면 <code>true</code></td></tr>
-  </tbody>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.enabled</code></td><td><code>false</code></td><td>AI 공급자 호출 속도 제한의 활성화 여부입니다. <code>false</code>이면 호출을 지연하지 않습니다.</td><td>호출이 유료 API의 한도에 도달할 때 <code>true</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.open-ai-only</code></td><td><code>true</code></td><td>호출 속도 제한을 OpenAI 모델에만 적용할지 여부입니다. <code>false</code>이면 다른 공급자의 호출에도 적용합니다.</td><td>다른 공급자의 호출도 제한할 때 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.requests-per-minute</code></td><td><code>0</code></td><td>AI 공급자에 전송하는 분당 요청 한도입니다. 0이면 요청 수를 제한하지 않습니다.</td><td>공급자 계정의 분당 요청 한도에 맞춥니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.tokens-per-minute</code></td><td><code>0</code></td><td>AI 공급자에 전송하는 분당 토큰 한도입니다. 0이면 토큰 수를 제한하지 않으며, 두 한도가 모두 0이면 속도 제한을 적용하지 않습니다.</td><td>공급자 계정의 분당 토큰 한도에 맞춥니다.</td></tr>
+</tbody>
 </table>
-<p>설정으로 바꿀 수 없는 고정값도 있습니다. 읽은 허용(ALLOW) 판정은 5초 동안 캐시하고, 다른 판정은 요청마다 읽습니다. 검토 보류(ESCALATE) 응답의 <code>Retry-After</code>는 30초입니다. 차단(BLOCK)은 유효 시간이 없으며 해제될 때까지 남습니다(<a href="../../reference/architecture/decision-engine.html#storage">판정 엔진</a>). 다른 판정의 유효 시간은 고정값이 아니며, <a href="#mode">운영 모드 고르기</a>의 <code>allow-validity</code> · <code>challenge-validity</code> · <code>escalate-validity</code> · <code>technical-challenge-validity</code>로 바꿉니다.</p>
-
-<h3 id="protectable"><code>@Protectable</code> 메서드(두 모드 모두)</h3>
-<p><code>@Protectable</code>이 붙은 메서드는 CONTEXA가 저장된 판정을 확인하고 분석을 시작하는 지점입니다. CONTEXA의 분석은 이 메서드의 호출에서 시작하며, 로그인 성공 자체는 분석하지 않습니다.</p>
+<p>0.3.0 다음 배포부터는 스트리밍 호출에도 적용합니다. 0.3.0은 스트리밍이 아닌 호출에만 적용합니다.</p>
+<details class="more"><summary>순간 허용량과 대기 시간<small>동시 허용 수, 출력 토큰 추정치, 최대 대기</small></summary><div>
 <table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.zerotrust.protectable.rapid-reentry-window-ms</code></td><td><code>5000</code></td><td>같은 요청 안의 재진입을 확인하는 시간(ms)입니다. 한 요청이 이 시간 안에 같은 메서드를 다시 부르면, 일반(비동기) 메서드는 새 분석 없이 실행하고, 즉시 판정(<code>sync</code>) 메서드는 분석이 진행 중이라는 뜻으로 <code>503</code>을 응답합니다. 관찰 모드에서는 즉시 판정 메서드도 실행합니다. 같은 사용자의 서로 다른 요청은 해당하지 않습니다(<a href="../../reference/iam/protectable.html#reentry">같은 요청 안의 재진입</a>)</td><td>요청 처리가 아주 길 때 늘립니다. <code>0</code>이면 끕니다</td></tr>
-    <tr><td><code>contexa.security.zerotrust.protectable.changed-context-sensitive</code></td><td><code>RETURN_BUSY</code></td><td>0.3.0 다음 배포부터 있습니다(0.3.0은 항상 <code>RETURN_BUSY</code>처럼 동작합니다). 세션 · IP · 브라우저가 마지막 판정과 달라진 사람의 <code>sync = false</code> 민감 자원 호출 처리 방식입니다. <code>RETURN_BUSY</code>(기본)는 <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>를 반환하고 백그라운드 분석을 시작하며, <code>WAIT</code>는 요청 안에서 새 맥락 판정을 <code>contexa.security.zerotrust.agent.flight.wait</code>(기본 <code>40s</code>)까지 기다린 뒤 ALLOW일 때만 실행합니다</td><td>클라이언트 재시도 없이 첫 요청 안에서 새 맥락 판정을 기다리려면 <code>WAIT</code></td></tr>
-    <tr><td><code>contexa.security.zerotrust.protectable.escalate-high-risk-async-to-sync</code></td><td><code>true</code></td><td>0.3.0 다음 배포부터 있습니다. 고위험 <code>sync = false</code> 메서드(<code>exportSensitive</code>, <code>privileged</code>, 삭제 · 반출 행위)를 <code>sync = true</code>처럼 요청 안에서 판정합니다</td><td>이런 메서드를 비동기로 두려면 <code>false</code></td></tr>
-    <tr><td><code>contexa.security.zerotrust.protectable.bypass-allow-reuse-on-high-risk-async</code></td><td><code>true</code></td><td>0.3.0 다음 배포부터 있습니다. 유효한 허용이 있어도 고위험 비동기 호출은 다시 분석합니다. 고위험은 <code>exportSensitive</code>, <code>privileged</code>, 삭제 · 반출 행위, 그리고 중요 등급(<code>CRITICAL</code>) 자원에 대한 읽기 이외의 호출입니다</td><td>이런 호출에도 유효한 허용을 그대로 쓰려면 <code>false</code></td></tr>
-    <tr><td><code>contexa.security.zerotrust.protectable.bypass-allow-reuse-on-write</code></td><td><code>false</code></td><td>0.3.0 다음 배포부터 있습니다. <code>true</code>이면 데이터를 만들거나 바꾸는 호출도 유효한 허용으로 넘기지 않고 매번 분석합니다</td><td>모든 변경을 분석해야 할 때(모델 호출이 늘어납니다)</td></tr>
-    <tr><td><code>contexa.security.zerotrust.protectable.fail-closed-on-store-failure-for-sensitive</code></td><td><code>false</code></td><td>0.3.0 다음 배포부터 있습니다. 적용 모드에서 저장소 장애로 민감 자원 호출의 요청 안 판정이 중단됐을 때의 처리를 정합니다. 기본값에서는 판정 없이 메서드를 실행하고, <code>true</code>이면 추가 인증(CHALLENGE)으로 거부합니다</td><td>민감 자원 호출을 판정 없이 실행하지 않아야 할 때</td></tr>
-    <tr><td><code>contexa.security.zerotrust.protectable.deterministic-argument-origin-guard</code></td><td><code>false</code></td><td>0.3.0 다음 배포부터 있습니다. <code>true</code>이면 인자가 AI 에이전트의 도구 출력에서 처음 나타난 호출(<code>ArgumentOrigins</code>)이 반출 · 삭제 · 관리 행위이거나 민감 자원에 쓰는 행위일 때, 모델에 묻지 않고 추가 인증(CHALLENGE)으로 거부합니다. 관찰 모드에서는 기록만 합니다. 책임자가 이미 확인한 요청은 통과합니다</td><td>도구 출력에서 온 값이 확인 없이 이런 작업에 쓰이지 않아야 할 때</td></tr>
-  </tbody>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.max-burst-requests</code></td><td><code>0</code></td><td>속도 제한에서 동시에 허용하는 요청 수의 상한입니다. 0이면 분당 요청 한도와 같은 값을 사용합니다.</td><td>짧은 시간의 요청 급증을 더 허용할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.max-burst-tokens</code></td><td><code>0</code></td><td>속도 제한에서 동시에 허용하는 토큰 수의 상한입니다. 0이면 분당 토큰 한도와 같은 값을 사용합니다.</td><td>짧은 시간의 요청 급증을 더 허용할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.estimated-output-tokens</code></td><td><code>1024</code></td><td>호출 하나의 토큰 수를 계산할 때 프롬프트 토큰에 더하는 출력 토큰의 추정치입니다.</td><td>판정 응답이 기본값보다 훨씬 길거나 짧을 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.plane.llm-provider-throttle.max-wait-ms</code></td><td><code>120000</code></td><td>속도 제한으로 호출이 대기할 수 있는 최대 시간(ms)입니다. 초과하면 호출을 실패로 처리하며, 0 이하이면 제한 없이 대기합니다.</td><td>이벤트 전체 제한 시간(<code>event-timeout-ms</code>) 안에 맞출 때 변경합니다.</td></tr>
+</tbody>
 </table>
-<p>판정 기록이 없는 AI 에이전트의 요청을 어떻게 처리할지(<code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code>)는 <a href="../../reference/agent/controls.html#unrecorded">에이전트 제한</a>에 있습니다.</p>
+</div></details>
 
-<h2 id="session-id">세션 식별자 이름</h2>
-<p>CONTEXA는 요청의 세션을 아래 순서로 알아봅니다. 이 식별자로 무효화된 세션을 걸러내고 세션을 추적합니다(두 모드 모두). 세션 쿠키나 헤더의 이름을 바꾸지 않았다면 이 절의 설정은 그대로 둡니다.</p>
+<h3 id="virtual-threads">가상 스레드(Java 21 이상)</h3>
+<p>CONTEXA는 가상 스레드를 활성화하지 않습니다. <code>spring.threads.virtual.enabled</code>는 Spring Boot의 설정이고 기본값은 <code>false</code>이므로, CONTEXA를 추가해도 애플리케이션의 스레드는 변경되지 않습니다.</p>
+<div class="note warn"><b>Windows의 Java 21, 22, 23에서는 활성화하지 마십시오</b><p>이 버전의 Java에는 가상 스레드가 대기를 마치고 재개될 때 프로세스가 로그 없이 종료될 수 있는 결함(<a href="https://bugs.openjdk.org/browse/JDK-8335362">JDK-8335362</a>)이 있습니다. 종료 코드는 <code>0xC0000005</code>입니다. Java 24 이상과 Linux에는 이 결함이 없습니다.</p><p>이 환경에서 가상 스레드를 활성화하면 기동 시 경고 로그를 기록합니다.</p><p>0.3.0은 Java 21 이상에서 이 설정을 자동으로 <code>true</code>로 지정합니다. 0.3.0을 Windows의 Java 21~23에서 실행하면 <code>spring.threads.virtual.enabled=false</code>를 직접 지정합니다.</p></div>
+<ul>
+<li><strong>즉시 판정이 많은 애플리케이션:</strong> AI 판정을 대기하는 요청(<code>@Protectable(sync = true)</code>)은 그동안 요청 스레드 하나를 점유합니다. 플랫폼 스레드에서는 동시에 처리하는 요청 수가 <code>server.tomcat.threads.max</code>(기본 200)로 제한되므로, 이 값을 늘리거나 가상 스레드를 활성화합니다.</li>
+<li><strong>Java 17:</strong> 이 설정은 효과가 없습니다.</li>
+</ul>
+<details class="more"><summary>가상 스레드를 활성화한 경우의 동작<small>적용 범위, 스레드 풀 크기</small></summary><div>
+<p>Java 21 이상에서 <code>true</code>를 지정하면 Spring Boot가 웹 요청 처리와 Spring 작업 실행기를 가상 스레드로 실행합니다. CONTEXA 자체의 스레드 풀(분석 작업자, AI 모델 호출, 과거 기록 검색, 로그인 메일, 백그라운드 작업)도 가상 스레드 작업자를 사용합니다. 스레드 이름의 접두어(예: <code>contexa-mail-</code>)는 유지됩니다.</p>
+<p>풀의 크기, 대기열, 거부 규칙은 동일합니다. 따라서 동시에 실행하는 분석 수는 두 종류의 스레드에서 같습니다.</p>
+</div></details>
+
+<h2 id="outcome">판정 결과 조정</h2>
+<p>AI 모델이 결정하지 못했거나 너무 약한 대응을 선택한 경우, 또는 판정 기록을 저장하지 못한 경우의 처리를 지정합니다.</p>
+<h3 id="escalate">판정 미확정 시의 대체 대응</h3>
+<p>2차 분석도 검토 보류(ESCALATE)를 선택하거나 실패하면 CONTEXA가 대체 대응으로 판정을 종료합니다. 이후에 수행할 분석이나 사람의 검토가 없기 때문입니다. 기본 대체 대응은 추가 인증(CHALLENGE)입니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.layer2.escalate-fallback-action</code></td><td><code>CHALLENGE</code></td><td>2차 분석이 검토 보류(ESCALATE)를 선택했거나 실패했을 때 대신 적용하는 최종 대응입니다. <code>ESCALATE</code>나 <code>PENDING_ANALYSIS</code>를 지정하면 <code>CHALLENGE</code>로 처리합니다.</td><td>결정하지 못한 요청을 더 엄격하게 처리할 때 <code>BLOCK</code>으로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.allow-escalate-final-action</code></td><td><code>false</code></td><td>2차 분석의 검토 보류(ESCALATE)를 최종 판정으로 저장할지 여부입니다. <code>false</code>이면 대체 대응으로 변경합니다.</td><td>결정하지 못한 요청을 검토 보류로 유지할 때 <code>true</code>로 지정합니다. 이후 요청의 처리는 <a href="../../reference/identity/zero-trust-filters.html">저장된 판정의 적용</a>에 있습니다.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>과부하 보호<small>검토 보류가 집중될 때 2차 분석 생략</small></summary><div>
+<p>과부하 보호는 검토 보류가 대량으로 발생하는 범위와 시나리오에서 2차 분석을 생략하는 기능입니다. 다음 두 조건을 모두 충족하면 1차 분석이 검토 보류를 선택한 요청을 2차 분석 없이 추가 인증(CHALLENGE)으로 종료합니다.</p>
+<ul>
+<li>같은 범위와 시나리오에서 집계한 분석이 11건 이상입니다. 100건에 도달하면 처음부터 다시 집계합니다.</li>
+<li>집계한 분석 중 검토 보류의 비율이 절반을 초과합니다.</li>
+</ul>
+<p>100건, 11건, 절반은 코드에 고정된 값입니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.coldpath.max-escalation-windows</code></td><td><code>10000</code></td><td>과부하 보호가 범위와 시나리오별로 유지하는 집계 창의 최대 수입니다. 초과하면 가장 오래 사용하지 않은 창부터 삭제합니다.</td><td>범위가 매우 많을 때 늘립니다.</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h3 id="minimum-action">최소 대응 규칙</h3>
+<p>판정에 사용하는 사실이 규칙의 조건에 해당하면 모델의 대응이 정해진 하한 이상이어야 합니다. 기본값은 위반을 기록만 하는 <code>OBSERVE</code>입니다. 이 모드는 운영 모드와 별개입니다.</p>
+<table>
+<thead><tr><th>규칙</th><th>조건</th><th>하한</th></tr></thead>
+<tbody>
+<tr><td>규칙 1<br>설명되지 않는 차이</td><td>민감한 리소스의 요청에서 시간, 요일, 네트워크, 단말 중 설명되지 않는 차이가 기준 수(기본 2) 이상입니다.</td><td>추가 인증(CHALLENGE)</td></tr>
+<tr><td>규칙 2<br>새 단말의 내보내기</td><td>민감 등급 이상 리소스의 내보내기(EXPORT)가 설명되지 않는 새 단말이나 네트워크에서 발생합니다.</td><td>추가 인증(CHALLENGE)</td></tr>
+<tr><td>규칙 3<br>정책 미충족</td><td>정책 사실이 "충족하지 않음"입니다.</td><td>검토 보류(ESCALATE, 변경 가능)</td></tr>
+</tbody>
+</table>
+<p>대응의 강도는 허용, 추가 인증, 검토 보류 순으로 높아집니다. 하한을 강제하려면 다음과 같이 지정합니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
+  security:
+    zerotrust:
+      minimum-action:
+        mode: ENFORCE</code></pre>
+<p><code>ENFORCE</code>에서는 시스템 프롬프트에 하한을 명시합니다. 모델의 응답이 하한보다 약하면 한 번 더 요청하고, 그래도 약하면 검토 보류로 변경합니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.minimum-action.mode</code></td><td><code>OBSERVE</code></td><td>최소 대응 규칙의 적용 방식을 선택합니다. <code>OBSERVE</code>는 하한 위반을 기록만 하고, <code>ENFORCE</code>는 하한을 강제합니다.</td><td>하한을 강제할 때 <code>ENFORCE</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.minimum-action.identity.enabled</code></td><td><code>true</code></td><td>최소 대응 규칙 1(설명되지 않는 차이)의 활성화 여부입니다. <code>false</code>이면 규칙 1을 적용하지 않습니다.</td><td>규칙 1을 비활성화할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.minimum-action.identity.min-deviations</code></td><td><code>2</code></td><td>최소 대응 규칙 1을 적용하는 설명되지 않는 차이의 최소 수입니다.</td><td>규칙 1을 더 엄격하게 또는 느슨하게 적용할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.minimum-action.identity.min-resource-class</code></td><td><code>SENSITIVE</code></td><td>최소 대응 규칙 1을 적용하는 최소 리소스 등급입니다.</td><td>규칙 1을 적용할 리소스의 범위를 변경할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.minimum-action.new-device-export.enabled</code></td><td><code>true</code></td><td>최소 대응 규칙 2(새 단말이나 네트워크의 내보내기)의 활성화 여부입니다. <code>false</code>이면 규칙 2를 적용하지 않습니다.</td><td>규칙 2를 비활성화할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.minimum-action.policy-satisfaction.enabled</code></td><td><code>true</code></td><td>최소 대응 규칙 3(정책 미충족)의 활성화 여부입니다. <code>false</code>이면 규칙 3을 적용하지 않습니다.</td><td>규칙 3을 비활성화할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.minimum-action.policy-satisfaction.action</code></td><td><code>ESCALATE</code></td><td>최소 대응 규칙 3(정책 미충족)의 하한입니다. <code>CHALLENGE</code>와 <code>ESCALATE</code>만 지정할 수 있으며, 다른 값이면 기동을 중단합니다.</td><td>정책 미충족의 하한을 추가 인증으로 낮출 때 <code>CHALLENGE</code>로 지정합니다.</td></tr>
+</tbody>
+</table>
+
+<h3 id="audit-outage">판정 기록을 저장하지 못한 경우</h3>
+<p>판정의 감사용 관찰 기록을 데이터베이스에 저장하지 못하면 해당 판정을 적용하지 않습니다. 데이터베이스 장애 중에도 제한 판정을 적용하려면 두 번째 설정을 <code>true</code>로 지정합니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.analysis.audit-failure-cooldown-ms</code></td><td><code>30000</code></td><td>감사용 관찰 기록을 저장하지 못했을 때 같은 컨텍스트의 새 분석을 중지하는 시간(ms)입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.analysis.enforce-restrictive-decision-during-audit-outage</code> <em class="since">0.3.0 다음 배포</em></td><td><code>false</code></td><td>감사용 관찰 기록을 저장하지 못해도 적용 모드에서 제한 판정(BLOCK, ESCALATE, CHALLENGE)을 적용할지 여부입니다. 허용(ALLOW)은 <code>true</code>에서도 적용하지 않습니다.</td><td>데이터베이스 장애 중에도 제한을 적용해야 할 때 <code>true</code>로 지정합니다.</td></tr>
+</tbody>
+</table>
+
+<h2 id="baseline">행위 기준선 학습</h2>
+<p>행위 기준선은 사용자와 조직의 업무 시간, 단말, 네트워크, 대상을 학습한 정상 행동의 기준입니다. 모델은 요청이 이 기준선에서 벗어났는지 평가합니다. 기본값에서 학습이 활성이며 허용 판정만 학습합니다.</p>
+<ul>
+<li>적용 모드에서는 실제로 적용된 허용 판정을, 관찰 모드에서는 전용 저장 영역의 허용 판정을 학습합니다(<a href="../../reference/architecture/decision-engine.html#learning">판정 엔진</a>).</li>
+<li>단독 모드는 학습 상태를 메모리에 저장하므로 재시작하면 삭제됩니다. 학습 상태를 유지하려면 분산 모드를 사용합니다(<a href="infrastructure.html#modes">초기 활성화와 배포</a>).</li>
+</ul>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.baseline.learning.enabled</code></td><td><code>true</code></td><td>행위 기준선 학습의 활성화 여부입니다. <code>false</code>이면 학습하지 않습니다.</td><td>학습을 중지할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.learning.shadow-challenge-as-verified</code></td><td><code>false</code></td><td>관찰 모드에서 추가 인증(CHALLENGE)으로 기록한 요청도 사용자가 추가 인증을 통과한 것처럼 학습할지 여부입니다. 관찰 모드는 추가 인증을 요구하지 않으므로 기본값에서는 이러한 요청을 학습하지 않습니다.</td><td>관찰 모드에서 새 값이 학습되지 않아 같은 사용자에게 CHALLENGE가 반복될 때 <code>true</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.retention</code></td><td><code>30d</code></td><td>새 학습이 없는 행위 기준선의 보관 기간입니다. 마지막 학습 후 이 기간이 지나면 기준선을 삭제합니다.</td><td>조직의 보관 정책이 다를 때 변경합니다.</td></tr>
+</tbody>
+</table>
+
+<h3 id="baseline-established">기준선 확정 조건</h3>
+<p>학습한 요청이 충분하지 않으면 기준선은 확정되지 않은 상태입니다. 개인 기준선은 학습 요청 수, 학습 기간, 새 값의 비율을 모두 충족할 때 확정됩니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.baseline.statistical.min-samples</code></td><td><code>20</code></td><td>개인 기준선의 확정에 필요한 최소 학습 요청 수입니다.</td><td>기준선이 너무 늦거나 빠르게 확정될 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.statistical.min-days</code></td><td><code>5</code></td><td>개인 기준선의 확정에 필요한 최소 학습 날짜 수입니다.</td><td>기준선이 너무 늦거나 빠르게 확정될 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.statistical.min-organization-members</code></td><td><code>3</code></td><td>조직 기준선의 확정에 필요한 서로 다른 구성원의 수입니다.</td><td>구성원이 적은 조직에서 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.statistical.convergence-window</code></td><td><code>10</code></td><td>새 값의 비율을 계산하는 최근 학습의 횟수입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.statistical.max-new-value-ratio</code></td><td><code>0.2</code></td><td>기준선 확정에 허용하는 새 값의 최대 비율입니다. 최근 학습(<code>convergence-window</code>) 중 처음 관찰된 값의 비율이 이 값 이하이면 조건을 충족합니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+
+<h3 id="baseline-promotion">새 값의 학습 보류</h3>
+<p>설명되지 않는 새 값은 즉시 학습하지 않고 보류합니다. 같은 값이 서로 다른 날짜에 반복해서 관찰되거나 그 값으로 검증을 통과하면 학습합니다. 예를 들어 민감한 리소스를 새 네트워크에서 요청하면, 같은 네트워크가 다른 날 다시 관찰된 후에 기준선에 반영합니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.baseline.promotion.enabled</code></td><td><code>true</code></td><td>설명되지 않는 새 값의 학습을 보류할지 여부입니다. <code>false</code>이면 새 값을 즉시 학습합니다.</td><td>새 값을 즉시 학습하게 할 때 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.promotion.min-resource-class</code></td><td><code>SENSITIVE</code></td><td>사용자의 요청에서 새 시각, 요일, 네트워크, 단말의 학습을 보류하는 최소 리소스 등급입니다.</td><td>보류할 리소스의 범위를 변경할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.promotion.origin-min-resource-class</code> <em class="since">0.3.0 다음 배포</em></td><td><code>NORMAL</code></td><td>새 네트워크나 새 단말의 학습만 별도로 보류하는 최소 리소스 등급입니다.</td><td>민감 등급보다 낮은 리소스의 요청에서 새 네트워크와 단말을 즉시 학습할 때 <code>SENSITIVE</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.promotion.agent.enabled</code></td><td><code>true</code></td><td>AI 에이전트의 요청에서 처음 관찰된 대상, 행동, 크기, 속도, 네트워크, 단말의 학습을 보류할지 여부입니다. 리소스 등급과 관계없이 적용합니다.</td><td>AI 에이전트의 학습 보류를 비활성화할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.promotion.min-observations</code></td><td><code>2</code></td><td>보류한 값을 학습하기 위해 같은 값이 관찰되어야 하는 횟수입니다.</td><td>보류한 값을 더 빠르게 또는 늦게 학습하게 할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.promotion.min-distinct-days</code></td><td><code>2</code></td><td>보류한 값을 학습하기 위해 같은 값이 관찰되어야 하는 서로 다른 날짜 수입니다.</td><td>보류한 값을 더 빠르게 또는 늦게 학습하게 할 때 변경합니다.</td></tr>
+</tbody>
+</table>
+<p>0.3.0 다음 배포부터는 일반 리소스를 한 번 허용받아도 그 네트워크나 단말을 평소의 것으로 학습하지 않습니다. 이어서 민감한 리소스를 요청하면 처음 관찰된 위치의 요청으로 기록됩니다. 그 위치에서 추가 인증을 통과하거나 다른 날짜에 다시 사용하면 평소의 것으로 처리합니다.</p>
+<details class="more"><summary>거의 변경하지 않는 학습 설정<small>평균 계수, 가중치, 만료, 반감기, 검증 통과</small></summary><div>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.baseline.learning.alpha</code></td><td><code>0.1</code></td><td>행위 기준선 학습에 사용하는 지수 이동 평균의 계수입니다. 클수록 최근 요청을 크게 반영합니다.</td><td>기준선이 변화에 더 빠르게 또는 느리게 반응하게 할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.learning.verified-weight</code></td><td><code>0.5</code></td><td>추가 인증을 통과했거나 관리자가 차단을 해제한 요청을 학습할 때의 가중치입니다. 허용된 요청의 가중치는 1입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.learning.unverified-expiry</code></td><td><code>30d</code></td><td>검증 없이 학습한 값이 다시 관찰되지 않을 때 기준선에 유지되는 기간입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.learning.half-life</code></td><td><code>14d</code></td><td>한 항목에서 여러 값이 자리를 두고 경쟁할 때 오래된 빈도의 비중을 줄이는 반감기입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.baseline.promotion.verified-promotes</code></td><td><code>true</code></td><td>보류한 값으로 검증을 통과하면 즉시 학습할지 여부입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h2 id="prompt">판정 프롬프트 조정</h2>
+<p>판정 프롬프트는 지시문과 판정의 근거(요청 정보, 행위 기준선, 과거 판정 기록)를 담아 AI 모델에 전송하는 입력입니다. 기본값에서 판정이 정상적으로 생성되면 변경하지 않습니다.</p>
+<p>프롬프트의 내용은 <a href="../../reference/architecture/prompt-engineering.html">판정 프롬프트</a>에, 분석 단계별 모델과 출력 토큰 한도, 공급자 옵션은 <a href="ai.html">AI 모델 연결</a>에 있습니다.</p>
+
+<h3 id="prompt-bundle">프롬프트 버전 지정</h3>
+<p>판정은 관리 콘솔에서 선택한 프롬프트 버전을 사용합니다(<a href="../../reference/architecture/prompt-versions.html">프롬프트 버전 관리</a>). 콘솔에서 선택한 버전이 없으면 아래 설정의 버전을, 둘 다 없으면 CONTEXA가 제공하는 최신 버전을 사용합니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
+  security:
+    tiered:
+      prompt-bundle:
+        active: v2.0</code></pre>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.prompt-bundle.active</code></td><td>없음</td><td>관리 콘솔에서 선택한 버전이 없을 때 판정에 사용하는 프롬프트 버전입니다(<code>v2.0</code> 형식). 판정할 때마다 다시 읽습니다.</td><td>설정 파일로 버전을 고정할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.prompt.versions.directory</code></td><td>없음</td><td>프롬프트 버전 문서를 보관하는 폴더입니다. 서버는 기동 시와 이후 1분마다 이 폴더를 읽습니다.</td><td>버전을 파일로 관리할 때 지정합니다.</td></tr>
+</tbody>
+</table>
+<p>이전 묶음 v19, v20, v21은 제거되었습니다. 설정이 이전 이름(<code>2026.10.30-v21.19</code> 등)을 지정하면 경고 로그를 한 번 기록하고 그 값을 사용하지 않습니다.</p>
+<details class="more"><summary>시험용 버전의 병행 실행 한도<small>실행 비율, 하루 최대 횟수</small></summary><div>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.prompt-bundle.shadow.sample-percent</code></td><td><code>0</code></td><td>시험용 프롬프트 버전을 병행 실행하는 요청의 비율(0~100)입니다. 버전의 등록 정보(레지스트리 행)에 비율이 없을 때 적용하며, 0이면 실행하지 않습니다.</td><td>일반적으로 변경하지 않습니다. 시험용 버전의 비율은 보통 관리 콘솔에서 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.prompt-bundle.shadow.daily-call-cap</code></td><td><code>100</code></td><td>서버마다 UTC 기준 하루 동안 시험용 프롬프트 버전을 병행 실행하는 최대 횟수입니다(실행마다 모델 호출 1회). 버전의 등록 정보(레지스트리 행)에 값이 없을 때 적용합니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h3 id="prompt-content">프롬프트에 포함하는 정보의 양</h3>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.layer1.vector-search-limit</code></td><td><code>12</code></td><td>1차 분석이 과거 판정 기록에서 조회하는 건수입니다. 정확 조회와 유사 사례를 찾는 유사도 검색에 모두 적용합니다.</td><td>과거 기록을 더 많이 또는 더 적게 제공할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.rag-top-k</code></td><td><code>5</code></td><td>2차 분석이 1차 분석의 기록을 재사용하지 않고 검색할 때 조회하는 건수입니다.</td><td>2차 분석에 기록을 더 많이 제공할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.rag.similarity-threshold</code></td><td><code>0.5</code></td><td>1차 분석의 유사도 검색이 기록으로 인정하는 최소 유사도입니다.</td><td>관련 없는 기록이 포함될 때 높입니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.rag.similarity-threshold</code></td><td><code>0.5</code></td><td>2차 분석의 유사도 검색이 기록으로 인정하는 최소 유사도입니다.</td><td>관련 없는 기록이 포함될 때 높입니다.</td></tr>
+<tr><td><code>contexa.security.tiered.truncation.layer1.payload</code></td><td><code>200</code></td><td>프롬프트에 포함하는 요청 본문의 최대 길이(글자 수)입니다. 초과한 부분은 제외합니다.</td><td>요청 본문이 판정에 중요할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.tiered.argument-origin.quote-excerpt</code></td><td><code>true</code></td><td>AI 에이전트가 호출한 <code>@Protectable</code> 메서드의 인자가 처음 나타난 도구 출력의 문장을 판정에 인용할지 여부입니다. <code>false</code>이면 출처 도구만 기록합니다.</td><td>도구 출력에 민감한 내용이 포함될 수 있으면 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.argument-origin.max-excerpt-chars</code></td><td><code>300</code></td><td>판정에 인용하는 도구 출력 문장의 최대 길이(0~300자)입니다. 0이면 인용하지 않습니다.</td><td>인용을 줄이거나 사용하지 않을 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.prompt-runtime.isolate-argument-origin-excerpt</code> <em class="since">0.3.0 다음 배포</em></td><td><code>false</code></td><td>인용한 도구 출력 문장을 프롬프트의 신뢰할 수 없는 글 블록에만 기록할지 여부입니다. <code>true</code>이면 판정 사실에는 인용문의 번호만 기록합니다.</td><td>도구 출력의 글을 판정 사실과 분리할 때 <code>true</code>로 지정합니다.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>거의 변경하지 않는 설정과 효과가 없는 설정<small>진단용 검색, 세션 컨텍스트, 읽히지 않는 설정</small></summary><div>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.layer1.session.max-recent-actions</code></td><td><code>100</code></td><td>1차 분석의 세션 컨텍스트가 보관하는 최근 행동의 수입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.cache.max-size</code></td><td><code>1000</code></td><td>1차 분석의 세션 컨텍스트 캐시가 보관하는 최대 항목 수입니다.</td><td>동시 세션이 매우 많을 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.cache.ttl-minutes</code></td><td><code>30</code></td><td>1차 분석의 세션 컨텍스트 캐시 항목을 마지막으로 읽은 후 유지하는 시간(분)입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.rag.multi-query-search-enabled</code></td><td><code>false</code></td><td>1차 분석에서 더 넓은 범위의 과거 기록 검색을 추가로 수행할지 여부입니다(진단용). <code>false</code>이면 해당 사용자의 범위에서 한 번만 검색합니다.</td><td>진단할 때만 변경합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.rag.supporting-search-enabled</code></td><td><code>false</code></td><td>1차 분석의 보조 검색 활성화 여부입니다(진단용).</td><td>진단할 때만 변경합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.prompt.max-similar-events</code> <em class="off">효과 없음</em></td><td><code>2</code></td><td>현재 버전에서 효과가 없는 설정입니다. 값을 읽는 코드가 없습니다(<a href="../configuration.html#unused-keys">설정 안내</a>).</td><td>변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.prompt.max-rag-documents</code> <em class="off">효과 없음</em></td><td><code>12</code></td><td>현재 버전에서 효과가 없는 설정입니다. 이 값으로 생성하는 요약을 프롬프트에 포함하지 않습니다.</td><td>변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.prompt.include-event-id</code> <em class="off">효과 없음</em></td><td><code>false</code></td><td>현재 버전에서 효과가 없는 설정입니다. 값을 읽는 코드가 없습니다.</td><td>변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.prompt.include-raw-timestamp</code> <em class="off">효과 없음</em></td><td><code>false</code></td><td>현재 버전에서 효과가 없는 설정입니다. 값을 읽는 코드가 없습니다.</td><td>변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.truncation.layer1.rag-document</code> <em class="off">효과 없음</em></td><td><code>180</code></td><td>현재 버전에서 효과가 없는 설정입니다. 이 길이로 줄인 글을 프롬프트에 포함하지 않습니다.</td><td>변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+<p>프롬프트에는 <code>max-rag-documents</code>의 값과 관계없이 과거 기록이 최대 5줄 포함됩니다.</p>
+</div></details>
+
+<h3 id="context">업무 컨텍스트 수집</h3>
+<p>판정에 제공하는 업무 컨텍스트(요청 시각, 최근 로그인 실패, 행위 기준선의 근거가 되는 관찰)를 수집하는 방식입니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.plane.context.time-zone</code></td><td>없음</td><td>이벤트의 시, 분, 요일을 해석하는 조직의 시간대입니다(예: <code>Asia/Seoul</code>). 지정하지 않으면 서버의 시스템 시간대를 사용합니다.</td><td>서버와 조직의 시간대가 다를 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.plane.context.login-failure-window-minutes</code></td><td><code>5</code></td><td>판정에 제공하는 최근 로그인 실패 횟수의 집계 기간(분)입니다.</td><td>로그인 실패를 더 긴 기간으로 평가할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.plane.context.observation-capacity</code></td><td><code>5000</code></td><td>업무 프로필과 역할 범위마다 보관하는 관찰의 최대 수입니다. 가득 차면 오래된 관찰부터 삭제합니다.</td><td>더 긴 이력을 사용하거나 메모리를 절약할 때 변경합니다. 행위 기준선은 최대 이 수만큼의 관찰에서 읽으므로, 클수록 판정마다 읽는 양이 늘어납니다.</td></tr>
+</tbody>
+</table>
+
+<h3 id="prompt-runtime">응답의 일관성과 출력 형식</h3>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.prompt-runtime.native-structured-output-enabled</code></td><td><code>true</code></td><td>모델의 구조화 출력 기능을 사용할지 여부입니다. <code>false</code>이면 응답을 검증하는 변환 방식으로 처리합니다.</td><td>모델이 구조화 출력을 정상적으로 처리하지 못할 때 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.prompt-runtime.native-structured-output-disabled-profiles</code></td><td>없음</td><td>구조화 출력을 사용하지 않는 토큰 예산 프로필의 목록입니다.</td><td>일부 프로필에서만 구조화 출력을 비활성화할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.prompt-runtime.budget-enforcement</code></td><td><code>OBSERVE_ONLY</code></td><td>사용자 프롬프트가 토큰 예산을 초과할 때의 처리를 선택합니다. <code>OBSERVE_ONLY</code>는 기록만 하고, <code>ENFORCE</code>는 우선순위가 낮은 항목부터 제외합니다.</td><td>프롬프트 크기를 예산 안으로 제한할 때 <code>ENFORCE</code>로 지정합니다.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>거의 변경하지 않는 모델 호출 설정<small>온도, 시드, 토큰 예산 프로필</small></summary><div>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.determinism.temperature</code></td><td><code>0.0</code></td><td>판정 호출의 온도입니다. 낮을수록 같은 입력에 같은 응답이 생성될 가능성이 높습니다.</td><td>일반적으로 변경하지 않습니다. 공급자와 모델이 지원하는 경우에만 전달합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.determinism.seed</code></td><td><code>1</code></td><td>같은 입력에 같은 응답이 생성되도록 판정 호출에 지정하는 시드입니다.</td><td>일반적으로 변경하지 않습니다. 공급자와 모델이 지원하는 경우에만 전달합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.default-budget-profile</code></td><td><code>CORTEX_L1_INTERACTIVE_STRICT</code></td><td>1차 분석 프롬프트의 기본 토큰 예산 프로필입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.default-budget-profile</code></td><td><code>CORTEX_L2_EXPERT_STRICT</code></td><td>2차 분석 프롬프트의 기본 토큰 예산 프로필입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h3 id="vector-cache">과거 기록 검색 캐시</h3>
+<p>과거 판정 기록의 검색 결과를 캐시합니다. 새 기록이 검색 결과에 반영되는 시점을 조정할 때만 변경합니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.vector-cache.enabled</code></td><td><code>true</code></td><td>과거 판정 기록 검색 결과의 캐시 활성화 여부입니다. <code>false</code>이면 매번 다시 검색합니다.</td><td>검색 결과를 매번 새로 조회해야 할 때 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.vector-cache.expire-minutes</code></td><td><code>5</code></td><td>과거 판정 기록 검색 결과를 캐시에 유지하는 시간(분)입니다.</td><td>새 기록을 더 빠르게 반영할 때 줄입니다.</td></tr>
+<tr><td><code>contexa.security.tiered.vector-cache.max-size</code></td><td><code>10000</code></td><td>과거 판정 기록 검색 캐시의 최대 항목 수입니다.</td><td>사용자가 매우 많을 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.tiered.vector-cache.invalidate-on-write</code></td><td><code>true</code></td><td>새 기록을 저장할 때 해당 사용자와 조직의 검색 결과 캐시를 삭제할지 여부입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.tiered.vector-cache.record-stats</code></td><td><code>true</code></td><td>과거 판정 기록 검색 캐시의 통계를 기록할지 여부입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+
+<h2 id="request-time">저장된 판정의 적용 조정</h2>
+<p>요청을 수신하면 CONTEXA의 필터가 사용자에게 저장된 판정을 확인하고, 필요하면 추가 인증을 요구하거나 요청을 차단합니다. 대부분의 애플리케이션은 기본값을 그대로 사용합니다. 판정별 응답과 해제 방법은 <a href="../../reference/identity/zero-trust-filters.html">저장된 판정의 적용</a>에 있습니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.max-block-mfa-attempts</code></td><td><code>2</code></td><td>차단(BLOCK)된 사용자가 차단 해제를 요청하기 전에 수행하는 MFA의 최대 시도 횟수입니다. 접근 제어 필터, 해제 API, 안내 화면이 사용합니다.</td><td>해제 MFA를 더 많이 허용할 때 변경합니다. MFA 실패 처리기는 설정과 관계없이 두 번째 실패에서 해제 대기를 삭제합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.url-policy.fail-closed-on-error</code> <em class="since">0.3.0 다음 배포</em></td><td><code>false</code></td><td>오류로 URL 정책을 평가하지 못한 요청을 거부할지 여부입니다. <code>false</code>이면 요청을 진행하며, 두 경우 모두 오류 로그를 기록합니다.</td><td>URL 정책을 확인하지 못한 요청을 허용하지 않을 때 <code>true</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.analysis.new-context-limit.decisions</code></td><td><code>6</code></td><td>한 사용자가 집계 시간 안에 변경된 컨텍스트(다른 세션, IP, 브라우저)로 요청할 수 있는 새 판정의 최대 수입니다. 0 이하이면 제한하지 않습니다.</td><td>변경된 컨텍스트의 재판정 빈도를 조정할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.analysis.new-context-limit.window</code></td><td><code>1m</code></td><td>변경된 컨텍스트의 새 판정 수를 집계하는 시간입니다. 0 이하이면 기본값을 사용하고 오류 로그를 기록합니다.</td><td>변경된 컨텍스트의 재판정 빈도를 조정할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.analysis.max-age-ms</code></td><td><code>3600000</code></td><td>로그인 MFA 정책이 저장된 분석 결과를 신뢰하는 최대 경과 시간(ms)입니다. 더 오래된 분석은 추가 인증이 필요한 것으로 처리합니다.</td><td>로그인 시 더 최근의 분석을 요구할 때 줄입니다.</td></tr>
+</tbody>
+</table>
+<p>변경된 컨텍스트의 새 판정 수가 상한을 초과하면 모델을 호출하지 않고 해당 호출만 추가 인증(CHALLENGE)으로 거부합니다. 횟수는 서버마다 메모리에서 집계합니다. 0.3.0 다음 배포부터 분산 모드는 Redis(<code>NewContextDecisionLimitStore</code>)로 인스턴스 사이에 공유합니다.</p>
+<details class="more"><summary>보안 모드에 따라 적용되는 설정<small><code>SANDBOX</code>, <code>FULL</code></small></summary><div>
+<p>요청 시점 필터는 인증 소유권과 관계없이 두 보안 모드 모두에서 동작합니다. 저장된 판정은 <a href="#protectable"><code>@Protectable</code> 메서드</a>의 실행 직전에도 적용합니다.</p>
+<table>
+<thead><tr><th>항목</th><th><code>SANDBOX</code>(기본)</th><th><code>FULL</code></th></tr></thead>
+<tbody>
+<tr><td>필터의 실행 위치</td><td>애플리케이션의 보안 체인과 서블릿 필터가 모두 끝난 후 서블릿 필터로 실행합니다.</td><td>CONTEXA가 생성한 보안 체인 안에서 실행합니다.</td></tr>
+<tr><td>추가 인증(CHALLENGE)</td><td>CONTEXA의 추가 인증 화면(<code>/contexa/step-up</code>)으로 연결합니다.</td><td>CONTEXA MFA를 시작합니다.</td></tr>
+<tr><td>MFA 시작 잠금(<code>challenge.*</code>)</td><td>적용하지 않습니다.</td><td>적용합니다.</td></tr>
+<tr><td>CONTEXA 보안 컨텍스트에 관한 설정</td><td>관리 콘솔의 로그인 체인에 적용합니다.</td><td>주 체인과 관리 콘솔의 로그인 체인에 적용합니다.</td></tr>
+</tbody>
+</table>
+<p>보안 모드와 인증 소유권은 <a href="../spring-boot.html#ownership">기존 Spring Security 애플리케이션 연동</a>에서 설명합니다.</p>
+</div></details>
+<details class="more"><summary>거의 변경하지 않는 설정<small>MFA 시작 잠금, 위협 점수, 세션 추적과 무효화 기록</small></summary><div>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.challenge.lock-wait-time</code></td><td><code>0</code></td><td>추가 인증(MFA)을 시작할 때 사용자별 잠금을 획득하기 위해 대기하는 시간입니다. 0이면 대기하지 않고 즉시 중단합니다.</td><td>같은 사용자의 동시 요청이 하나의 MFA를 함께 대기하게 할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.challenge.lock-lease-time</code></td><td><code>30s</code></td><td>추가 인증(MFA) 시작 잠금을 유지하는 최대 시간입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.challenge.busy-retry-after-seconds</code></td><td><code>3</code></td><td>추가 인증 잠금을 획득하지 못한 응답(<code>503 MFA_BUSY_RETRY</code>)의 <code>Retry-After</code> 값(초)입니다.</td><td>클라이언트의 재시도 간격에 맞출 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.threat.initial</code></td><td><code>0.3</code></td><td>위협 점수가 없는 사용자에게 부여하는 초기 위협 점수입니다(신뢰 점수 = 1 − 위협 점수).</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.session.tracking-enabled</code></td><td><code>true</code></td><td>보안 컨텍스트를 저장할 때 사용자의 세션을 함께 기록할지 여부입니다. <code>false</code>여도 요청 처리 중의 세션 추적은 계속되므로 강제 로그아웃은 적용됩니다.</td><td>보안 컨텍스트를 저장할 때의 기록을 생략할 때 변경합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.session-tracking.max-untimed-sessions-per-user</code></td><td><code>64</code></td><td>만료 시각을 알 수 없는 세션 식별자를 사용자마다 추적하는 최대 수입니다. 0 이하이면 제한하지 않습니다.</td><td>한 사용자가 매우 많은 세션을 사용할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.redis.update-interval-seconds</code></td><td><code>30</code></td><td>같은 세션의 추적 기록을 다시 저장하는 최소 간격(초)입니다. 이름과 달리 단독 모드에도 적용됩니다.</td><td>저장소의 쓰기 횟수를 줄일 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.cache.ttl-hours</code></td><td><code>24</code></td><td>강제 로그아웃 등으로 무효화한 세션과 토큰의 기록을 유지하는 시간(시)입니다. 판정 캐시의 유지 시간이 아닙니다.</td><td>무효화 기록을 더 오래 유지할 때 늘립니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.cache.session-ttl-minutes</code></td><td><code>30</code></td><td>로그아웃을 감지하기 위해 세션마다 보관하는 직전 로그인 사용자 정보의 유지 시간(분)입니다. 마지막 접근을 기준으로 합니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.cache.invalidated-ttl-minutes</code></td><td><code>60</code></td><td>무효화된 세션을 각 JVM의 메모리에 보관하는 시간(분)입니다.</td><td>일반적으로 변경하지 않습니다.</td></tr>
+</tbody>
+</table>
+<p>추적하는 세션이 <code>max-untimed-sessions-per-user</code>를 초과하면 가장 오래 관찰되지 않은 세션부터 추적에서 제외합니다. 제외된 세션은 다음 요청으로 다시 등록될 때까지 강제 로그아웃이 적용되지 않습니다.</p>
+</div></details>
+<details class="more"><summary>설정으로 변경할 수 없는 고정값<small>캐시 5초, <code>Retry-After</code> 30초</small></summary><div>
+<ul>
+<li>조회한 허용(ALLOW) 판정은 5초 동안 캐시합니다. 다른 판정은 요청마다 조회합니다.</li>
+<li>검토 보류(ESCALATE) 응답의 <code>Retry-After</code>는 30초입니다.</li>
+<li>차단(BLOCK)에는 유효 시간이 없습니다. 다른 판정의 유효 시간은 <a href="#validity">판정의 유효 시간</a>에서 변경합니다.</li>
+</ul>
+</div></details>
+
+<h3 id="protectable"><code>@Protectable</code> 메서드</h3>
+<p><code>@Protectable</code> 메서드는 CONTEXA가 저장된 판정을 확인하고 분석을 시작하는 지점입니다. 로그인 성공 자체는 분석하지 않습니다. 다음 설정은 두 보안 모드 모두에 적용됩니다.</p>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.protectable.escalate-high-risk-async-to-sync</code> <em class="since">0.3.0 다음 배포</em></td><td><code>true</code></td><td>고위험 비동기(<code>sync = false</code>) 메서드를 <code>sync = true</code>처럼 요청 안에서 판정할지 여부입니다. <code>exportSensitive</code>, <code>privileged</code>, 삭제, 내보내기 작업이 고위험에 해당합니다.</td><td>고위험 메서드를 비동기로 유지할 때 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.protectable.bypass-allow-reuse-on-high-risk-async</code> <em class="since">0.3.0 다음 배포</em></td><td><code>true</code></td><td>유효한 허용이 있어도 고위험 비동기 호출을 다시 분석할지 여부입니다. <code>exportSensitive</code>, <code>privileged</code>, 삭제, 내보내기와 중요 등급(<code>CRITICAL</code>) 리소스에 대한 읽기 이외의 호출이 고위험에 해당합니다.</td><td>고위험 호출에도 유효한 허용을 사용할 때 <code>false</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.protectable.bypass-allow-reuse-on-write</code> <em class="since">0.3.0 다음 배포</em></td><td><code>false</code></td><td>유효한 허용이 있어도 데이터를 생성하거나 변경하는 호출을 매번 분석할지 여부입니다.</td><td>모든 변경을 분석해야 할 때 <code>true</code>로 지정합니다. 모델 호출이 늘어납니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.protectable.changed-context-sensitive</code> <em class="since">0.3.0 다음 배포</em></td><td><code>RETURN_BUSY</code></td><td>세션, IP, 브라우저가 마지막 판정과 달라진 사용자가 민감한 리소스의 <code>sync = false</code> 메서드를 호출할 때의 처리를 선택합니다. <code>RETURN_BUSY</code>는 거부 후 백그라운드에서 분석하고, <code>WAIT</code>는 요청 안에서 새 판정을 대기합니다.</td><td>클라이언트의 재시도 없이 첫 요청에서 새 판정을 대기할 때 <code>WAIT</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.protectable.fail-closed-on-store-failure-for-sensitive</code> <em class="since">0.3.0 다음 배포</em></td><td><code>false</code></td><td>적용 모드에서 저장소 장애로 요청 안의 판정이 중단된 민감한 리소스의 호출을 추가 인증(CHALLENGE)으로 거부할지 여부입니다. <code>false</code>이면 판정 없이 메서드를 실행합니다.</td><td>민감한 리소스의 호출을 판정 없이 실행하지 않아야 할 때 <code>true</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.protectable.deterministic-argument-origin-guard</code> <em class="since">0.3.0 다음 배포</em></td><td><code>false</code></td><td>AI 에이전트의 도구 출력에서 처음 나타난 인자를 사용하는 위험한 호출을 모델 호출 없이 추가 인증(CHALLENGE)으로 거부할지 여부입니다. 관찰 모드에서는 기록만 합니다.</td><td>도구 출력의 값이 확인 없이 위험한 작업에 사용되지 않아야 할 때 <code>true</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.protectable.rapid-reentry-window-ms</code></td><td><code>5000</code></td><td>한 요청이 같은 <code>@Protectable</code> 메서드를 다시 호출하는지 확인하는 시간(ms)입니다. 같은 사용자의 서로 다른 요청에는 적용하지 않습니다(<a href="../../reference/iam/protectable.html#reentry">@Protectable</a>).</td><td>요청 처리 시간이 매우 길 때 늘립니다. <code>0</code>이면 확인하지 않습니다.</td></tr>
+</tbody>
+</table>
+<p>저장된 판정이 없는 AI 에이전트 요청의 처리(<code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code>)는 <a href="../../reference/agent/controls.html#unrecorded">정지, 책임자 확인, 제한</a>에 있습니다.</p>
+<details class="more"><summary>설정별 세부 동작<small>재진입, 변경된 컨텍스트, 도구 출력의 인자</small></summary><div>
+<ul>
+<li><strong>재진입(<code>rapid-reentry-window-ms</code>):</strong> 지정한 시간 안에 같은 메서드를 다시 호출하면 기본(비동기) 메서드는 새 분석 없이 실행합니다. 즉시 판정(<code>sync</code>) 메서드는 분석이 진행 중임을 알리는 <code>503</code>으로 응답하며, 관찰 모드에서는 실행합니다.</li>
+<li><strong><code>changed-context-sensitive: RETURN_BUSY</code>:</strong> <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>로 응답하고 백그라운드 분석을 시작합니다. 0.3.0은 항상 이 방식으로 동작합니다.</li>
+<li><strong><code>changed-context-sensitive: WAIT</code>:</strong> 새 컨텍스트의 판정을 <code>contexa.security.zerotrust.agent.flight.wait</code>(기본 <code>40s</code>)까지 대기하고, 허용(ALLOW)인 경우에만 메서드를 실행합니다.</li>
+<li><strong><code>deterministic-argument-origin-guard</code>의 대상:</strong> 인자가 도구 출력에서 처음 나타난 호출(<code>ArgumentOrigins</code>) 중 내보내기, 삭제, 관리 작업과 민감한 리소스에 대한 쓰기입니다. 책임자가 이미 확인한 요청은 통과합니다.</li>
+</ul>
+</div></details>
+
+<h2 id="inputs">요청 정보와 외부 신호</h2>
+<p>클라이언트 IP와 세션을 식별하는 방식, 다른 시스템의 위험 신호를 수신하는 방식을 지정합니다.</p>
+<h3 id="trusted-proxies">클라이언트 IP와 신뢰할 프록시</h3>
+<p>기본적으로 <code>X-Forwarded-For</code>를 신뢰하지 않고 접속 주소를 클라이언트 IP로 사용합니다. 애플리케이션 앞에 로드 밸런서나 게이트웨이가 있으면 접속 주소가 그 장비의 주소이므로, 장비를 신뢰할 프록시로 등록해야 실제 클라이언트 IP를 확인할 수 있습니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
+  security:
+    tiered:
+      security:
+        trusted-proxies:
+          - 10.0.0.0/8   # 로드 밸런서의 주소 또는 CIDR</code></pre>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.security.trusted-proxies</code></td><td>없음</td><td>판정 이벤트, 세션 지문, IP 접근 제한에서 신뢰할 프록시의 주소와 CIDR 목록입니다. 접속 주소가 목록에 있을 때만 <code>X-Forwarded-For</code>(없으면 <code>X-Real-IP</code>)를 사용합니다.</td><td>애플리케이션 앞에 로드 밸런서나 게이트웨이가 있을 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.tiered.security.trusted-proxy-validation-enabled</code></td><td><code>true</code></td><td>전달 헤더를 전송한 프록시의 검사 여부입니다. <code>false</code>이면 모든 전송자의 전달 헤더를 신뢰합니다.</td><td>변경하지 않습니다. <code>false</code>이면 누구나 전달 헤더를 위조할 수 있습니다.</td></tr>
+</tbody>
+</table>
+<p>기존 로그인 연동에서 사용하는 <code>contexa.bridge.network.trusted-proxies</code>와는 별개의 설정입니다.</p>
+
+<h3 id="risk-signals">외부 위험 신호 수신(기본 비활성)</h3>
+<p>IdP 등 다른 시스템이 전송하는 철회와 위험 신호(Security Event Token, OpenID SSF, CAEP, RISC)를 <code>POST /contexa/api/risk-signals</code>로 수신합니다. 전송하는 시스템이 이 경로에 접근할 수 있도록 애플리케이션의 인가 정책이 허용해야 합니다.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
+  security:
+    zerotrust:
+      risk-signals:
+        receiver-enabled: true
+        audience: https://app.example.com
+        transmitters:
+          - issuer: https://idp.example.com
+            jwks-uri: https://idp.example.com/jwks</code></pre>
+<table>
+<thead><tr><th>수신한 신호</th><th>처리</th></tr></thead>
+<tbody>
+<tr><td>서명을 검증한 신호</td><td><code>202</code>로 응답합니다. 대상 주체의 판정을 삭제하여 다음 요청에서 다시 판정합니다. 이미 적용된 제한(BLOCK, ESCALATE, CHALLENGE)은 유지합니다.</td></tr>
+<tr><td>세션을 종료하는 신호</td><td>세션 철회, 자격 증명 유출, 계정 정지 등의 신호입니다. 해당 사용자의 모든 세션을 로그아웃합니다.</td></tr>
+<tr><td>검증에 실패한 신호</td><td><code>400</code>으로 응답합니다.</td></tr>
+</tbody>
+</table>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.risk-signals.receiver-enabled</code></td><td><code>false</code></td><td>외부 위험 신호 수신 경로의 활성화 여부입니다. <code>false</code>이면 신호를 수신하지 않습니다.</td><td>IdP나 다른 시스템이 위험 신호를 전송할 때 <code>true</code>로 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.risk-signals.audience</code></td><td>없음</td><td>수신을 허용할 위험 신호 토큰의 수신자(<code>aud</code>)입니다.</td><td>수신 경로를 활성화할 때 함께 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.risk-signals.transmitters</code></td><td>없음</td><td>위험 신호를 전송하는 시스템의 목록입니다. 항목마다 <code>issuer</code>와 <code>jwks-uri</code>를 지정합니다.</td><td>수신 경로를 활성화할 때 함께 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.risk-signals.transmitters[].issuer</code></td><td>없음</td><td>위험 신호를 전송하는 시스템의 발급자(<code>iss</code>)입니다.</td><td>전송하는 시스템마다 하나씩 지정합니다.</td></tr>
+<tr><td><code>contexa.security.zerotrust.risk-signals.transmitters[].jwks-uri</code></td><td>없음</td><td>위험 신호를 전송하는 시스템이 서명 키를 공개하는 주소입니다.</td><td>전송하는 시스템마다 하나씩 지정합니다.</td></tr>
+</tbody>
+</table>
+
+<h3 id="session-id">세션 식별자 이름</h3>
+<p>세션 쿠키나 헤더의 이름을 변경하지 않았으면 기본값을 유지합니다. CONTEXA는 두 보안 모드 모두에서 다음 순서로 요청의 세션을 식별하여, 무효화된 세션을 선별하고 세션을 추적합니다.</p>
 <ol>
-  <li>JWT의 <code>jti</code>를 봅니다.</li>
-  <li>없으면 HTTP 세션을 봅니다.</li>
-  <li>둘 다 없으면 아래 이름으로 쿠키, 헤더, Bearer 토큰 순서로 찾습니다.</li>
+<li>JWT의 <code>jti</code></li>
+<li><code>jti</code>가 없으면 HTTP 세션</li>
+<li>둘 다 없으면 아래 이름으로 쿠키, 헤더, Bearer 토큰 순서로 조회</li>
 </ol>
 <table>
-  <thead><tr><th>설정</th><th>기본값</th><th>뜻</th><th>언제 바꾸나</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.session.cookie.name</code></td><td><code>SESSION</code></td><td>세션 ID를 담은 쿠키의 이름입니다</td><td>세션 쿠키의 이름을 바꿨을 때</td></tr>
-    <tr><td><code>contexa.security.session.header.name</code></td><td><code>X-Auth-Token</code></td><td>세션 ID를 담은 헤더의 이름입니다(<code>Bearer </code>로 시작하면 그 부분을 떼고 읽습니다)</td><td>헤더로 세션 ID를 전달할 때</td></tr>
-    <tr><td><code>contexa.security.session.bearer.enabled</code></td><td><code>true</code></td><td><code>Authorization: Bearer</code>에서도 세션 ID를 찾습니다</td><td>Bearer 토큰을 세션 ID로 쓰지 않을 때(<code>false</code>)</td></tr>
-  </tbody>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.session.cookie.name</code></td><td><code>SESSION</code></td><td>세션 ID를 포함하는 쿠키의 이름입니다.</td><td>세션 쿠키의 이름을 변경했을 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.session.header.name</code></td><td><code>X-Auth-Token</code></td><td>세션 ID를 포함하는 헤더의 이름입니다. 값이 <code>Bearer </code>로 시작하면 그 부분을 제외하고 읽습니다.</td><td>헤더로 세션 ID를 전달할 때 지정합니다.</td></tr>
+<tr><td><code>contexa.security.session.bearer.enabled</code></td><td><code>true</code></td><td><code>Authorization: Bearer</code> 헤더에서도 세션 ID를 조회할지 여부입니다.</td><td>Bearer 토큰을 세션 ID로 사용하지 않을 때 <code>false</code>로 지정합니다.</td></tr>
+</tbody>
 </table>
 
-<h2 id="elsewhere">다른 페이지에 있는 설정</h2>
-<ul>
-  <li>분석 단계(1차 · 2차)마다 쓸 모델 · 백업 모델 · 출력 토큰 한도 · OpenAI · Anthropic 옵션: <a href="ai.html">AI 모델 연결</a></li>
-  <li>AI 에이전트의 호출 상한 · 요청 한도와 모델 호출 예산(0.3.0 다음 배포부터) · 책임자 확인 · 범위 축소 · 판정 통합: <a href="../../reference/agent/controls.html#settings">에이전트 제한</a></li>
-  <li>에이전트 등록 · AuthZEN 판정 API: <a href="../../reference/agent/overview.html#settings">에이전트를 보안 주체로</a></li>
-  <li>위임 기록 · 업무 목표 계약: <a href="../../reference/agent/delegation.html#settings">위임과 목표 계약</a></li>
-  <li>판정 기록 · 봉인 증거의 서명 키와 보관: <a href="../../reference/architecture/evidence.html#settings">봉인 증거</a></li>
-  <li>프롬프트 버전 · 시험 판정 · 되돌리기: <a href="../../reference/architecture/prompt-versions.html">프롬프트 버전 관리</a></li>
-  <li>정답 사례 · 측정 · 품질 관문 · 검토 표본: <a href="../../reference/architecture/prompt-quality.html#settings">프롬프트 품질 보증</a></li>
-  <li>CONTEXA SaaS로 판정 보내기: <a href="../../reference/core/saas.html#settings">CONTEXA SaaS</a></li>
-  <li>단독 모드 메모리 상한 · 분산 모드 Redis 시간 제한: <a href="infrastructure.html#modes">처음 켜기와 배포</a></li>
-  <li>효과가 없는 설정(<code>contexa.security.zerotrust.thresholds.*</code> 등): <a href="../configuration.html#unused-keys">설정 길잡이</a></li>
+<h2 id="elsewhere">다른 문서의 판정 관련 설정</h2>
+<ul class="links">
+<li><a href="ai.html">AI 모델 연결</a><span>분석 단계별 모델, 대체 모델, 출력 토큰 한도, OpenAI와 Anthropic 옵션</span></li>
+<li><a href="../../reference/agent/controls.html#settings">정지, 책임자 확인, 제한</a><span>AI 에이전트의 호출 상한, 책임자 확인, 범위 축소, 판정 통합. 0.3.0 다음 배포부터 요청 한도와 모델 호출 예산</span></li>
+<li><a href="../../reference/agent/overview.html#settings">AI 에이전트의 보안 주체 관리</a><span>에이전트 등록, AuthZEN 판정 API</span></li>
+<li><a href="../../reference/agent/delegation.html#settings">위임과 업무 목표 계약</a><span>위임 기록, 업무 목표 계약</span></li>
+<li><a href="../../reference/architecture/evidence.html#settings">봉인 증거</a><span>판정 기록과 봉인 증거의 서명 키, 보관 기간</span></li>
+<li><a href="../../reference/architecture/prompt-versions.html">프롬프트 버전 관리</a><span>프롬프트 버전, 시험 판정, 롤백</span></li>
+<li><a href="../../reference/architecture/prompt-quality.html#settings">프롬프트 품질 보증</a><span>정답 사례, 측정, 품질 관문, 검토 표본</span></li>
+<li><a href="../../reference/core/saas.html#settings">CONTEXA SaaS 연결</a><span>CONTEXA SaaS로 판정 전송</span></li>
+<li><a href="infrastructure.html#modes">초기 활성화와 배포</a><span>단독 모드의 메모리 상한, 분산 모드의 Redis 시간 제한</span></li>
+<li><a href="../configuration.html#unused-keys">설정 안내</a><span>효과가 없는 설정(<code>contexa.security.zerotrust.thresholds.*</code> 등)</span></li>
 </ul>

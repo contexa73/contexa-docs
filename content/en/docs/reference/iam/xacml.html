@@ -1,151 +1,263 @@
 <h1>Authorization Overview</h1>
-  <p class="lead">CONTEXA keeps access rules as <strong>policies</strong> in the database instead of in code, and applies them to URL requests and to <code>@Protectable</code> method calls. This page shows in one place when the two enforcement points are active, how one policy decides allow or deny, and how a changed policy takes effect.</p>
+<p class="lead">CONTEXA keeps access rules as <strong>policies</strong> in the database instead of in code, and applies them to URL requests and <code>@Protectable</code> method calls. A changed policy applies immediately, without redeploying the application.</p>
+<div class="learn"><b>What this page covers</b><ul><li>The order in which URL policies, method policies and stored decisions are applied</li><li>How one policy decides allow or deny, and what applies when no policy matches</li><li>How to change a policy and verify that it took effect</li></ul></div>
 
-<div class="note">
-  <strong>Terms on this page.</strong> A <strong>policy</strong> is one access rule that says who may do what, and when. A policy consists of a <strong>target</strong> (the URL or method it applies to), a <strong>condition</strong> (a SpEL expression, the expression language of Spring), an <strong>effect</strong> (<code>ALLOW</code> or <code>DENY</code>) and a <strong>priority</strong>. A <strong>combining algorithm</strong> is the rule that merges the results of several policies into one. An <strong>enforcement point</strong> is the place where a request or a call is stopped, a decision is received and the decision is applied; there are two, URL requests and <code>@Protectable</code> methods. An <strong>AI decision</strong> is the per-user decision that the decision engine stored. The <strong>security mode</strong> (SANDBOX or FULL) says what CONTEXA's security configuration does to your application: SANDBOX (the default) keeps CONTEXA apart from it, and FULL makes CONTEXA your application's main security configuration (sign-in, authorization, security settings). The <strong>authentication ownership</strong> (<code>HOST_OWNED</code> or <code>CONTEXA_OWNED</code>) is a separate setting that settles which of two components of the same kind serves your application when your application brings its own and CONTEXA has one too. <strong>XACML</strong> is a standard that explains authorization as separate roles such as storing policies, deciding and enforcing; the appendix at the end of this page guides you through the code in those terms.
-</div>
-
-<h2 id="overview">Overview</h2>
-<p>A Spring Security rule such as <code>@PreAuthorize("hasRole('ADMIN')")</code> lives in code, so changing it means building and deploying again. CONTEXA stores rules as <strong>policies</strong> in the database. When you change a policy in the Policy Center admin screen or through the policy service, it applies right away, with no redeployment.</p>
-<p>Attaching policies to requests is still code and configuration, though. URL policies are applied by CONTEXA's main chain under FULL or by the URL policy filter behind your chain (all four combinations), and method policies apply only to methods that carry <code>@Protectable</code> (<a href="#when-active">When it is active</a>).</p>
-<figure class="dia">
-  <figcaption><strong>Two enforcement points, one policy store</strong>URL requests and method calls read the policies of their own targets from the same store and decide by the same rules.</figcaption>
-  <div class="lanes">
-    <section><h4>URL request<small>Authorization step of the security filter chain, or the URL policy filter behind your chain</small></h4>
-      <ol class="flow">
-        <li class="request"><b>Request arrives</b></li>
-        <li class="contexa"><b>Pick the policies whose address matches</b><span>In priority order</span></li>
-        <li class="contexa"><b>Condition, effect, combining</b><span>No matching policy: the default decision</span></li>
-        <li class="contexa"><b>Delegated agent: once more as the delegator</b></li>
-        <li class="host"><b>Allowed: on to the controller; denied: 403</b></li>
-      </ol>
-    </section>
-    <div class="bridge">
-      <i>← URL policies loaded</i>
-      <div class="store"><b>Policy store</b><span>DB (policies, targets, rules, conditions) + cache</span></div>
-      <i>Method policies read →</i>
-    </div>
-    <section><h4><code>@Protectable</code> method<small>Right before the call</small></h4>
-      <ol class="flow">
-        <li class="host"><b>Method call</b></li>
-        <li class="contexa"><b>Pick the policies that target the method</b><span>In target order, then priority order</span></li>
-        <li class="contexa"><b>Condition, effect, combining</b><span>No policy: the default decision</span></li>
-        <li class="contexa"><b>Delegated agent: once more as the delegator</b></li>
-        <li class="contexa"><b>Check the stored decision, then run</b><span>Not run on BLOCK, CHALLENGE or ESCALATE</span></li>
-      </ol>
-    </section>
-  </div>
+<h2 id="overview">Overall structure</h2>
+<p>One request passes the URL policies and then the method policies. Both are read from the same policy store and follow the same rules. The decisions of the AI model are stored separately from the policies, and are applied by the request-time filters and at <code>@Protectable</code> methods.</p>
+<figure class="chart"><div class="scroll" tabindex="0">
+<svg viewBox="0 0 760 400" role="img" aria-label="Five steps of request processing and two steps of asynchronous analysis. URL and method policies are read from the policy store, stored decisions from the decision store.">
+<defs><marker id="x1" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z"/></marker><marker id="x2" class="key" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z"/></marker></defs>
+<rect class="zone" x="0" y="96" width="760" height="130" rx="12"/><text class="zt" x="18" y="122">Request processing</text>
+<rect class="zone" x="0" y="274" width="760" height="122" rx="12"/><text class="zt" x="18" y="300">Asynchronous analysis</text>
+<path d="M116 172H144" marker-end="url(#x1)"/><path d="M286 172H314" marker-end="url(#x1)"/><path d="M436 172H464" marker-end="url(#x1)"/><path d="M616 172H644" marker-end="url(#x1)"/>
+<path d="M376 66V138" marker-end="url(#x1)"/><path d="M541 66V138" marker-end="url(#x1)"/><text class="lb" x="388" y="87">Policies read</text>
+<path d="M695 204V314" marker-end="url(#x1)"/><path d="M560 346H448" marker-end="url(#x1)"/>
+<path class="key" d="M216 316V206" marker-end="url(#x2)"/><path class="key" d="M420 316V250H541V206" marker-end="url(#x2)"/><text class="lb key" x="228" y="255">Stored decision read</text>
+<g class="n"><rect x="316" y="14" width="300" height="52" rx="8"/><text x="466" y="37" text-anchor="middle">Policy store</text><text class="t2" x="466" y="55" text-anchor="middle">URL policies, method policies</text></g>
+<g class="n" data-i="1"><rect x="16" y="140" width="100" height="64" rx="8"/><circle cx="20" cy="142" r="10"/><text class="no" x="20" y="146" text-anchor="middle">1</text><text x="66" y="177" text-anchor="middle">Request</text></g>
+<g class="n" data-i="2"><rect x="146" y="140" width="140" height="64" rx="8"/><circle cx="150" cy="142" r="10"/><text class="no" x="150" y="146" text-anchor="middle">2</text><text x="216" y="169" text-anchor="middle">Stored decision</text><text class="t2" x="216" y="188" text-anchor="middle">Request-time filters</text></g>
+<g class="n on" data-i="3"><rect x="316" y="140" width="120" height="64" rx="8"/><circle cx="320" cy="142" r="10"/><text class="no" x="320" y="146" text-anchor="middle">3</text><text x="376" y="169" text-anchor="middle">URL policies</text><text class="t2" x="376" y="188" text-anchor="middle">Before controller</text></g>
+<g class="n" data-i="4"><rect x="466" y="140" width="150" height="64" rx="8"/><circle cx="470" cy="142" r="10"/><text class="no" x="470" y="146" text-anchor="middle">4</text><text x="541" y="169" text-anchor="middle">@Protectable</text><text class="t2" x="541" y="188" text-anchor="middle">Policy and decision</text></g>
+<g class="n" data-i="5"><rect x="646" y="140" width="98" height="64" rx="8"/><circle cx="650" cy="142" r="10"/><text class="no" x="650" y="146" text-anchor="middle">5</text><text x="695" y="177" text-anchor="middle">Method runs</text></g>
+<g class="n" data-i="6"><rect x="560" y="316" width="184" height="60" rx="8"/><circle cx="564" cy="318" r="10"/><text class="no" x="564" y="322" text-anchor="middle">6</text><text x="652" y="343" text-anchor="middle">AI model decision</text><text class="t2" x="652" y="361" text-anchor="middle">After the method has run</text></g>
+<g class="n" data-i="7"><rect x="146" y="316" width="300" height="60" rx="8"/><circle cx="150" cy="318" r="10"/><text class="no" x="150" y="322" text-anchor="middle">7</text><text x="296" y="343" text-anchor="middle">Decision stored</text><text class="t2" x="296" y="361" text-anchor="middle">Per-user decision store</text></g>
+</svg></div>
+<ol class="steps">
+<li class="sep">Request processing</li>
+<li data-i="1"><b>Request received</b><span>A signed-in user or an AI agent sends a request.</span></li>
+<li data-i="2"><b>Stored decision checked</b><span>If a step-up, hold or block is stored for the user, CONTEXA stops the request and responds.</span></li>
+<li data-i="3" class="on"><b>URL policies evaluated</b><span>The policies whose address and HTTP method match are evaluated in priority order. On a denial, the controller does not run.</span></li>
+<li data-i="4"><b><code>@Protectable</code> checks</b><span>The policies that target the method are evaluated, and the stored decision is checked once more. If either refuses, the method does not run.</span></li>
+<li data-i="5"><b>Method execution</b><span>Only a call that passed every check runs.</span></li>
+<li class="sep">Asynchronous analysis</li>
+<li data-i="6"><b>AI model decision</b><span>The completed call is analyzed and a decision is made.</span></li>
+<li data-i="7"><b>Decision stored</b><span>In enforce mode (<code>ENFORCE</code>), the decision is stored and applies from the same user's next request.</span></li>
+</ol>
 </figure>
-<p>Policy conditions are Spring SpEL expressions, not an XML policy language. Besides roles and authorities, a condition can read the AI decision CONTEXA stored (<code>#ai.isAllowed()</code>) and an agent's delegation facts (<a href="#conditions">What a condition can use</a>).</p>
-
-<h2 id="when-active">When it is active: by security mode</h2>
-<p>Where policies apply depends on the security mode: <code>@EnableAISecurity(mode = SecurityMode.FULL)</code> means <code>FULL</code>, and the default is <code>SANDBOX</code>. The authentication ownership (<code>contexa.bridge.ownership</code>) is a separate setting: left unset it follows the mode (<code>SANDBOX</code> → <code>HOST_OWNED</code>, <code>FULL</code> → <code>CONTEXA_OWNED</code>), and all four combinations are allowed.</p>
+<h3 id="policy-and-decision">Policy results and AI decisions</h3>
+<p>CONTEXA authorization uses two different results together. One is the result of a policy written by an administrator. The other is the decision the AI model made for the user.</p>
+<div class="compare">
+<div><b>Policy result</b><ul><li>Result of a rule written by an administrator</li><li>Allow or deny</li><li>Evaluated anew for each request or call</li><li>Always applied, in every operating mode</li></ul></div>
+<div><b>AI decision</b><ul><li>Result of the AI model's analysis of the user's behavior</li><li>Allow, step-up, hold for review or block</li><li>Stored, and applied from the next request</li><li>Applied only in enforce mode (<code>ENFORCE</code>)</li></ul></div>
+</div>
+<p>A policy condition can also read the stored decision with an expression such as <code>#ai.isAllowed()</code> (<a href="#conditions">Information available in conditions</a>).</p>
+<h3 id="compare">Comparison of protection methods</h3>
 <table>
-  <thead><tr><th>Enforcement point</th><th><code>FULL</code><br>(<code>mode = FULL</code>)</th><th><code>SANDBOX</code> (default)</th></tr></thead>
-  <tbody>
-    <tr><td>URL policies</td><td>The CONTEXA chain connects them to every request outside the CONTEXA static resources (<code>/contexa/css/**</code>, <code>/contexa/js/**</code>, <code>/contexa/img/**</code>, <code>/images/**</code>, <code>/favicon.ico</code>) and the password change page (<code>/contexa/password-change</code>)</td><td>On your application's paths the URL policy filter behind your chain applies the named policies. Connecting <code>CustomDynamicAuthorizationManager</code> to your own chain is optional (<a href="dynamic-authorization.html#enable">Enabling URL access policies</a>)</td></tr>
-    <tr><td><code>@Protectable</code> method policies</td><td>Work</td><td>Work</td></tr>
-    <tr><td><code>#ai</code> and the CONTEXA permission evaluators in <code>@PreAuthorize</code> and other Spring method security</td><td>None in the application's <code>@PreAuthorize</code> (they work only in the <code>@PreAuthorize</code> of CONTEXA's own classes, and when the application turns method security on itself, the application's method security evaluates those classes too; CONTEXA does not turn method security on for the whole application or register its handler in it)</td><td>None (your method security setup is left as it is)</td></tr>
-    <tr><td>Re-evaluating a delegated agent's request as the delegator</td><td>URL and method policies</td><td>URL and method policies (except URL evaluations by a manager you connected to your own chain)</td></tr>
-  </tbody>
+<thead><tr><th>Method</th><th>What it protects</th><th>Where the rule is kept</th><th>Use of the AI decision</th></tr></thead>
+<tbody>
+<tr><td><a href="dynamic-authorization.html">URL policy</a></td><td>URL requests</td><td>URL policies in the database</td><td>A condition reads the stored decision with <code>#ai</code>.</td></tr>
+<tr><td><a href="protectable.html"><code>@Protectable</code></a></td><td>Method calls</td><td>METHOD policies in the database</td><td>The stored decision is applied to each call, depending on the operating mode. With <code>sync = true</code>, a new decision is made within the call.</td></tr>
+<tr><td><code>@PreAuthorize("hasRole('ADMIN')")</code></td><td>Method calls</td><td>Fixed expressions in code. A change requires a new build and deployment.</td><td><code>#ai</code> is not available in the expression.</td></tr>
+</tbody>
 </table>
-<p>Either way, a method is protected by CONTEXA policies only when it carries <code>@Protectable</code>. <code>@PreAuthorize</code> is Spring's static rule.</p>
-
-<h2 id="policy-parts">What a policy is made of</h2>
+<h3 id="example">Example: results of a report request</h3>
+<p>An application that serves <code>GET /api/reports/42</code> has a URL policy with the effect <code>ALLOW</code> and the condition <code>hasRole('MANAGER')</code>. The lookup method called by the controller has <code>@Protectable</code> and no method policy. In the default setup (<code>SANDBOX</code>, <code>ENFORCE</code>), requests that passed the application's security chain have these results.</p>
 <table>
-  <thead><tr><th>Part</th><th>Meaning</th><th>Example</th></tr></thead>
-  <tbody>
-    <tr><td>Target</td><td>Where the policy applies. A URL target is an address pattern (Spring <code>PathPattern</code> syntax) and an HTTP method (empty, <code>ANY</code> or <code>ALL</code> for every method). A METHOD target is a method identifier <code>package.Class.method(simple parameter types)</code></td><td><code>/api/reports/**</code> + <code>GET</code></td></tr>
-    <tr><td>Rules and conditions</td><td>A condition is a SpEL expression. A policy can have several rules and conditions. Several conditions are joined with <code>or</code> in a URL policy and with <code>and</code> in a method policy</td><td><code>hasRole('MANAGER')</code></td></tr>
-    <tr><td>Effect</td><td><code>ALLOW</code> or <code>DENY</code>: how the condition's result becomes allow or deny (<a href="#decision">Decision rules</a>)</td><td><code>ALLOW</code></td></tr>
-    <tr><td>Priority</td><td>Lower numbers are evaluated first. Equal values keep the order the store returned. Method policies look first at the order of the method's target (<code>targetOrder</code>), then the priority, then the policy ID</td><td><code>100</code></td></tr>
-    <tr><td>Source, approval status, active</td><td>Whether the policy actually runs (below)</td><td><code>MANUAL</code>, <code>NOT_REQUIRED</code></td></tr>
-  </tbody>
+<thead><tr><th>Requesting user</th><th>Result</th><th>Deciding step</th></tr></thead>
+<tbody>
+<tr><td>User with the <code>MANAGER</code> role and no restrictive decision</td><td>Runs</td><td>The URL policy allows the request. No method policy exists, so the default decision (<code>PERMIT</code>) applies.</td></tr>
+<tr><td>User without the <code>MANAGER</code> role</td><td><code>403</code></td><td>Step 3. An <code>ALLOW</code> policy with a false condition denies.</td></tr>
+<tr><td>Visitor who is not signed in</td><td><code>401</code></td><td>Step 3. The condition is false, so the policy denies.</td></tr>
+<tr><td>User with the <code>MANAGER</code> role and a stored block</td><td><code>403</code></td><td>Step 2. The request is stopped before any policy is evaluated.</td></tr>
+</tbody>
 </table>
-<h3 id="executable">Policies that run</h3>
-<p>Whatever its source, <strong>only a policy that is active and whose approval status is <code>APPROVED</code> or <code>NOT_REQUIRED</code></strong> runs.</p>
+
+<h2 id="when-active">Conditions of use by security mode</h2>
+<p>URL policies and method policies work in both security modes. URL policies apply without any change to the application's code. Method policies apply only to methods with <code>@Protectable</code>. The security modes are <code>SANDBOX</code> (the application handles sign-in) and <code>FULL</code> (CONTEXA handles sign-in).</p>
+<table>
+<thead><tr><th>Item</th><th><code>SANDBOX</code> (default)</th><th><code>FULL</code></th></tr></thead>
+<tbody>
+<tr><td>URL policies</td><td>The URL policy filter, which runs after the application's security chain, applies the policies that match the request. Connecting the URL policy manager (<code>CustomDynamicAuthorizationManager</code>) to the application's chain is optional (<a href="dynamic-authorization.html#enable">How policies are applied</a>).</td><td>CONTEXA's main chain applies them to every request except static resources and the password change page. On paths handled by an application chain, the URL policy filter applies them as under <code>SANDBOX</code>.</td></tr>
+<tr><td><code>@Protectable</code> method policies</td><td>Applied</td><td>Applied</td></tr>
+<tr><td><code>#ai</code> and the CONTEXA permission evaluators in <code>@PreAuthorize</code></td><td>Not available. The application's method security setup is not changed.</td><td>Not available in the application's <code>@PreAuthorize</code>.</td></tr>
+<tr><td>Delegator re-evaluation for requests of delegated AI agents</td><td>For URL and method policies. Evaluations by a URL policy manager connected to the application's chain are excluded.</td><td>For URL and method policies.</td></tr>
+</tbody>
+</table>
 <ul>
-  <li>Policies written by hand (<code>MANUAL</code>, also when the source is left empty) and imported ones (<code>IMPORTED</code>) are stored as <code>NOT_REQUIRED</code> and run at once. The policy <code>AUTO_POLICY_FOR_{role}</code> (priority 500), created when a role's permissions change, is stored the same way.</li>
-  <li>Policies written by AI (<code>AI_GENERATED</code>, <code>AI_EVOLVED</code>) arrive as <code>PENDING</code> and run only after an administrator approves them. Rejecting one (<code>REJECTED</code>) deactivates it.</li>
+<li><strong>Setting the security mode:</strong> <code>@EnableAISecurity(mode = SecurityMode.FULL)</code> selects <code>FULL</code>. Without it, the mode is <code>SANDBOX</code>. <code>SANDBOX</code> keeps CONTEXA separate from the application's security configuration. With <code>FULL</code>, CONTEXA creates the main security configuration, including sign-in, authorization and security settings.</li>
+<li><strong>Authentication ownership:</strong> a separate setting (<code>contexa.bridge.ownership</code>). It decides which component is used when the application and CONTEXA both provide one of the same kind. If it is not set, <code>SANDBOX</code> uses <code>HOST_OWNED</code> and <code>FULL</code> uses <code>CONTEXA_OWNED</code>. All four combinations are supported.</li>
 </ul>
+<details class="more"><summary>Excluded addresses under <code>FULL</code> and the scope of <code>@PreAuthorize</code><small>Static resource addresses, method security</small></summary><div>
+<ul>
+<li><strong>Addresses without URL policies:</strong> static resources (<code>/contexa/css/**</code>, <code>/contexa/js/**</code>, <code>/contexa/img/**</code>, <code>/images/**</code>, <code>/favicon.ico</code>) and the password change page (<code>/contexa/password-change</code>).</li>
+<li><strong><code>@PreAuthorize</code>:</strong> <code>#ai</code> and the CONTEXA permission evaluators work only in the <code>@PreAuthorize</code> of CONTEXA's own classes. If the application enables method security itself, the application's method security evaluates those classes too.</li>
+<li><strong>Method security:</strong> CONTEXA does not enable Spring method security for the whole application and does not register its expression handler in it.</li>
+</ul>
+</div></details>
+
+<h2 id="policy-parts">Structure of a policy</h2>
+<p>A policy is one access rule that defines who may do what, and under which condition. It consists of a target, conditions, an effect and a priority.</p>
+<table>
+<thead><tr><th>Part</th><th>Meaning</th><th>Example</th></tr></thead>
+<tbody>
+<tr><td>URL target</td><td>An address pattern (Spring <code>PathPattern</code> syntax) and an HTTP method. An empty method, <code>ANY</code> or <code>ALL</code> covers every method.</td><td><code>/api/reports/**</code> + <code>GET</code></td></tr>
+<tr><td>METHOD target</td><td>A method identifier in the form <code>package.Class.method(simple parameter types)</code>.</td><td><code>com.example.report.ReportService.exportReport(Long)</code></td></tr>
+<tr><td>Rules and conditions</td><td>A condition is written in SpEL, the expression language of Spring. One policy can have several rules and conditions.</td><td><code>hasRole('MANAGER')</code></td></tr>
+<tr><td>Effect</td><td>How the result of the condition becomes allow or deny (<a href="#decision">Decision rules</a>).</td><td><code>ALLOW</code>, <code>DENY</code></td></tr>
+<tr><td>Priority</td><td>Policies with lower numbers are evaluated first.</td><td><code>100</code></td></tr>
+<tr><td>Source, approval status, active state</td><td>These decide whether the policy runs (<a href="#executable">Policies that run</a>).</td><td><code>MANUAL</code>, <code>NOT_REQUIRED</code></td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>Several conditions are joined differently for each target type</b><p>When one policy has several conditions, a URL policy joins them with <code>or</code> and a method policy joins them with <code>and</code>. If a URL policy must meet all conditions, write them in one condition with <code>and</code>.</p></div>
+<p>Policies with the same priority keep the order returned by the store. Method policies are sorted by the order of the target (<code>targetOrder</code>), then the priority, then the policy ID.</p>
+<h3 id="executable">Policies that run</h3>
+<p>Whatever its source, <strong>only a policy that is active and has the approval status <code>APPROVED</code> or <code>NOT_REQUIRED</code></strong> runs.</p>
+<table>
+<thead><tr><th>Source</th><th>Approval status when saved</th><th>Runs</th></tr></thead>
+<tbody>
+<tr><td>Written by hand (<code>MANUAL</code>, also when the source is empty) or imported (<code>IMPORTED</code>)</td><td><code>NOT_REQUIRED</code></td><td>Immediately after saving</td></tr>
+<tr><td>Automatic policy of a role, <code>AUTO_POLICY_FOR_{role}</code> (priority 500)</td><td><code>NOT_REQUIRED</code></td><td>Immediately after saving. It is created when the permissions of a role change.</td></tr>
+<tr><td>Written by AI (<code>AI_GENERATED</code>, <code>AI_EVOLVED</code>)</td><td><code>PENDING</code></td><td>After an administrator approves it. A rejected policy (<code>REJECTED</code>) becomes inactive.</td></tr>
+</tbody>
+</table>
 
 <h2 id="decision">Decision rules</h2>
-<p>Each policy's condition is evaluated, and its <strong>effect</strong> turns the result into that policy's outcome. The condition of a <code>DENY</code> policy is not negated: a true condition is deny, a false one is "not applicable".</p>
+<p>CONTEXA evaluates the condition of each policy and applies the <strong>effect</strong> to produce the result of that policy. An <code>ALLOW</code> policy with a false condition denies. A <code>DENY</code> policy with a false condition is "not applicable".</p>
 <table>
-  <thead><tr><th>Effect</th><th>Condition true</th><th>Condition false</th></tr></thead>
-  <tbody>
-    <tr><td><code>ALLOW</code></td><td>Allow</td><td>Deny</td></tr>
-    <tr><td><code>DENY</code></td><td>Deny</td><td>Not applicable (left out of combining)</td></tr>
-  </tbody>
+<thead><tr><th>Effect</th><th>Condition true</th><th>Condition false</th><th>No condition</th></tr></thead>
+<tbody>
+<tr><td><code>ALLOW</code></td><td>Allow</td><td>Deny</td><td>Always allow</td></tr>
+<tr><td><code>DENY</code></td><td>Deny</td><td>Not applicable (excluded from combining)</td><td>Always deny</td></tr>
+</tbody>
 </table>
-<p>A policy without conditions always applies: always allow for <code>ALLOW</code>, always deny for <code>DENY</code>. The outcomes of several policies are merged by the <strong>combining algorithm</strong>. URL and method policies share the same setting.</p>
+<h3 id="combining">Combining algorithms</h3>
+<p>When several policies match one request, the <strong>combining algorithm</strong> merges their results into one. URL and method policies share the same setting (<code>contexa.policy.combining-algorithm</code>).</p>
 <table>
-  <thead><tr><th>Combining algorithm</th><th>Result</th></tr></thead>
-  <tbody>
-    <tr><td><code>FIRST_APPLICABLE</code> (default)</td><td>The outcome of the first policy, in priority order, that applies</td></tr>
-    <tr><td><code>DENY_OVERRIDES</code></td><td>Deny if any applicable policy denies, else allow</td></tr>
-    <tr><td><code>PERMIT_OVERRIDES</code></td><td>Allow if any applicable policy allows, else deny</td></tr>
-    <tr><td><code>DENY_UNLESS_PERMIT</code></td><td>Allow if a policy allowed, else deny</td></tr>
-  </tbody>
+<thead><tr><th>Combining algorithm</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td><code>FIRST_APPLICABLE</code> (default)</td><td>The result of the first policy, in priority order, that applies</td></tr>
+<tr><td><code>DENY_OVERRIDES</code></td><td>Deny if any applicable policy denies, otherwise allow</td></tr>
+<tr><td><code>PERMIT_OVERRIDES</code></td><td>Allow if any applicable policy allows, otherwise deny</td></tr>
+<tr><td><code>DENY_UNLESS_PERMIT</code></td><td>Allow if a policy allows, otherwise deny</td></tr>
+</tbody>
 </table>
-<p>From the release after 0.3.0 the automatic policies of roles (<code>AUTO_POLICY_FOR_{role}</code>) are alternatives to each other under every algorithm: when one of them allows, those of the roles the user does not hold are "not applicable", and when none allows, they deny. A <code>DENY</code> policy still denies. In 0.3.0 each of them denies a user without its role, so under <code>FIRST_APPLICABLE</code> and <code>DENY_OVERRIDES</code> a user who holds only the second of two roles with the same permission is denied.</p>
-<h3 id="no-policy">When no policy matches</h3>
-<p>In a chain that goes through the manager (CONTEXA's main chain under FULL, or your chain with the manager connected), when no policy matches the request, the <strong>default decision</strong> is used whatever the algorithm. The URL policy filter behind your chain does not use it: a request no policy decides keeps your chain's decision. When policies match but none applies (only <code>DENY</code> policies with a false condition), <code>DENY_UNLESS_PERMIT</code> denies and the other algorithms use the default decision.</p>
+<div class="note"><b>Automatic policies of roles <em class="since">After 0.3.0</em></b><p>Under every algorithm, it is enough that one of the automatic policies of roles (<code>AUTO_POLICY_FOR_{role}</code>) allows. When one allows, those of the roles the user does not have become "not applicable". When none allows, they deny. A <code>DENY</code> policy still denies.</p><p>In 0.3.0, each automatic policy denies a user without its role. A user who has only the second of two roles with the same permission is denied under <code>FIRST_APPLICABLE</code> and <code>DENY_OVERRIDES</code>.</p></div>
+<h3 id="no-policy">Default decision when no policy matches</h3>
+<p>When no policy matches, the <strong>default decision</strong> applies regardless of the combining algorithm. By default, a URL without a policy is allowed only for signed-in users, and a method without a policy is allowed.</p>
 <table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.policy.no-matching-url-policy-decision</code></td><td><code>AUTHENTICATED</code></td><td>Default decision for URL requests. <code>AUTHENTICATED</code> lets a signed-in user through URLs that have no policy, <code>PERMIT</code> lets everyone through, <code>DENY</code> blocks them</td></tr>
-    <tr><td><code>contexa.policy.missing-method-policy-decision</code></td><td><code>PERMIT</code></td><td>Default decision for <code>@Protectable</code> methods</td></tr>
-    <tr><td><code>contexa.policy.combining-algorithm</code></td><td><code>FIRST_APPLICABLE</code></td><td>Combining algorithm</td></tr>
-  </tbody>
+<thead><tr><th>Situation</th><th>Decision</th></tr></thead>
+<tbody>
+<tr><td>A URL request in CONTEXA's main chain under <code>FULL</code>, or in an application chain with the URL policy manager connected</td><td>The default decision for URLs applies.</td></tr>
+<tr><td>A request on an application path handled by the URL policy filter</td><td>The default decision is not used. The decision of the application's chain is kept.</td></tr>
+<tr><td>A <code>@Protectable</code> method call</td><td>The default decision for methods applies.</td></tr>
+<tr><td>Every matching policy is "not applicable" (only <code>DENY</code> policies with a false condition)</td><td><code>DENY_UNLESS_PERMIT</code> denies. The other algorithms behave as when no policy matches.</td></tr>
+</tbody>
 </table>
-<div class="note warn">
-  <strong>The default is "no policy: a signed-in user for a URL, allowed for a method".</strong> A URL without a policy is open to a signed-in user and a request that is not signed in is turned away, while a method without a policy is open. To deny by default in production, save both default decisions as <code>DENY</code> in the admin screen IAM &gt; System Settings (<code>/contexa/admin/system-settings</code>). When the system settings row created by the default seed exists, its values (combining algorithm and the decision for methods) replace <code>contexa.policy.*</code> from YAML at startup, and the decision for URLs does so once an operator has saved one. The seed row starts as <code>FIRST_APPLICABLE</code> and <code>PERMIT</code> for methods, with no decision for URLs. A row made by an earlier version holds <code>PERMIT</code> for URLs and keeps it.
-</div>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.policy.no-matching-url-policy-decision</code></td><td><code>AUTHENTICATED</code></td><td>Selects the default decision for requests that no URL policy matches. <code>AUTHENTICATED</code> allows signed-in users only, <code>PERMIT</code> allows every request, and <code>DENY</code> denies them.</td><td>Set <code>DENY</code> to refuse every address without a policy, or <code>PERMIT</code> to allow everyone.</td></tr>
+<tr><td><code>contexa.policy.missing-method-policy-decision</code></td><td><code>PERMIT</code></td><td>Selects the default decision for <code>@Protectable</code> methods without a method policy. <code>PERMIT</code> passes the policy step, and <code>DENY</code> refuses the call.</td><td>Set <code>DENY</code> to refuse <code>@Protectable</code> methods that have no policy.</td></tr>
+<tr><td><code>contexa.policy.combining-algorithm</code></td><td><code>FIRST_APPLICABLE</code></td><td>Selects the combining algorithm that merges the results of several policies. It applies to URL and method policies.</td><td>Set <code>DENY_OVERRIDES</code> to give denials precedence regardless of policy order.</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>In production, set the default decisions on the System Settings screen</b><p>To deny targets without a policy, save both default decisions as <code>DENY</code> in the admin console under IAM &gt; System Settings (<code>/contexa/admin/system-settings</code>). The default seed creates a system settings row. If it exists, its combining algorithm and default decision for methods take precedence over <code>contexa.policy.*</code> in YAML at startup.</p></div>
+<details class="more"><summary>Precedence of the system settings row and YAML<small>Initial values of the seed row, rows created by earlier versions</small></summary><div>
+<ul>
+<li><strong>Initial values of the seed row:</strong> the combining algorithm is <code>FIRST_APPLICABLE</code> and the default decision for methods is <code>PERMIT</code>. The row has no default decision for URLs.</li>
+<li><strong>Default decision for URLs:</strong> until an operator saves one on the screen, <code>contexa.policy.no-matching-url-policy-decision</code> applies. After that, the saved value takes precedence.</li>
+<li><strong>Rows created by an earlier version:</strong> they contain <code>PERMIT</code> as the default decision for URLs. An upgrade does not change stored decisions, so this value is kept.</li>
+</ul>
+</div></details>
 
-<h2 id="conditions">What a condition can use</h2>
+<h2 id="conditions">Information available in conditions</h2>
+<p>A condition is a Spring SpEL expression, not an XML policy language. Besides roles and authorities, it can use request information, the time, the stored AI decision and the delegation of an agent.</p>
 <table>
-  <thead><tr><th>What</th><th>Example</th><th>Where</th></tr></thead>
-  <tbody>
-    <tr><td>Spring standard expressions</td><td><code>hasRole('ADMIN')</code>, <code>hasAuthority('REPORT_READ')</code>, <code>hasAnyAuthority('A','B')</code>, <code>isAuthenticated()</code>, <code>permitAll</code>, <code>denyAll</code></td><td>URL and method</td></tr>
-    <tr><td>Request facts</td><td><code>hasIpAddress('10.0.0.0/8')</code>, <code>httpMethod == 'GET'</code>, path variables of the address pattern (<code>#id</code> for <code>/api/users/{id}</code>)</td><td>URL only</td></tr>
-    <tr><td>Method facts</td><td>Parameter names (<code>#reportId</code>), <code>hasPermission(...)</code>, <code>#ownerField</code></td><td>Method only (<a href="permission-evaluators.html">Permission Evaluators</a>)</td></tr>
-    <tr><td>Time</td><td><code>T(java.time.LocalTime).now().getHour() &lt; 18</code></td><td>URL and method</td></tr>
-    <tr><td>AI decision</td><td><code>#ai.isAllowed()</code>, <code>#ai.needsChallenge()</code>, <code>#ai.hasActionIn('ALLOW','ESCALATE')</code></td><td>URL and method (<a href="ai-security-expressions.html">AI Security Expressions</a>)</td></tr>
-    <tr><td>Agents and delegation</td><td><code>isDelegatedAgent()</code>, <code>delegationAllowsOperation('READ')</code>, <code>agentRequestConfirmed()</code></td><td>URL and method (<a href="ai-security-expressions.html#agent-expressions">Agent expressions</a>)</td></tr>
-  </tbody>
+<thead><tr><th>Information</th><th>Example</th><th>Where available</th></tr></thead>
+<tbody>
+<tr><td>Spring standard expressions</td><td><code>hasRole('ADMIN')</code>, <code>hasAuthority('REPORT_READ')</code>, <code>hasAnyAuthority('A','B')</code>, <code>isAuthenticated()</code>, <code>permitAll</code>, <code>denyAll</code></td><td>URL, method</td></tr>
+<tr><td>Request information</td><td><code>hasIpAddress('10.0.0.0/8')</code>, <code>httpMethod == 'GET'</code>, path variables of the address pattern (<code>#id</code> for <code>/api/users/{id}</code>)</td><td>URL</td></tr>
+<tr><td>Method information</td><td>Parameter names (<code>#reportId</code>), <code>hasPermission(...)</code>, <code>#ownerField</code></td><td>Method (<a href="permission-evaluators.html">Permission Evaluators</a>)</td></tr>
+<tr><td>Time</td><td><code>T(java.time.LocalTime).now().getHour() &lt; 18</code></td><td>URL, method</td></tr>
+<tr><td>AI decision</td><td><code>#ai.isAllowed()</code>, <code>#ai.needsChallenge()</code>, <code>#ai.hasActionIn('ALLOW','ESCALATE')</code></td><td>URL, method (<a href="ai-security-expressions.html">AI Security Expressions</a>)</td></tr>
+<tr><td>Agents and delegation</td><td><code>isDelegatedAgent()</code>, <code>delegationAllowsOperation('READ')</code>, <code>agentRequestConfirmed()</code></td><td>URL, method (<a href="ai-security-expressions.html#agent-expressions">Agent expressions</a>)</td></tr>
+</tbody>
+</table>
+<p>The <code>#ai</code> expressions do not analyze the request again. They read the <strong>latest decision stored</strong> for the user. For a request of a delegated AI agent, they read the agent's own decision. Expressions provide no numeric risk score.</p>
+<h3 id="safety">Safeguards</h3>
+<p>Conditions are checked when they are saved and when they are loaded. Loading reads the stored policies and builds the list used for evaluation, at startup and after each policy change.</p>
+<table>
+<thead><tr><th>Time</th><th>Handling of a condition that fails the check</th></tr></thead>
+<tbody>
+<tr><td>Saving</td><td>A condition that cannot be parsed or uses a forbidden construct is not saved. From the release after 0.3.0, errors in functions, variables, arguments and values are also refused.</td></tr>
+<tr><td>Loading</td><td>The policy becomes one that always denies. If it were left out, the default decision could open its target.</td></tr>
+<tr><td>Request processing</td><td>A condition that cannot be evaluated denies the request.</td></tr>
+</tbody>
 </table>
 <ul>
-  <li>The <code>#ai</code> expressions do not analyse each request anew; they read the <strong>latest stored decision</strong> of the user (for a delegated agent, of the agent itself). No numeric risk score appears in an expression.</li>
-  <li>A condition cannot read the user or resource attributes of the evaluation context directly. The evaluation context (<code>AuthorizationContext</code>) holds the subject, resource, action and environment and the attributes <code>userRoles</code> and <code>userGroups</code>, none of which is exposed to expressions. The database attribute bean (<code>DatabaseAttributePIP</code>) is registered but never called by the evaluation, so it has no effect on decisions.</li>
+<li><strong>Allowed types:</strong> <code>T(...)</code> accepts only <code>LocalTime</code>, <code>LocalDate</code>, <code>LocalDateTime</code> and <code>DayOfWeek</code> of <code>java.time</code>. <code>new</code> and <code>@bean</code> references are not available.</li>
+<li><strong>Maximum length of a condition:</strong> 100,000 characters. The screens of 0.3.0 accept 2,048 characters.</li>
+<li><strong>Delegator re-evaluation:</strong> a request of a delegated AI agent that the policies allow is evaluated once more with the delegator's authority. A request the delegator could not make is refused before the AI decision (<a href="../agent/overview.html#delegator-authority">Evaluation with the delegator's authority</a>).</li>
 </ul>
-
-<h2 id="safety">Safeguards</h2>
+<details class="more"><summary>Checks on saving and the restricted execution environment<small>Additional checks after 0.3.0, forbidden calls</small></summary><div>
 <ul>
-  <li><strong>Expression checks:</strong> conditions are checked when saved and when loaded. A condition that does not parse or uses a forbidden construct is refused on save. From the release after 0.3.0 a condition being saved is also refused when it names a function or a variable no policy knows (<code>hasRol('ADMIN')</code>), passes a wrong number of arguments, holds a value its function cannot use (the time <code>9:00</code>, an IP range that is none), or nests more than 400 levels deep; one unbroken chain of more than 400 <code>or</code> counts as such, so group it in parentheses. Conditions stored already are not refused for this, but one that cannot be evaluated denies the request. A condition may be up to 100,000 characters long (2,048 in the forms of 0.3.0). A stored policy that fails the check on load becomes an always-deny (a URL policy's targets map to deny; a method policy gets a constant that denies for its effect), because dropping the policy could open its target through the default decision (allow).</li>
-  <li><strong>Sandbox:</strong> stored conditions are evaluated in a restricted environment. <code>T(...)</code> reaches only <code>LocalTime</code>, <code>LocalDate</code>, <code>LocalDateTime</code> and <code>DayOfWeek</code> of <code>java.time</code>; <code>new</code> and <code>@bean</code> references are not available; methods and properties of reflection, class loading, process and thread types are refused; and properties cannot be written. Expressions such as <code>hasRole</code>, <code>hasPermission</code> and <code>#ai.*</code> keep working.</li>
-  <li><strong>Delegator re-evaluation:</strong> a delegated agent's request a policy allows is evaluated again as the delegator, and refused before any CONTEXA decision when the delegator could not make it (<a href="../agent/overview.html#delegator-authority">Evaluated again as the delegator</a>).</li>
+<li><strong>Additional checks on saving (from the release after 0.3.0):</strong>
+<ul>
+<li>A function or variable unknown to policies (<code>hasRol('ADMIN')</code>)</li>
+<li>A wrong number of arguments</li>
+<li>A value the function cannot use (the time <code>9:00</code>, an invalid IP range)</li>
+<li>Nesting deeper than 400 levels. More than 400 <code>or</code> joined without parentheses also count, so group them in parentheses.</li>
+</ul></li>
+<li><strong>Conditions already stored:</strong> they are not refused for these reasons.</li>
+<li><strong>Handling on loading:</strong> a URL policy maps all its targets to deny. A method policy is replaced by a constant that denies for its effect.</li>
+<li><strong>Restricted execution environment:</strong> methods and properties of reflection, class loading, processes and threads are refused, and properties cannot be written. Expressions such as <code>hasRole</code>, <code>hasPermission</code> and <code>#ai.*</code> work as usual.</li>
+<li><strong>Attributes of the evaluation context:</strong> the evaluation context (<code>AuthorizationContext</code>) contains the subject, resource, action and environment, and the attributes <code>userRoles</code> and <code>userGroups</code>. A condition cannot read them directly. The database attribute bean (<code>DatabaseAttributePIP</code>) is registered but not called during evaluation, so it has no effect on decisions.</li>
 </ul>
+</div></details>
 
-<h2 id="change">Changing a policy and checking it took effect</h2>
+<h2 id="change">Changing a policy and verifying the result</h2>
+<p>Policies are changed in Policy Center of the admin console (<code>/contexa/admin/policy-center</code>) or with <code>PolicyService</code> in server code. A saved policy applies immediately, without a restart.</p>
 <ol>
-  <li><strong>Change:</strong> in the admin screen Policy &gt; Policy Center (<code>/contexa/admin/policy-center</code>), pick a resource and create a permission and a policy, or save one from server code through <code>PolicyService</code> (<a href="policy.html">Policy Management</a>). The endpoints and methods to protect are found by the <a href="resource-scanner.html">Resource Scanner</a> and shown in Policy Center.</li>
-  <li><strong>Apply:</strong> creating, updating, deleting, approving or rejecting a policy clears the policy cache and rebuilds the URL mappings. In distributed mode (<code>contexa.infrastructure.mode: distributed</code>) with Redisson present, a reload signal goes to the other instances too. Saving the combining algorithm or the default decisions in System Settings also applies at once and sends the same signal.</li>
-  <li><strong>Preview:</strong> the simulator in Policy Center uses the same policy selection, order and address matching as enforcement.</li>
-  <li><strong>Check:</strong> URL authorization results are written to the audit log both when granted (<code>AUTHORIZATION_GRANTED</code>) and when denied (<code>AUTHORIZATION_DENIED</code>). A signed-in user's denial is also kept as a fact of the session, which later decisions see. The admin dashboard is at <code>/contexa/admin/dashboard</code> (<a href="admin.html">Admin Console</a>).</li>
+<li><strong>Review the targets:</strong> in the Resources tab of Policy Center, review the URLs and methods to protect and define their permissions. The <a href="resource-scanner.html">Resource Scanner</a> creates the list.</li>
+<li><strong>Write the policy:</strong> set the target, conditions and effect in the Policy Creation tab (<a href="policy.html">Policy Management</a>).</li>
+<li><strong>Preview:</strong> check the result in the simulator of Policy Center. It uses the same policy selection, order and address matching as enforcement.</li>
+<li><strong>Save and apply:</strong> saving, updating, deleting, approving or rejecting a policy clears the policy cache and rebuilds the list of URL policies. Saving the combining algorithm or a default decision in System Settings also takes effect immediately.</li>
+<li><strong>Verify:</strong> URL policy results, both allowed (<code>AUTHORIZATION_GRANTED</code>) and denied (<code>AUTHORIZATION_DENIED</code>), are stored in the audit log and shown under Security &gt; Security event log. The dashboard (<code>/contexa/admin/dashboard</code>) shows the overall status (<a href="admin.html">Admin Console</a>).</li>
 </ol>
-<p>The admin screens serve three jobs: review and define what to protect in the Resources tab of Policy Center, create policies with targets, conditions and effects in its Policy Creation tab, and watch the results in Security &gt; Security event log and the audit log. The full walk-through is in <a href="end-to-end-workflow.html">End-to-End Workflow</a>.</p>
+<ul>
+<li><strong>Several instances:</strong> in distributed mode (<code>contexa.infrastructure.mode: distributed</code>) with Redisson present, a reload signal is sent to the other instances.</li>
+<li><strong>Use of denial records:</strong> a denial of a signed-in user is also recorded as a fact of the session, and later AI decisions refer to it.</li>
+</ul>
+<p>A complete example of creating and operating policies is in <a href="end-to-end-workflow.html">Dynamic Authorization End to End</a>.</p>
 
-<h2 id="components">Appendix: component map (XACML terms)</h2>
-<p>CONTEXA authorization is split into the five XACML roles. Use this when reading or extending the code.</p>
+<h2 id="components">Appendix: components by XACML role</h2>
+<p>XACML is a standard that describes authorization as separate roles such as storing, deciding and enforcing policies. The authorization code of CONTEXA is divided into its five roles. Use this section to analyze or extend the code.</p>
 <table>
-  <thead><tr><th>XACML role</th><th>What it does</th><th>CONTEXA implementation</th></tr></thead>
-  <tbody>
-    <tr><td>PEP (enforcement point)</td><td>Stops the request or call, gets the decision and enforces it</td><td>URL: <code>CustomDynamicAuthorizationManager</code> (a Spring <code>AuthorizationManager</code> that builds its matcher list from URL policies at startup and on each reload). Method: <code>AuthorizationManagerMethodInterceptor</code> + <code>ProtectableMethodAuthorizationManager</code></td></tr>
-    <tr><td>PDP (decision point)</td><td>Evaluates condition expressions and merges the outcomes</td><td><code>PolicyExpressionConverter</code> (tidies URL conditions into SpEL), <code>ExpressionAuthorizationManagerResolver</code> (turns <code>isAuthenticated()</code>, <code>isFullyAuthenticated()</code> and a single authority name into Spring's own managers, everything else into a manager evaluated by the CONTEXA expression handler), <code>CustomWebSecurityExpressionHandler</code>, <code>CustomMethodSecurityExpressionHandler</code> (their expression roots <code>CustomWebSecurityExpressionRoot</code> and <code>CustomMethodSecurityExpressionRoot</code> extend <code>AbstractAISecurityExpressionRoot</code>), <code>PolicyCombiningEvaluator</code></td></tr>
-    <tr><td>PAP (administration point)</td><td>Stores, approves, versions and analyses policies</td><td><code>PolicyService</code> (create, update, delete, approve, reject, versions, rollback, conflicts, impact, simulation), <code>PolicySynchronizationService</code> (creates and updates policies when a role's permissions change, asynchronously), <code>PolicyBuilderService</code> (templates, visual model, conflicts), <code>BusinessPolicyService</code> (business rule → policy), <code>PolicyEnrichmentService</code> (adds readable descriptions)</td></tr>
-    <tr><td>PIP (information point)</td><td>Supplies attributes for evaluation</td><td><code>ContextHandler</code> builds an <code>AuthorizationContext</code> for each URL request and method call. <code>AttributeInformationPoint</code> and <code>DatabaseAttributePIP</code> (subject, resource, action and environment attribute keys) exist but are not used by the evaluation</td></tr>
-    <tr><td>PRP (retrieval point)</td><td>Reads and caches policies</td><td><code>DatabasePolicyRetrievalPoint</code>: keeps the keys <code>policies:url:all</code> (every policy with a URL target; the PEP filters what runs) and <code>policies:method:{identifier}</code> in the CONTEXA cache</td></tr>
-  </tbody>
+<thead><tr><th>Role</th><th>Function</th></tr></thead>
+<tbody>
+<tr><td>PEP (enforcement point)</td><td>Stops a request or call, obtains the decision and enforces it.</td></tr>
+<tr><td>PDP (decision point)</td><td>Evaluates conditions and combines the results.</td></tr>
+<tr><td>PAP (administration point)</td><td>Stores, approves, versions and analyzes policies.</td></tr>
+<tr><td>PIP (information point)</td><td>Supplies attributes for the evaluation.</td></tr>
+<tr><td>PRP (retrieval point)</td><td>Reads policies and caches them.</td></tr>
+</tbody>
 </table>
-<p><code>PolicyTranslator</code> takes no part in decisions; it turns a condition into a human-readable description and a list of entitlements. It spells out <code>and</code>, <code>or</code>, <code>not</code> and the comparisons (equals, not equals, greater than, greater than or equal to, less than, less than or equal to), writes <code>permitAll</code> and <code>denyAll</code> as "All access permitted / denied", and describes function calls through five built-in translators (authentication, authority, role, IP address and default).</p>
+<details class="more"><summary>Implementation classes by role<small>PEP, PDP, PAP, PIP, PRP, policy descriptions</small></summary><div>
+<ul>
+<li><strong>PEP, URL:</strong> <code>CustomDynamicAuthorizationManager</code>. It implements Spring's <code>AuthorizationManager</code> and builds its matcher list from the URL policies at startup and on each reload.</li>
+<li><strong>PEP, method:</strong> <code>AuthorizationManagerMethodInterceptor</code> and <code>ProtectableMethodAuthorizationManager</code>.</li>
+<li><strong>PDP:</strong>
+<ul>
+<li><code>PolicyExpressionConverter</code> turns the URL conditions into one SpEL expression.</li>
+<li><code>ExpressionAuthorizationManagerResolver</code> creates the manager that evaluates an expression. Spring's own managers evaluate <code>isAuthenticated()</code>, <code>isFullyAuthenticated()</code> and a single authority name. The CONTEXA expression handler evaluates everything else.</li>
+<li><code>CustomWebSecurityExpressionHandler</code> and <code>CustomMethodSecurityExpressionHandler</code> are the expression handlers. Their expression roots, <code>CustomWebSecurityExpressionRoot</code> and <code>CustomMethodSecurityExpressionRoot</code>, extend <code>AbstractAISecurityExpressionRoot</code>.</li>
+<li><code>PolicyCombiningEvaluator</code> combines the results.</li>
+</ul></li>
+<li><strong>PAP:</strong>
+<ul>
+<li><code>PolicyService</code> creates, updates, deletes, approves and rejects policies, and handles versions, rollback, conflicts, impact and simulation.</li>
+<li><code>PolicySynchronizationService</code> creates and updates policies asynchronously when the permissions of a role change.</li>
+<li><code>PolicyBuilderService</code> handles templates, the visual model and conflicts. <code>BusinessPolicyService</code> converts business rules into policies. <code>PolicyEnrichmentService</code> adds readable descriptions.</li>
+</ul></li>
+<li><strong>PIP:</strong> <code>ContextHandler</code> creates an <code>AuthorizationContext</code> for each URL request and method call. <code>AttributeInformationPoint</code> and <code>DatabaseAttributePIP</code> (subject, resource, action and environment attribute keys) are not used by the evaluation.</li>
+<li><strong>PRP:</strong> <code>DatabasePolicyRetrievalPoint</code> keeps two kinds of keys in the CONTEXA cache. <code>policies:url:all</code> holds every policy with a URL target, and the PEP selects those that run. <code>policies:method:{identifier}</code> holds the policies of one method.</li>
+<li><strong><code>PolicyTranslator</code>:</strong> takes no part in decisions. It turns a condition into a readable description and a list of authorities. It writes <code>and</code>, <code>or</code>, <code>not</code> and the comparisons (equal, not equal, greater, greater or equal, less, less or equal) as text. It shows <code>permitAll</code> and <code>denyAll</code> as "All access permitted / denied". Five built-in translators (authentication, authority, role, IP address, default) describe function calls.</li>
+</ul>
+</div></details>
+
+<h2 id="summary">Summary</h2>
+<ul>
+<li>A request passes the request-time filters, the URL policies and the <code>@Protectable</code> checks in this order. If any of them refuses, the method does not run.</li>
+<li>An <code>ALLOW</code> policy with a false condition denies. The default decisions set what happens to targets without a policy.</li>
+<li>A policy applies as soon as it is saved. A policy written by AI runs only after an administrator approves it.</li>
+</ul>

@@ -153,13 +153,15 @@ function frameCode($, texts) {
 // A long name in a narrow column breaks after a separator or at a capital letter, never in the middle of a word.
 const BREAK_AFTER = /([._/\-:?=&](?=[\p{L}\p{N}{<]))/gu;
 const LONG_WORD = /[A-Za-z]{21,}/g;
+const NARROW_WORD = /[A-Za-z]{12,}/g;            // the boxes of a row of steps are narrower than a table cell
 
 function breakLongNames($) {
-  $('td code, th code, .dia code, .steps code').each((i, code) => {
-    if ($(code).children().length || $(code).text().length < 15) return;
+  $('td code, th code, .dia code, .steps code, .gate code').each((i, code) => {
+    const narrow = $(code).closest('.flow.row, .outcomes, .gate').length > 0;
+    if ($(code).children().length || $(code).text().length < (narrow ? 12 : 15)) return;
     const html = $(code).html().split(/(&[a-z#0-9]+;)/).map((part, n) => n % 2 ? part : part
       .replace(BREAK_AFTER, '$1<wbr>')
-      .replace(LONG_WORD, (word) => word.replace(/([a-z])([A-Z])/g, '$1<wbr>$2'))).join('');
+      .replace(narrow ? NARROW_WORD : LONG_WORD, (word) => word.replace(/([a-z])([A-Z])/g, '$1<wbr>$2'))).join('');
     $(code).html(html);
   });
 }
