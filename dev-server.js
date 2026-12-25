@@ -9,11 +9,10 @@ const DIST_DIR = path.join(ROOT, 'dist');
 const WATCH_DIRS = [
   path.join(ROOT, 'assets'),
   path.join(ROOT, 'content'),
-  path.join(ROOT, 'includes'),
   path.join(ROOT, 'locale'),
-  path.join(ROOT, 'src'),
-  path.join(ROOT, 'build.js'),
-  path.join(ROOT, 'validate-docs.js')
+  path.join(ROOT, 'templates'),
+  path.join(ROOT, 'site.json'),
+  path.join(ROOT, 'build.js')
 ];
 
 const PORT = Number(process.env.PORT || 3000);

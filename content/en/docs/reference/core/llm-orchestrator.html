@@ -1,59 +1,46 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">Calling an LLM</span>
-          </nav>
+<h1>Calling an LLM</h1>
+  <p class="lead">Every call CONTEXA makes to an AI model (LLM) goes through one place, the orchestrator. This page explains how to call a model from application code, which model a request goes to, how time limits, retries and provider-specific options are applied, and how to check the result of a call.</p>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-primary">contexa-core</span>
-            </div>
-            <h1>Calling an LLM</h1>
-            <p class="lead">Every call CONTEXA makes to an AI model (LLM) goes through one place, the orchestrator. This page explains how to call a model from application code, which model a request goes to, how time limits, retries and provider-specific options are applied, and how to check the result of a call.</p>
-          </div>
+<h2 id="overview">Overview</h2>
+<p>The orchestrator (<code>UnifiedLLMOrchestrator</code>) is CONTEXA's single door to LLMs. The pipeline's LLM step (<code>LLM_EXECUTION</code>), the security decision engine and application code all call models through this object. One call is handled in the order below.</p>
 
-          <h2 id="overview">Overview</h2>
-          <p>The orchestrator (<code>UnifiedLLMOrchestrator</code>) is CONTEXA's single door to LLMs. The pipeline's LLM step (<code>LLM_EXECUTION</code>), the security decision engine and application code all call models through this object. One call is handled in the order below.</p>
+<figure class="dia">
+  <figcaption><strong>The path of one call</strong>Shown for <code>execute()</code>. How <code>stream()</code> differs is in "Time limits, retries and failures" below.</figcaption>
+  <ol class="flow">
+    <li class="request"><small>App · pipeline</small><b>Describe the call</b><span>The prompt, model hints and options go into an <code>ExecutionContext</code></span></li>
+    <li><small>①</small><b>Choose the model</b><span>Requested model → layer model → backup model → primary chat model</span></li>
+    <li><small>②</small><b>Attach advisors</b><span>The enabled global advisors and the advisors of this call only</span></li>
+    <li><small>③</small><b>Fit the provider options</b><span>Options are reshaped into what OpenAI, Anthropic or Ollama accepts</span></li>
+    <li class="model"><small>④</small><b>Call the provider</b><span>Within the time limit (60 s by default). With throttling on, the call waits for its turn</span></li>
+    <li><small>⑤</small><b>Send again on failure</b><span>Once without a field an Anthropic model refused; up to 4 times for a transient error</span></li>
+    <li><small>⑥</small><b>Answer and record</b><span>The answer is returned; the chosen model, time taken and token counts go into the metadata</span></li>
+  </ol>
+</figure>
 
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>The path of one call</strong>Shown for <code>execute()</code>. How <code>stream()</code> differs is in "Time limits, retries and failures" below.</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-node dg-request"><span class="dg-node-tag">App · pipeline</span><span class="dg-node-title">Describe the call</span><span class="dg-node-desc">The prompt, model hints and options go into an <code>ExecutionContext</code></span></li>
-              <li class="dg-node"><span class="dg-node-tag">①</span><span class="dg-node-title">Choose the model</span><span class="dg-node-desc">Requested model → layer model → backup model → primary chat model</span></li>
-              <li class="dg-node"><span class="dg-node-tag">②</span><span class="dg-node-title">Attach advisors</span><span class="dg-node-desc">The enabled global advisors and the advisors of this call only</span></li>
-              <li class="dg-node"><span class="dg-node-tag">③</span><span class="dg-node-title">Fit the provider options</span><span class="dg-node-desc">Options are reshaped into what OpenAI, Anthropic or Ollama accepts</span></li>
-              <li class="dg-node dg-model"><span class="dg-node-tag">④</span><span class="dg-node-title">Call the provider</span><span class="dg-node-desc">Within the time limit (60 s by default). With throttling on, the call waits for its turn</span></li>
-              <li class="dg-node"><span class="dg-node-tag">⑤</span><span class="dg-node-title">Send again on failure</span><span class="dg-node-desc">Once without a field an Anthropic model refused; up to 4 times for a transient error</span></li>
-              <li class="dg-node"><span class="dg-node-tag">⑥</span><span class="dg-node-title">Answer and record</span><span class="dg-node-desc">The answer is returned; the chosen model, time taken and token counts go into the metadata</span></li>
-            </ol>
-          </figure>
+<table>
+  <thead><tr><th>What you want to do</th><th>What to use</th></tr></thead>
+  <tbody>
+    <tr><td>Build an AI feature with a fixed input and output shape</td><td>Strategy, Lab and pipeline (<a href="strategy.html">Building an AI feature</a>). The pipeline's LLM step calls the orchestrator for you.</td></tr>
+    <tr><td>Generate one text, chat</td><td><code>ExecutionContext</code> and <code>execute()</code></td></tr>
+    <tr><td>Get the answer as a Java object</td><td><code>executeEntity()</code></td></tr>
+    <tr><td>Get the answer piece by piece</td><td><code>stream()</code> (<a href="streaming.html">Streaming</a>)</td></tr>
+    <tr><td>Let the model call the application's tools</td><td><code>callTools()</code> · <code>callToolCallbacks()</code> (<a href="#tools">Tool calling</a>)</td></tr>
+    <tr><td>Call with a chosen model or temperature</td><td><code>preferredModel</code>, <code>temperature</code> and so on in <code>ExecutionContext.builder()</code></td></tr>
+  </tbody>
+</table>
 
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>What you want to do</th><th>What to use</th></tr></thead>
-            <tbody>
-              <tr><td>Build an AI feature with a fixed input and output shape</td><td>Strategy, Lab and pipeline (<a href="strategy.html">Building an AI feature</a>). The pipeline's LLM step calls the orchestrator for you.</td></tr>
-              <tr><td>Generate one text, chat</td><td><code>ExecutionContext</code> and <code>execute()</code></td></tr>
-              <tr><td>Get the answer as a Java object</td><td><code>executeEntity()</code></td></tr>
-              <tr><td>Get the answer piece by piece</td><td><code>stream()</code> (<a href="streaming.html">Streaming</a>)</td></tr>
-              <tr><td>Let the model call the application's tools</td><td><code>callTools()</code> · <code>callToolCallbacks()</code> (<a href="#tools">Tool calling</a>)</td></tr>
-              <tr><td>Call with a chosen model or temperature</td><td><code>preferredModel</code>, <code>temperature</code> and so on in <code>ExecutionContext.builder()</code></td></tr>
-            </tbody>
-          </table></div>
+<h2 id="prepare">Before you start</h2>
+<ul>
+  <li><strong>At least one chat model is needed.</strong> Add a Spring AI provider starter (for example <code>spring-ai-starter-model-openai</code>) and set <code>spring.ai.&lt;provider&gt;.*</code> (API key, address); Spring AI then creates a chat model (<code>ChatModel</code>) bean. CONTEXA's own Ollama connection (<code>contexa.llm.chat.ollama.base-url</code>) also counts as a chat model. How to connect is in <a href="model-provider.html">Connecting and Choosing Models</a>.</li>
+  <li>Without a chat model the orchestrator bean is not created. When model selection finds no model at all, the call ends with the error <code>No LLM model configured. …</code> (<code>stream()</code>: <code>LLM model not configured. …</code>).</li>
+  <li><strong>Injection:</strong> take <code>LLMOperations</code> (the <code>execute()</code>, <code>stream()</code> and <code>executeEntity()</code> on this page), or <code>LLMClient</code> · <code>ToolCapableLLMClient</code>, whose methods take only a prompt. The orchestrator bean is named <code>contexaUnifiedLLMOrchestrator</code>, and <code>contexaLlmClient</code> and <code>contexaToolCapableLLMClient</code> are the same orchestrator object.</li>
+  <li>The orchestrator is created only when the advisor registry (<code>AdvisorRegistry</code>) bean exists. Do not turn off <code>contexa.advisor.enabled</code> (default <code>true</code>); to leave advisors out, use the other ways in <a href="advisor.html#enable">Turning advisors on and off</a>.</li>
+  <li>With <code>contexa.llm.enabled=false</code> the whole LLM auto-configuration (orchestrator, model selection, primary chat model) is off.</li>
+</ul>
 
-          <h2 id="prepare">Before you start</h2>
-          <ul>
-            <li><strong>At least one chat model is needed.</strong> Add a Spring AI provider starter (for example <code>spring-ai-starter-model-openai</code>) and set <code>spring.ai.&lt;provider&gt;.*</code> (API key, address); Spring AI then creates a chat model (<code>ChatModel</code>) bean. CONTEXA's own Ollama connection (<code>contexa.llm.chat.ollama.base-url</code>) also counts as a chat model. How to connect is in <a href="model-provider.html">Connecting and Choosing Models</a>.</li>
-            <li>Without a chat model the orchestrator bean is not created. When model selection finds no model at all, the call ends with the error <code>No LLM model configured. …</code> (<code>stream()</code>: <code>LLM model not configured. …</code>).</li>
-            <li><strong>Injection:</strong> take <code>LLMOperations</code> (the <code>execute()</code>, <code>stream()</code> and <code>executeEntity()</code> on this page), or <code>LLMClient</code> · <code>ToolCapableLLMClient</code>, whose methods take only a prompt. The orchestrator bean is named <code>contexaUnifiedLLMOrchestrator</code>, and <code>contexaLlmClient</code> and <code>contexaToolCapableLLMClient</code> are the same orchestrator object.</li>
-            <li>The orchestrator is created only when the advisor registry (<code>AdvisorRegistry</code>) bean exists. Do not turn off <code>contexa.advisor.enabled</code> (default <code>true</code>); to leave advisors out, use the other ways in <a href="advisor.html#enable">Turning advisors on and off</a>.</li>
-            <li>With <code>contexa.llm.enabled=false</code> the whole LLM auto-configuration (orchestrator, model selection, primary chat model) is off.</li>
-          </ul>
-
-          <h2 id="first-call">Your first call</h2>
-          <p>Describe the call in an <code>ExecutionContext</code>. Only the prompt is required; add the rest when you need it.</p>
-          <pre><code class="language-java">@Service
+<h2 id="first-call">Your first call</h2>
+<p>Describe the call in an <code>ExecutionContext</code>. Only the prompt is required; add the rest when you need it.</p>
+<pre><code class="language-java">@Service
 public class SummaryService {
 
     private final LLMOperations llm;
@@ -72,61 +59,61 @@ public class SummaryService {
         return llm.execute(context);     // the answer text
     }
 }</code></pre>
-          <p>To get the answer as a Java object, give <code>executeEntity()</code> the type.</p>
-          <pre><code class="language-java">record Summary(String title, List&lt;String&gt; points) {}
+<p>To get the answer as a Java object, give <code>executeEntity()</code> the type.</p>
+<pre><code class="language-java">record Summary(String title, List&lt;String&gt; points) {}
 
 Mono&lt;Summary&gt; summary = llm.executeEntity(context, Summary.class);</code></pre>
-          <ul>
-            <li><strong>Shortcuts:</strong> <code>ExecutionContext.from(prompt)</code> (prompt only) and <code>ExecutionContext.forTier(2, prompt)</code> (a layer). Both are created with advisors on.</li>
-            <li><strong>Adding later:</strong> <code>addMetadata(key, value)</code>, <code>addAdvisor(advisor)</code>, <code>addToolCallback(callback)</code> (which also turns tool execution on).</li>
-            <li>An empty answer fails with <code>LLM response is null or empty</code>. For a model that returns thinking blocks before the answer, such as Claude, the thinking is skipped and only the answer is read.</li>
-          </ul>
+<ul>
+  <li><strong>Shortcuts:</strong> <code>ExecutionContext.from(prompt)</code> (prompt only) and <code>ExecutionContext.forTier(2, prompt)</code> (a layer). Both are created with advisors on.</li>
+  <li><strong>Adding later:</strong> <code>addMetadata(key, value)</code>, <code>addAdvisor(advisor)</code>, <code>addToolCallback(callback)</code> (which also turns tool execution on).</li>
+  <li>An empty answer fails with <code>LLM response is null or empty</code>. For a model that returns thinking blocks before the answer, such as Claude, the thinking is skipped and only the answer is read.</li>
+</ul>
 
-          <h3 id="context-fields">What goes into an ExecutionContext</h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Field</th><th>Meaning, when to use it</th></tr></thead>
-            <tbody>
-              <tr><td><code>prompt</code></td><td>The Spring AI <code>Prompt</code> sent to the model. Required.</td></tr>
-              <tr><td><code>requestId</code></td><td>The request ID written to logs and error messages</td></tr>
-              <tr><td><code>userId</code> · <code>sessionId</code></td><td>On the <code>execute()</code> path they reach the advisors as <code>event.userId</code> · <code>event.sessionId</code> (<a href="advisor.html#security-context">security context advisor</a>).</td></tr>
-              <tr><td><code>preferredModel</code></td><td>A request to use this model. If it cannot be made, selection falls back to the layer model and then the primary chat model.</td></tr>
-              <tr><td><code>analysisLevel</code> · <code>securityTaskType</code> · <code>tier</code></td><td>Hints that choose the layer (1 or 2) (<a href="#routing">below</a>)</td></tr>
-              <tr><td><code>temperature</code> · <code>topP</code> · <code>maxTokens</code></td><td>Sampling and output length. Values the provider or model does not take are left out (<a href="#provider-options">provider options</a>).</td></tr>
-              <tr><td><code>seed</code></td><td>When you want the same answer for the same input. CONTEXA puts it into the options only for Ollama and OpenAI's gpt-5 and o series (default list). When it is not carried, it may be recorded in the metadata <code>determinismNotApplied</code>.</td></tr>
-              <tr><td><code>chatOptions</code></td><td>Spring AI <code>ChatOptions</code> passed as they are. When set, they are used instead of the separate values above; only values the provider refuses are adjusted.</td></tr>
-              <tr><td><code>timeoutMs</code></td><td>A time limit (ms) used only by <code>stream()</code>. It does not apply to <code>execute()</code>.</td></tr>
-              <tr><td><code>toolCallbacks</code> · <code>toolProviders</code> · <code>toolExecutionEnabled</code></td><td>Tool calling (<a href="#tools">below</a>)</td></tr>
-              <tr><td><code>advisors</code> · <code>advisorEnabled</code></td><td>Advisors for this call only, and whether the global advisors are used (<a href="#advisors">below</a>)</td></tr>
-              <tr><td><code>metadata</code></td><td>Extra instructions and the recorded results. Keys read: model requests <code>requestedModelId</code> · <code>preferredModel</code> · <code>modelId</code> (<code>runtimeModelId</code> is cleared before selection, so it is not an input), retry off <code>disableRetries</code>, call time limit <code>callTimeoutMs</code>, Ollama thinking off <code>disableOllamaThinking</code>. Result keys are in <a href="#check">Checking a call</a>.</td></tr>
-              <tr><td><code>streamingMode</code></td><td>Nothing reads it. Whether a call streams depends on calling <code>stream()</code>.</td></tr>
-            </tbody>
-          </table></div>
+<h3 id="context-fields">What goes into an ExecutionContext</h3>
+<table>
+  <thead><tr><th>Field</th><th>Meaning, when to use it</th></tr></thead>
+  <tbody>
+    <tr><td><code>prompt</code></td><td>The Spring AI <code>Prompt</code> sent to the model. Required.</td></tr>
+    <tr><td><code>requestId</code></td><td>The request ID written to logs and error messages</td></tr>
+    <tr><td><code>userId</code> · <code>sessionId</code></td><td>On the <code>execute()</code> path they reach the advisors as <code>event.userId</code> · <code>event.sessionId</code> (<a href="advisor.html#security-context">security context advisor</a>).</td></tr>
+    <tr><td><code>preferredModel</code></td><td>A request to use this model. If it cannot be made, selection falls back to the layer model and then the primary chat model.</td></tr>
+    <tr><td><code>analysisLevel</code> · <code>securityTaskType</code> · <code>tier</code></td><td>Hints that choose the layer (1 or 2) (<a href="#routing">below</a>)</td></tr>
+    <tr><td><code>temperature</code> · <code>topP</code> · <code>maxTokens</code></td><td>Sampling and output length. Values the provider or model does not take are left out (<a href="#provider-options">provider options</a>).</td></tr>
+    <tr><td><code>seed</code></td><td>When you want the same answer for the same input. CONTEXA puts it into the options only for Ollama and OpenAI's gpt-5 and o series (default list). When it is not carried, it may be recorded in the metadata <code>determinismNotApplied</code>.</td></tr>
+    <tr><td><code>chatOptions</code></td><td>Spring AI <code>ChatOptions</code> passed as they are. When set, they are used instead of the separate values above; only values the provider refuses are adjusted.</td></tr>
+    <tr><td><code>timeoutMs</code></td><td>A time limit (ms) used only by <code>stream()</code>. It does not apply to <code>execute()</code>.</td></tr>
+    <tr><td><code>toolCallbacks</code> · <code>toolProviders</code> · <code>toolExecutionEnabled</code></td><td>Tool calling (<a href="#tools">below</a>)</td></tr>
+    <tr><td><code>advisors</code> · <code>advisorEnabled</code></td><td>Advisors for this call only, and whether the global advisors are used (<a href="#advisors">below</a>)</td></tr>
+    <tr><td><code>metadata</code></td><td>Extra instructions and the recorded results. Keys read: model requests <code>requestedModelId</code> · <code>preferredModel</code> · <code>modelId</code> (<code>runtimeModelId</code> is cleared before selection, so it is not an input), retry off <code>disableRetries</code>, call time limit <code>callTimeoutMs</code>, Ollama thinking off <code>disableOllamaThinking</code>. Result keys are in <a href="#check">Checking a call</a>.</td></tr>
+    <tr><td><code>streamingMode</code></td><td>Nothing reads it. Whether a call streams depends on calling <code>stream()</code>.</td></tr>
+  </tbody>
+</table>
 
-          <h2 id="routing">Which model a request goes to</h2>
-          <p>The model is chosen for each call in the order below; once a step decides, the later ones are not looked at. The recorded values and the detailed rules are in <a href="model-provider.html#request-order">Connecting and Choosing Models</a>.</p>
-          <ol>
-            <li><strong>Requested model:</strong> <code>preferredModel</code>, otherwise the metadata <code>requestedModelId</code> → <code>preferredModel</code> → <code>modelId</code>. The metadata <code>runtimeModelId</code> is cleared before selection, so it is not an input. If that model cannot be made, selection moves to the next step.</li>
-            <li><strong>Layer model:</strong> the layer comes from <code>analysisLevel</code> (QUICK → 1, NORMAL → 2, DEEP → 3) → <code>securityTaskType</code> (table below) → <code>tier</code>. 1 or less is layer 1, 2 or more is layer 2, and the layer's model (<code>contexa.security.tiered.llm.layer1.model</code> · <code>layer2.model</code>) is used. With no layer model set, this step is skipped.</li>
-            <li><strong>Backup model:</strong> the layer's <code>backup.model</code>, when the layer model cannot be made</li>
-            <li><strong>Primary chat model:</strong> always used when nothing above decided (the bean <code>contexaPrimaryChatModel</code>)</li>
-          </ol>
-          <p><code>ExecutionContext.getEffectiveTier()</code> returns the layer number decided in the same order (<code>analysisLevel</code> → <code>securityTaskType</code> → <code>tier</code>); 3 stays 3, and it is <code>null</code> when none is set.</p>
-          <p>The security decision engine's Layer 1 and Layer 2 use the same layer models. For the models used in decisions, see <a href="../architecture/decision-engine.html#layer-models">Decision Engine: a different model for each layer</a>.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Task type (<code>securityTaskType</code>)</th><th>Layer</th></tr></thead>
-            <tbody>
-              <tr><td><code>THREAT_FILTERING</code> · <code>QUICK_DETECTION</code></td><td>1</td></tr>
-              <tr><td><code>CONTEXTUAL_ANALYSIS</code> · <code>BEHAVIOR_ANALYSIS</code> · <code>CORRELATION</code></td><td>2</td></tr>
-              <tr><td><code>EXPERT_INVESTIGATION</code> · <code>INCIDENT_RESPONSE</code> · <code>FORENSIC_ANALYSIS</code> · <code>SOAR_AUTOMATION</code> · <code>APPROVAL_WORKFLOW</code></td><td>3 (goes to the layer 2 model)</td></tr>
-            </tbody>
-          </table></div>
-          <div class="callout callout-info">
-            <strong>Values in the code that nothing uses.</strong> The default time limits of <code>AnalysisLevel</code> (<code>AnalysisLevel.getDefaultTimeoutMs()</code>, 50 · 300 · 5000 ms), its default model names (<code>AnalysisLevel.getDefaultModelName()</code>) and the per-layer temperature (<code>TieredLLMProperties.getTemperatureForTier()</code>, 0.3 · 0.7) are applied to no call. If you need a temperature, put it into the <code>ExecutionContext</code>.
-          </div>
+<h2 id="routing">Which model a request goes to</h2>
+<p>The model is chosen for each call in the order below; once a step decides, the later ones are not looked at. The recorded values and the detailed rules are in <a href="model-provider.html#request-order">Connecting and Choosing Models</a>.</p>
+<ol>
+  <li><strong>Requested model:</strong> <code>preferredModel</code>, otherwise the metadata <code>requestedModelId</code> → <code>preferredModel</code> → <code>modelId</code>. The metadata <code>runtimeModelId</code> is cleared before selection, so it is not an input. If that model cannot be made, selection moves to the next step.</li>
+  <li><strong>Layer model:</strong> the layer comes from <code>analysisLevel</code> (QUICK → 1, NORMAL → 2, DEEP → 3) → <code>securityTaskType</code> (table below) → <code>tier</code>. 1 or less is layer 1, 2 or more is layer 2, and the layer's model (<code>contexa.security.tiered.llm.layer1.model</code> · <code>layer2.model</code>) is used. With no layer model set, this step is skipped.</li>
+  <li><strong>Backup model:</strong> the layer's <code>backup.model</code>, when the layer model cannot be made</li>
+  <li><strong>Primary chat model:</strong> always used when nothing above decided (the bean <code>contexaPrimaryChatModel</code>)</li>
+</ol>
+<p><code>ExecutionContext.getEffectiveTier()</code> returns the layer number decided in the same order (<code>analysisLevel</code> → <code>securityTaskType</code> → <code>tier</code>); 3 stays 3, and it is <code>null</code> when none is set.</p>
+<p>The security decision engine's Layer 1 and Layer 2 use the same layer models. For the models used in decisions, see <a href="../architecture/decision-engine.html#layer-models">Decision Engine: a different model for each layer</a>.</p>
+<table>
+  <thead><tr><th>Task type (<code>securityTaskType</code>)</th><th>Layer</th></tr></thead>
+  <tbody>
+    <tr><td><code>THREAT_FILTERING</code> · <code>QUICK_DETECTION</code></td><td>1</td></tr>
+    <tr><td><code>CONTEXTUAL_ANALYSIS</code> · <code>BEHAVIOR_ANALYSIS</code> · <code>CORRELATION</code></td><td>2</td></tr>
+    <tr><td><code>EXPERT_INVESTIGATION</code> · <code>INCIDENT_RESPONSE</code> · <code>FORENSIC_ANALYSIS</code> · <code>SOAR_AUTOMATION</code> · <code>APPROVAL_WORKFLOW</code></td><td>3 (goes to the layer 2 model)</td></tr>
+  </tbody>
+</table>
+<div class="note">
+  <strong>Values in the code that nothing uses.</strong> The default time limits of <code>AnalysisLevel</code> (<code>AnalysisLevel.getDefaultTimeoutMs()</code>, 50 · 300 · 5000 ms), its default model names (<code>AnalysisLevel.getDefaultModelName()</code>) and the per-layer temperature (<code>TieredLLMProperties.getTemperatureForTier()</code>, 0.3 · 0.7) are applied to no call. If you need a temperature, put it into the <code>ExecutionContext</code>.
+</div>
 
-          <h2 id="tools">Tool calling</h2>
-          <p>The model can call the application's tools (methods) while it answers. Both Spring AI styles are accepted. The examples assume <code>ToolCapableLLMClient</code> was injected as <code>toolClient</code>.</p>
-          <pre><code class="language-java">public class IpTools {
+<h2 id="tools">Tool calling</h2>
+<p>The model can call the application's tools (methods) while it answers. Both Spring AI styles are accepted. The examples assume <code>ToolCapableLLMClient</code> was injected as <code>toolClient</code>.</p>
+<pre><code class="language-java">public class IpTools {
 
     @Tool(description = "Block an IP address")
     public String blockIp(String ip) {
@@ -139,184 +126,173 @@ Prompt prompt = new Prompt("Block suspicious IP 192.168.1.100");
 
 // Style 1: objects with @Tool methods
 Mono&lt;String&gt; answer = toolClient.callTools(prompt, List.of(new IpTools()));</code></pre>
-          <pre><code class="language-java">// Style 2: an array of ToolCallback
+<pre><code class="language-java">// Style 2: an array of ToolCallback
 ToolCallback[] callbacks = ToolCallbacks.from(new IpTools());
 Mono&lt;String&gt; answer = toolClient.callToolCallbacks(prompt, callbacks);</code></pre>
-          <ul>
-            <li>Both methods take the same path as <code>execute()</code> (model selection, time limit, retries). To also get the tool calls, use <code>callToolsResponse()</code> · <code>callToolCallbacksResponse()</code> (they return the <code>ChatResponse</code>).</li>
-            <li>With an <code>ExecutionContext</code>, use <code>addToolCallback(...)</code> (which turns tool execution on) or <code>toolProviders</code> with <code>toolExecutionEnabled(true)</code>. When both are present, <code>toolCallbacks</code> are used.</li>
-            <li><strong>Streaming:</strong> <code>streamTools()</code> lets the model call tools while it answers. <code>streamToolCallbacks()</code> works differently: the model does not choose the tools. CONTEXA first runs each tool once (its input is the first JSON after the tool's name in the prompt, otherwise the whole prompt), adds the results under <code>Tool Results:</code> to the prompt and streams that. A failed tool adds a line <code>[tool name] Error: …</code>.</li>
-          </ul>
+<ul>
+  <li>Both methods take the same path as <code>execute()</code> (model selection, time limit, retries). To also get the tool calls, use <code>callToolsResponse()</code> · <code>callToolCallbacksResponse()</code> (they return the <code>ChatResponse</code>).</li>
+  <li>With an <code>ExecutionContext</code>, use <code>addToolCallback(...)</code> (which turns tool execution on) or <code>toolProviders</code> with <code>toolExecutionEnabled(true)</code>. When both are present, <code>toolCallbacks</code> are used.</li>
+  <li><strong>Streaming:</strong> <code>streamTools()</code> lets the model call tools while it answers. <code>streamToolCallbacks()</code> works differently: the model does not choose the tools. CONTEXA first runs each tool once (its input is the first JSON after the tool's name in the prompt, otherwise the whole prompt), adds the results under <code>Tool Results:</code> to the prompt and streams that. A failed tool adds a line <code>[tool name] Error: …</code>.</li>
+</ul>
 
-          <h2 id="advisors">Working with advisors</h2>
-          <p>Advisors look at the request and the response before and after the model call. They are explained in <a href="advisor.html">Advisors</a>; this section covers only how the orchestrator attaches them.</p>
-          <ul>
-            <li><strong>Global advisors:</strong> the enabled ones in the registry (<code>AdvisorRegistry</code>), in order. A change to the registry applies from the next call.</li>
-            <li><code>ThinkingGenerationAdvisor</code> is always attached. It skips the thinking blocks a provider returns before the answer so that the answer is read.</li>
-            <li><strong>Advisors of this call:</strong> those added with <code>addAdvisor(...)</code> are attached only to <code>execute()</code>, <code>executeEntity()</code> and tool calls.</li>
-            <li><strong><code>advisorEnabled(false)</code>:</strong> only the global advisors are left out. <code>ThinkingGenerationAdvisor</code> and this call's advisors are still attached, and <code>event.userId</code> · <code>event.sessionId</code> are not passed. Left empty (null), advisors count as on.</li>
-            <li><strong><code>stream()</code>:</strong> only the global advisors are attached. This call's advisors and the user ID are not passed.</li>
-          </ul>
+<h2 id="advisors">Working with advisors</h2>
+<p>Advisors look at the request and the response before and after the model call. They are explained in <a href="advisor.html">Advisors</a>; this section covers only how the orchestrator attaches them.</p>
+<ul>
+  <li><strong>Global advisors:</strong> the enabled ones in the registry (<code>AdvisorRegistry</code>), in order. A change to the registry applies from the next call.</li>
+  <li><code>ThinkingGenerationAdvisor</code> is always attached. It skips the thinking blocks a provider returns before the answer so that the answer is read.</li>
+  <li><strong>Advisors of this call:</strong> those added with <code>addAdvisor(...)</code> are attached only to <code>execute()</code>, <code>executeEntity()</code> and tool calls.</li>
+  <li><strong><code>advisorEnabled(false)</code>:</strong> only the global advisors are left out. <code>ThinkingGenerationAdvisor</code> and this call's advisors are still attached, and <code>event.userId</code> · <code>event.sessionId</code> are not passed. Left empty (null), advisors count as on.</li>
+  <li><strong><code>stream()</code>:</strong> only the global advisors are attached. This call's advisors and the user ID are not passed.</li>
+</ul>
 
-          <h2 id="limits">Time limits, retries and failures</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Item</th><th><code>execute()</code> · <code>executeEntity()</code> · tool calls</th><th><code>stream()</code></th></tr></thead>
-            <tbody>
-              <tr><td>Time limit</td><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> (default 60000 ms). The metadata <code>callTimeoutMs</code> wins when smaller. With neither (0), no limit</td><td><code>timeoutMs</code> (when set) and the layer time limit <code>contexa.security.tiered.llm.tiered.layer1.timeout-ms</code> · <code>contexa.security.tiered.llm.tiered.layer2.timeout-ms</code> (default 30000 · 60000 ms, at most 120000 ms)</td></tr>
-              <tr><td>Retry of transient errors</td><td>Up to 4 times</td><td>None</td></tr>
-              <tr><td>Resend without a refused field</td><td>Once (Anthropic models)</td><td>None</td></tr>
-              <tr><td>Provider call throttling</td><td>When on</td><td>When on, from the release after 0.3.0 (none in 0.3.0)</td></tr>
-              <tr><td>Model call budget (from the release after 0.3.0)</td><td>When on</td><td>When on</td></tr>
-              <tr><td>Advisors</td><td>Global + this call's</td><td>Global only</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>Past the time limit the call fails with <code>LLM provider call exceeded timeout …</code>, and the metadata <code>providerCallFailureCategory</code> becomes <code>PROVIDER_CALL_TIMEOUT</code>.</li>
-            <li>From the release after 0.3.0, one application instance runs at most 128 <code>execute()</code>-family calls with a time limit at once. Up to 512 more wait, the wait counts toward the time limit, and a call beyond that fails at once. The limits of the server gate (<a href="#retry">below</a>) are normally reached first. 0.3.0 has no such limit.</li>
-            <li>A call cut by the limit closes its connection too. With Reactor Netty on the class path, model calls go out on CONTEXA&#39;s Reactor Netty request factory (CONTEXA&#39;s event loop) whatever HTTP client the application chose (Apache HttpClient 5 and Jetty included); the timed-out call drops its subscription and closes the connection, so the model server stops the answer nobody will read. The application&#39;s <code>spring.http.clients.*</code> settings (connect and read limits, redirects, SSL bundle) apply to model calls, and so do the customizers of the application&#39;s own Reactor Netty request factory when it has one. Customizations proper to Apache HttpClient or Jetty do not apply to model calls.</li>
-            <li>The same holds when CONTEXA calls the Spring AI models the application built. Spring AI 2 builds the OpenAI and Anthropic chat models on their SDKs&#39; OkHttp clients; CONTEXA adds an interceptor of its own (<code>ModelCallInterceptor</code>) to them, which cancels a call cut at its time limit and so closes its connection. The Ollama models are made with the application&#39;s <code>RestClient</code> builder: When the application&#39;s request factory is not Reactor Netty&#39;s, a <code>RestClientCustomizer</code> of CONTEXA&#39;s (<code>contexaModelCallTransportCustomizer</code>, run first) gives those builders a request factory that sends CONTEXA&#39;s model call requests over CONTEXA&#39;s Reactor Netty (CONTEXA&#39;s event loop) and the application&#39;s own requests over the application&#39;s factory as they were. The application&#39;s <code>spring.http.clients.*</code> settings apply to both, and a customizer of the application&#39;s that sets a factory of its own wins. An application on Reactor Netty is left as it is.</li>
-            <li>When <code>stream()</code> has a layer (<code>analysisLevel</code> · <code>securityTaskType</code> · <code>tier</code>), that layer's time limit applies. When time runs out, layer 1 turns the timeout error into the text <code>TIMEOUT</code>; layer 2 keeps the timeout error. A value that makes layer 3, such as <code>DEEP</code>, finds no layer time limit and ends with the error <code>Invalid tier value: 3</code>. Without a layer there is no layer time limit.</li>
-          </ul>
+<h2 id="limits">Time limits, retries and failures</h2>
+<table>
+  <thead><tr><th>Item</th><th><code>execute()</code> · <code>executeEntity()</code> · tool calls</th><th><code>stream()</code></th></tr></thead>
+  <tbody>
+    <tr><td>Time limit</td><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code> (default 60000 ms). The metadata <code>callTimeoutMs</code> wins when smaller. With neither (0), no limit</td><td><code>timeoutMs</code> (when set) and the layer time limit <code>contexa.security.tiered.llm.tiered.layer1.timeout-ms</code> · <code>contexa.security.tiered.llm.tiered.layer2.timeout-ms</code> (default 30000 · 60000 ms, at most 120000 ms)</td></tr>
+    <tr><td>Retry of transient errors</td><td>Up to 4 times</td><td>None</td></tr>
+    <tr><td>Resend without a refused field</td><td>Once (Anthropic models)</td><td>None</td></tr>
+    <tr><td>Provider call throttling</td><td>When on</td><td>When on, from the release after 0.3.0 (none in 0.3.0)</td></tr>
+    <tr><td>Model call budget (from the release after 0.3.0)</td><td>When on</td><td>When on</td></tr>
+    <tr><td>Advisors</td><td>Global + this call's</td><td>Global only</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li>Past the time limit the call fails with <code>LLM provider call exceeded timeout …</code>, and the metadata <code>providerCallFailureCategory</code> becomes <code>PROVIDER_CALL_TIMEOUT</code>.</li>
+  <li>From the release after 0.3.0, one application instance runs at most 128 <code>execute()</code>-family calls with a time limit at once. Up to 512 more wait, the wait counts toward the time limit, and a call beyond that fails at once. The limits of the server gate (<a href="#retry">below</a>) are normally reached first. 0.3.0 has no such limit.</li>
+  <li>A call cut by the limit closes its connection too. With Reactor Netty on the class path, model calls go out on CONTEXA&#39;s Reactor Netty request factory (CONTEXA&#39;s event loop) whatever HTTP client the application chose (Apache HttpClient 5 and Jetty included); the timed-out call drops its subscription and closes the connection, so the model server stops the answer nobody will read. The application&#39;s <code>spring.http.clients.*</code> settings (connect and read limits, redirects, SSL bundle) apply to model calls, and so do the customizers of the application&#39;s own Reactor Netty request factory when it has one. Customizations proper to Apache HttpClient or Jetty do not apply to model calls.</li>
+  <li>The same holds when CONTEXA calls the Spring AI models the application built. Spring AI 2 builds the OpenAI and Anthropic chat models on their SDKs&#39; OkHttp clients; CONTEXA adds an interceptor of its own (<code>ModelCallInterceptor</code>) to them, which cancels a call cut at its time limit and so closes its connection. The Ollama models are made with the application&#39;s <code>RestClient</code> builder: When the application&#39;s request factory is not Reactor Netty&#39;s, a <code>RestClientCustomizer</code> of CONTEXA&#39;s (<code>contexaModelCallTransportCustomizer</code>, run first) gives those builders a request factory that sends CONTEXA&#39;s model call requests over CONTEXA&#39;s Reactor Netty (CONTEXA&#39;s event loop) and the application&#39;s own requests over the application&#39;s factory as they were. The application&#39;s <code>spring.http.clients.*</code> settings apply to both, and a customizer of the application&#39;s that sets a factory of its own wins. An application on Reactor Netty is left as it is.</li>
+  <li>When <code>stream()</code> has a layer (<code>analysisLevel</code> · <code>securityTaskType</code> · <code>tier</code>), that layer's time limit applies. When time runs out, layer 1 turns the timeout error into the text <code>TIMEOUT</code>; layer 2 keeps the timeout error. A value that makes layer 3, such as <code>DEEP</code>, finds no layer time limit and ends with the error <code>Invalid tier value: 3</code>. Without a layer there is no layer time limit.</li>
+</ul>
 
-          <h3 id="retry">When a call is sent again</h3>
-          <ul>
-            <li><strong>Retry of transient errors (<code>execute()</code> family):</strong> up to 4 more tries, waiting from 2 seconds and longer each time (at most 12 seconds). Retried: errors Spring AI classifies as transient, I/O errors (IOException), HTTP 408 · 409 · 429 and 5xx, dropped connections, and rate-limit messages such as "rate limit" or "try again in". Any other 4xx (the request itself was refused) is not retried, and neither is a failure that could not connect to the model server at all (connection refused, unknown host, no route), because sent again within seconds it meets the same closed port. When all 4 fail, the ERROR log <code>LLM failed after 4 retries …</code> is written and the call ends with the error <code>Retries exhausted: 4/4</code>.</li>
-            <li><strong>With the server gate (<code>contexa.llm.gate.enabled</code>, on by default):</strong> when the server answers with an overload such as 429, 503 or 529, the call is sent again at once but waits in line at that server's gate, which stays closed for a short time. From the release after 0.3.0, one call goes in alone when that time is over, and the others follow once it ends without another overload; in 0.3.0 the waiting calls go in at once, up to the concurrency limit. The gate limits how many calls each model server takes at once (2 for self-hosted, 16 for remote; <a href="../../install/configuration/ai.html">Connecting AI Models</a>).</li>
-            <li><strong>Turning it off:</strong> the metadata <code>disableRetries=true</code>. The number of retries is recorded in <code>providerRetryCount</code>.</li>
-            <li><strong>Refused fields (Anthropic models):</strong> when Anthropic refuses the request with a 4xx (other than 408 · 409 · 429) because of the thinking field it carried, the request is sent once more without that field, within the time left. The model's later requests leave that field out too.</li>
-            <li>The security decision engine handles a failed decision call on its own (<a href="../architecture/decision-engine.html#overrides">When the model's answer is changed</a>).</li>
-          </ul>
+<h3 id="retry">When a call is sent again</h3>
+<ul>
+  <li><strong>Retry of transient errors (<code>execute()</code> family):</strong> up to 4 more tries, waiting from 2 seconds and longer each time (at most 12 seconds). Retried: errors Spring AI classifies as transient, I/O errors (IOException), HTTP 408 · 409 · 429 and 5xx, dropped connections, and rate-limit messages such as "rate limit" or "try again in". Any other 4xx (the request itself was refused) is not retried, and neither is a failure that could not connect to the model server at all (connection refused, unknown host, no route), because sent again within seconds it meets the same closed port. When all 4 fail, the ERROR log <code>LLM failed after 4 retries …</code> is written and the call ends with the error <code>Retries exhausted: 4/4</code>.</li>
+  <li><strong>With the server gate (<code>contexa.llm.gate.enabled</code>, on by default):</strong> when the server answers with an overload such as 429, 503 or 529, the call is sent again at once but waits in line at that server's gate, which stays closed for a short time. From the release after 0.3.0, one call goes in alone when that time is over, and the others follow once it ends without another overload; in 0.3.0 the waiting calls go in at once, up to the concurrency limit. The gate limits how many calls each model server takes at once (2 for self-hosted, 16 for remote; <a href="../../install/configuration/ai.html">Connecting AI Models</a>).</li>
+  <li><strong>Turning it off:</strong> the metadata <code>disableRetries=true</code>. The number of retries is recorded in <code>providerRetryCount</code>.</li>
+  <li><strong>Refused fields (Anthropic models):</strong> when Anthropic refuses the request with a 4xx (other than 408 · 409 · 429) because of the thinking field it carried, the request is sent once more without that field, within the time left. The model's later requests leave that field out too.</li>
+  <li>The security decision engine handles a failed decision call on its own (<a href="../architecture/decision-engine.html#overrides">When the model's answer is changed</a>).</li>
+</ul>
 
-          <h3 id="throttle">Provider call throttling (off by default)</h3>
-          <p>Makes calls wait so that the provider's per-minute request and token limits (429) are not hit. Each application instance counts on its own.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Setting (<code>contexa.security.plane.llm-provider-throttle.*</code>)</th><th>Default</th><th>Meaning</th></tr></thead>
-            <tbody>
-              <tr><td><code>enabled</code></td><td><code>false</code></td><td>Turns it on</td></tr>
-              <tr><td><code>open-ai-only</code></td><td><code>true</code></td><td>Throttle only calls to OpenAI models</td></tr>
-              <tr><td><code>requests-per-minute</code></td><td><code>0</code></td><td>Requests per minute (0: no such limit)</td></tr>
-              <tr><td><code>tokens-per-minute</code></td><td><code>0</code></td><td>Tokens per minute (0: no such limit). With both limits at 0 nothing is throttled</td></tr>
-              <tr><td><code>max-burst-requests</code> · <code>max-burst-tokens</code></td><td><code>0</code></td><td>How much can be used at once (0: the same as the per-minute limit)</td></tr>
-              <tr><td><code>estimated-output-tokens</code></td><td><code>1024</code></td><td>Expected output tokens added to the prompt tokens when counting</td></tr>
-              <tr><td><code>max-wait-ms</code></td><td><code>120000</code></td><td>A call that would wait longer fails with <code>LLM provider throttle wait exceeded</code></td></tr>
-            </tbody>
-          </table></div>
+<h3 id="throttle">Provider call throttling (off by default)</h3>
+<p>Makes calls wait so that the provider's per-minute request and token limits (429) are not hit. Each application instance counts on its own.</p>
+<table>
+  <thead><tr><th>Setting (<code>contexa.security.plane.llm-provider-throttle.*</code>)</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>enabled</code></td><td><code>false</code></td><td>Turns it on</td></tr>
+    <tr><td><code>open-ai-only</code></td><td><code>true</code></td><td>Throttle only calls to OpenAI models</td></tr>
+    <tr><td><code>requests-per-minute</code></td><td><code>0</code></td><td>Requests per minute (0: no such limit)</td></tr>
+    <tr><td><code>tokens-per-minute</code></td><td><code>0</code></td><td>Tokens per minute (0: no such limit). With both limits at 0 nothing is throttled</td></tr>
+    <tr><td><code>max-burst-requests</code> · <code>max-burst-tokens</code></td><td><code>0</code></td><td>How much can be used at once (0: the same as the per-minute limit)</td></tr>
+    <tr><td><code>estimated-output-tokens</code></td><td><code>1024</code></td><td>Expected output tokens added to the prompt tokens when counting</td></tr>
+    <tr><td><code>max-wait-ms</code></td><td><code>120000</code></td><td>A call that would wait longer fails with <code>LLM provider throttle wait exceeded</code></td></tr>
+  </tbody>
+</table>
 
-          <h3 id="budget">Model call budget (off by default)</h3>
-          <p>From the release after 0.3.0, you can cap the number of calls, the tokens and the cost of model calls in a period. The budget is checked before every call of this page, <code>stream()</code> included, and again before each retry of a transient error. A call over a cap is not sent to the provider: it ends with the error <code>LLM budget exceeded (…)</code>, is not retried, and leaves <code>llmBudgetExceeded</code> and <code>llmBudgetWindow</code> (<code>calls-1m</code>, <code>tokens-1h</code> or <code>cost-1d</code>) in the metadata.</p>
-          <ul>
-            <li><strong>Tokens and cost are estimates.</strong> Each call adds the fixed estimates of the settings (2000 tokens and 0.0005 dollars by default); the usage the provider reports is not counted. Set them to the average of your calls.</li>
-            <li><strong>What is counted together:</strong> calls you make with <code>tenantId</code> in the <code>ExecutionContext</code> metadata are counted per tenant. All others, those of the pipeline and the decision engine included, are counted together. In distributed mode the instances share the count in Redis; in standalone mode each instance counts on its own.</li>
-            <li><strong>The security decision engine's calls count too.</strong> A decision call over a cap is handled like a call that got no turn at the model server (<code>MODEL_SERVER_BUSY</code>): the decision is made without the model's answer.</li>
-          </ul>
-          <p>Turn it on with <code>contexa.security.zerotrust.agent.llm-budget.enabled</code> (default <code>false</code>). The caps and the estimates are in <a href="../agent/controls.html#request-limit-settings">Stop, Confirm, Limit: settings</a>.</p>
+<h3 id="budget">Model call budget (off by default)</h3>
+<p>From the release after 0.3.0, you can cap the number of calls, the tokens and the cost of model calls in a period. The budget is checked before every call of this page, <code>stream()</code> included, and again before each retry of a transient error. A call over a cap is not sent to the provider: it ends with the error <code>LLM budget exceeded (…)</code>, is not retried, and leaves <code>llmBudgetExceeded</code> and <code>llmBudgetWindow</code> (<code>calls-1m</code>, <code>tokens-1h</code> or <code>cost-1d</code>) in the metadata.</p>
+<ul>
+  <li><strong>Tokens and cost are estimates.</strong> Each call adds the fixed estimates of the settings (2000 tokens and 0.0005 dollars by default); the usage the provider reports is not counted. Set them to the average of your calls.</li>
+  <li><strong>What is counted together:</strong> calls you make with <code>tenantId</code> in the <code>ExecutionContext</code> metadata are counted per tenant. All others, those of the pipeline and the decision engine included, are counted together. In distributed mode the instances share the count in Redis; in standalone mode each instance counts on its own.</li>
+  <li><strong>The security decision engine's calls count too.</strong> A decision call over a cap is handled like a call that got no turn at the model server (<code>MODEL_SERVER_BUSY</code>): the decision is made without the model's answer.</li>
+</ul>
+<p>Turn it on with <code>contexa.security.zerotrust.agent.llm-budget.enabled</code> (default <code>false</code>). The caps and the estimates are in <a href="../agent/controls.html#request-limit-settings">Stop, Confirm, Limit: settings</a>.</p>
 
-          <h2 id="provider-options">Options fitted to each provider</h2>
-          <p>Providers take different option names and rules. CONTEXA looks at the provider of the chosen model and fits the options to it. Which models follow which rule can be changed in <a href="model-provider.html#capabilities">Provider capability settings</a>.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Provider</th><th>What CONTEXA does</th></tr></thead>
-            <tbody>
-              <tr><td>OpenAI</td><td>For the gpt-5 and o series (default list), <code>maxTokens</code> is sent as <code>max_completion_tokens</code>, and for models that take only the default sampling <code>temperature</code> · <code>topP</code> are left out. These models also get <code>seed</code> and the metadata <code>openAiReasoningEffort</code> · <code>openAiVerbosity</code>. From the release after 0.3.0, <code>openAiVerbosity</code> is not sent to the o series, which refuses it. The metadata <code>promptCacheKey</code>, when present, is sent as the prompt cache key.</td></tr>
-              <tr><td>Anthropic</td><td>The model's default options (including the prompt cache setting) are copied and the request values put on top. <code>temperature</code> · <code>topP</code> · <code>topK</code> are not sent to any Claude model: Spring AI 2.1 leaves them out of Anthropic requests.</td></tr>
-              <tr><td>Ollama</td><td><code>OllamaChatOptions</code> get the model name, <code>temperature</code>, <code>topP</code>, <code>seed</code> and <code>numPredict</code> (= <code>maxTokens</code>), and the context size <code>num_ctx</code> is set (16384 by default, doubled up to 32768 when the prompt and the answer do not fit; <a href="model-provider.html#capabilities">Capabilities per provider</a>). For a model on the thinking-off list, or with the metadata <code>disableOllamaThinking=true</code>, thinking is turned off.</td></tr>
-              <tr><td>Others</td><td>Spring AI's common <code>ChatOptions</code> (model name, <code>temperature</code>, <code>topP</code>, <code>maxTokens</code>)</td></tr>
-            </tbody>
-          </table></div>
+<h2 id="provider-options">Options fitted to each provider</h2>
+<p>Providers take different option names and rules. CONTEXA looks at the provider of the chosen model and fits the options to it. Which models follow which rule can be changed in <a href="model-provider.html#capabilities">Provider capability settings</a>.</p>
+<table>
+  <thead><tr><th>Provider</th><th>What CONTEXA does</th></tr></thead>
+  <tbody>
+    <tr><td>OpenAI</td><td>For the gpt-5 and o series (default list), <code>maxTokens</code> is sent as <code>max_completion_tokens</code>, and for models that take only the default sampling <code>temperature</code> · <code>topP</code> are left out. These models also get <code>seed</code> and the metadata <code>openAiReasoningEffort</code> · <code>openAiVerbosity</code>. From the release after 0.3.0, <code>openAiVerbosity</code> is not sent to the o series, which refuses it. The metadata <code>promptCacheKey</code>, when present, is sent as the prompt cache key.</td></tr>
+    <tr><td>Anthropic</td><td>The model's default options (including the prompt cache setting) are copied and the request values put on top. <code>temperature</code> · <code>topP</code> · <code>topK</code> are not sent to any Claude model: Spring AI 2.1 leaves them out of Anthropic requests.</td></tr>
+    <tr><td>Ollama</td><td><code>OllamaChatOptions</code> get the model name, <code>temperature</code>, <code>topP</code>, <code>seed</code> and <code>numPredict</code> (= <code>maxTokens</code>), and the context size <code>num_ctx</code> is set (16384 by default, doubled up to 32768 when the prompt and the answer do not fit; <a href="model-provider.html#capabilities">Capabilities per provider</a>). For a model on the thinking-off list, or with the metadata <code>disableOllamaThinking=true</code>, thinking is turned off.</td></tr>
+    <tr><td>Others</td><td>Spring AI's common <code>ChatOptions</code> (model name, <code>temperature</code>, <code>topP</code>, <code>maxTokens</code>)</td></tr>
+  </tbody>
+</table>
 
-          <h2 id="check">Checking a call</h2>
-          <p>When a call ends, its results are in <code>getMetadata()</code> of the same <code>ExecutionContext</code>. The keys you will look at most are below.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Key</th><th>Meaning</th></tr></thead>
-            <tbody>
-              <tr><td><code>selectedModelId</code> · <code>selectedModelProvider</code></td><td>The model and provider actually chosen</td></tr>
-              <tr><td><code>modelSelectionSource</code> · <code>modelSelectionFallbackUsed</code></td><td>Why that model (for example <code>explicit_model</code>, <code>tier:2</code>, <code>primary_chat_model</code>) and whether selection fell back</td></tr>
-              <tr><td><code>chatModelClass</code></td><td>The class of the chat model called</td></tr>
-              <tr><td><code>providerCallMs</code> · <code>providerCallTimeoutMs</code></td><td>Time taken by the provider call, and the time limit applied</td></tr>
-              <tr><td><code>providerRetryCount</code></td><td>How many times the call was sent again</td></tr>
-              <tr><td><code>providerResponseModel</code> · <code>providerFinishReason</code></td><td>The model name the provider reported and why it stopped</td></tr>
-              <tr><td><code>actualPromptTokens</code> · <code>actualCompletionTokens</code> · <code>actualTotalTokens</code></td><td>Token counts (when the provider reports them)</td></tr>
-              <tr><td><code>cachedPromptTokens</code> · <code>promptCacheHit</code></td><td>Tokens read from the prompt cache (when the provider reports them)</td></tr>
-              <tr><td><code>providerCallFailureCategory</code></td><td>The kind of failure (for example <code>PROVIDER_CALL_TIMEOUT</code>, <code>PROVIDER_CALL_FAILED</code>)</td></tr>
-              <tr><td><code>determinismNotApplied</code></td><td><code>temperature</code> · <code>seed</code> requested but not carried by the options</td></tr>
-            </tbody>
-          </table></div>
-          <p>Every call writes one INFO line, and a retry writes WARN <code>LLM Retry #1 - RequestId: …</code>.</p>
-          <pre><code class="language-text">[UnifiedLLMOrchestrator.timing] requestId=3f2a… modelClass=org.springframework.ai.openai.OpenAiChatModel modelSelectionMs=0 chatClientBuildMs=1 promptSpecPrepareMs=2 providerThrottleWaitMs=0 providerCallMs=842 responseMetadataMs=0</code></pre>
-          <p>When the application has one <code>ObservationRegistry</code> bean, the ChatClients the orchestrator builds record Spring AI's chat client and advisor observations through it.</p>
+<h2 id="check">Checking a call</h2>
+<p>When a call ends, its results are in <code>getMetadata()</code> of the same <code>ExecutionContext</code>. The keys you will look at most are below.</p>
+<table>
+  <thead><tr><th>Key</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>selectedModelId</code> · <code>selectedModelProvider</code></td><td>The model and provider actually chosen</td></tr>
+    <tr><td><code>modelSelectionSource</code> · <code>modelSelectionFallbackUsed</code></td><td>Why that model (for example <code>explicit_model</code>, <code>tier:2</code>, <code>primary_chat_model</code>) and whether selection fell back</td></tr>
+    <tr><td><code>chatModelClass</code></td><td>The class of the chat model called</td></tr>
+    <tr><td><code>providerCallMs</code> · <code>providerCallTimeoutMs</code></td><td>Time taken by the provider call, and the time limit applied</td></tr>
+    <tr><td><code>providerRetryCount</code></td><td>How many times the call was sent again</td></tr>
+    <tr><td><code>providerResponseModel</code> · <code>providerFinishReason</code></td><td>The model name the provider reported and why it stopped</td></tr>
+    <tr><td><code>actualPromptTokens</code> · <code>actualCompletionTokens</code> · <code>actualTotalTokens</code></td><td>Token counts (when the provider reports them)</td></tr>
+    <tr><td><code>cachedPromptTokens</code> · <code>promptCacheHit</code></td><td>Tokens read from the prompt cache (when the provider reports them)</td></tr>
+    <tr><td><code>providerCallFailureCategory</code></td><td>The kind of failure (for example <code>PROVIDER_CALL_TIMEOUT</code>, <code>PROVIDER_CALL_FAILED</code>)</td></tr>
+    <tr><td><code>determinismNotApplied</code></td><td><code>temperature</code> · <code>seed</code> requested but not carried by the options</td></tr>
+  </tbody>
+</table>
+<p>Every call writes one INFO line, and a retry writes WARN <code>LLM Retry #1 - RequestId: …</code>.</p>
+<pre><code class="language-text">[UnifiedLLMOrchestrator.timing] requestId=3f2a… modelClass=org.springframework.ai.openai.OpenAiChatModel modelSelectionMs=0 chatClientBuildMs=1 promptSpecPrepareMs=2 providerThrottleWaitMs=0 providerCallMs=842 responseMetadataMs=0</code></pre>
+<p>When the application has one <code>ObservationRegistry</code> bean, the ChatClients the orchestrator builds record Spring AI's chat client and advisor observations through it.</p>
 
-          <h2 id="settings">Settings you will change most</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
-            <tbody>
-              <tr><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code></td><td><code>60000</code></td><td>Time limit (ms) of one provider call</td><td>When slow models or long outputs time out often</td></tr>
-              <tr><td><code>contexa.security.tiered.llm.layer1.model</code><br><code>contexa.security.tiered.llm.layer2.model</code></td><td>None</td><td>The model of each layer (empty: the primary chat model)</td><td>When the layers use different models</td></tr>
-              <tr><td><code>contexa.llm.selection.chat.priority</code></td><td><code>openai,anthropic,ollama</code></td><td>The provider order for choosing the primary chat model</td><td>When several providers are present (<a href="model-provider.html#primary">Choosing the primary chat model</a>)</td></tr>
-              <tr><td><code>contexa.security.plane.llm-provider-throttle.enabled</code></td><td><code>false</code></td><td>Provider call throttling</td><td>When the provider's limit (429) is hit often</td></tr>
-              <tr><td><code>contexa.llm.enabled</code></td><td><code>true</code></td><td>The whole LLM auto-configuration</td><td>When you do not use CONTEXA's LLM beans</td></tr>
-            </tbody>
-          </table></div>
-          <p>All model connection settings are in <a href="../../install/configuration/ai.html">AI model settings</a>.</p>
+<h2 id="settings">Settings you will change most</h2>
+<table>
+  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
+  <tbody>
+    <tr><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code></td><td><code>60000</code></td><td>Time limit (ms) of one provider call</td><td>When slow models or long outputs time out often</td></tr>
+    <tr><td><code>contexa.security.tiered.llm.layer1.model</code><br><code>contexa.security.tiered.llm.layer2.model</code></td><td>None</td><td>The model of each layer (empty: the primary chat model)</td><td>When the layers use different models</td></tr>
+    <tr><td><code>contexa.llm.selection.chat.priority</code></td><td><code>openai,anthropic,ollama</code></td><td>The provider order for choosing the primary chat model</td><td>When several providers are present (<a href="model-provider.html#primary">Choosing the primary chat model</a>)</td></tr>
+    <tr><td><code>contexa.security.plane.llm-provider-throttle.enabled</code></td><td><code>false</code></td><td>Provider call throttling</td><td>When the provider's limit (429) is hit often</td></tr>
+    <tr><td><code>contexa.llm.enabled</code></td><td><code>true</code></td><td>The whole LLM auto-configuration</td><td>When you do not use CONTEXA's LLM beans</td></tr>
+  </tbody>
+</table>
+<p>All model connection settings are in <a href="../../install/configuration/ai.html">AI model settings</a>.</p>
 
-          <h2 id="api">API reference</h2>
-          <details>
-            <summary><strong><code>LLMOperations</code></strong> — methods that take an <code>ExecutionContext</code></summary>
-            <div class="table-scroll"><table class="api-table prose-table">
-              <thead><tr><th>Method</th><th>Returns</th><th>What it does</th></tr></thead>
-              <tbody>
-                <tr><td><code>execute(ExecutionContext)</code></td><td><code>Mono&lt;String&gt;</code></td><td>The answer text, with time limit, retries and metadata</td></tr>
-                <tr><td><code>stream(ExecutionContext)</code></td><td><code>Flux&lt;String&gt;</code></td><td>The answer in pieces. With tool execution on it goes to tool streaming</td></tr>
-                <tr><td><code>executeEntity(ExecutionContext, Class&lt;T&gt;)</code></td><td><code>Mono&lt;T&gt;</code></td><td>The answer as an object of that type. The decision engine's response type (<code>SecurityDecisionResponseLite</code>) is received as text and read by the decision engine's parser, which asks once more when the format is wrong</td></tr>
-              </tbody>
-            </table></div>
-          </details>
-          <details>
-            <summary><strong><code>LLMClient</code></strong> — methods that take only a prompt</summary>
-            <div class="table-scroll"><table class="api-table prose-table">
-              <thead><tr><th>Method</th><th>Returns</th><th>What it does</th></tr></thead>
-              <tbody>
-                <tr><td><code>call(Prompt)</code></td><td><code>Mono&lt;String&gt;</code></td><td><code>execute()</code> with <code>ExecutionContext.from(prompt)</code></td></tr>
-                <tr><td><code>entity(Prompt, Class&lt;T&gt;)</code></td><td><code>Mono&lt;T&gt;</code></td><td><code>executeEntity()</code> the same way</td></tr>
-                <tr><td><code>stream(Prompt)</code></td><td><code>Flux&lt;String&gt;</code></td><td><code>stream()</code> the same way</td></tr>
-              </tbody>
-            </table></div>
-          </details>
-          <details>
-            <summary><strong><code>ToolCapableLLMClient</code></strong> — <code>LLMClient</code> plus tool calling</summary>
-            <div class="table-scroll"><table class="api-table prose-table">
-              <thead><tr><th>Method</th><th>Returns</th><th>What it does</th></tr></thead>
-              <tbody>
-                <tr><td><code>callTools(Prompt, List&lt;Object&gt;)</code></td><td><code>Mono&lt;String&gt;</code></td><td>Tool calling with objects that have <code>@Tool</code> methods</td></tr>
-                <tr><td><code>callToolCallbacks(Prompt, ToolCallback[])</code></td><td><code>Mono&lt;String&gt;</code></td><td>Tool calling with a <code>ToolCallback</code> array</td></tr>
-                <tr><td><code>callToolsResponse(Prompt, List&lt;Object&gt;)</code></td><td><code>Mono&lt;ChatResponse&gt;</code></td><td>The whole response, including the tool calls</td></tr>
-                <tr><td><code>callToolCallbacksResponse(Prompt, ToolCallback[])</code></td><td><code>Mono&lt;ChatResponse&gt;</code></td><td>The same, with a <code>ToolCallback</code> array</td></tr>
-                <tr><td><code>streamTools(Prompt, List&lt;Object&gt;)</code></td><td><code>Flux&lt;String&gt;</code></td><td>Streaming while the model calls tools</td></tr>
-                <tr><td><code>streamToolCallbacks(Prompt, ToolCallback[])</code></td><td><code>Flux&lt;String&gt;</code></td><td>Runs the tools first, adds the results and streams (<a href="#tools">above</a>)</td></tr>
-              </tbody>
-            </table></div>
-          </details>
-          <details>
-            <summary><strong><code>UnifiedLLMOrchestrator</code></strong> — the implementation of the three interfaces</summary>
-            <p><code>public class UnifiedLLMOrchestrator implements LLMOperations, ToolCapableLLMClient</code>. The auto-configuration creates it with five constructor arguments.</p>
-            <div class="table-scroll"><table class="api-table prose-table">
-              <thead><tr><th>Argument</th><th>Used for</th></tr></thead>
-              <tbody>
-                <tr><td><code>ModelSelectionStrategy</code></td><td>Choosing the model for each call (<a href="model-provider.html">Connecting and Choosing Models</a>)</td></tr>
-                <tr><td><code>StreamingHandler</code></td><td>Handling <code>stream()</code> (it also applies the layer time limit)</td></tr>
-                <tr><td><code>TieredLLMProperties</code></td><td>The layer model name used when building Ollama options</td></tr>
-                <tr><td><code>AdvisorRegistry</code></td><td>The enabled global advisors</td></tr>
-                <tr><td><code>SecurityPlaneProperties</code></td><td>The provider call time limit and the throttling settings</td></tr>
-              </tbody>
-            </table></div>
-            <p><code>setObservationRegistry(…)</code> changes the registry used for observations (the ChatClients already built are rebuilt).</p>
-          </details>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="streaming.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">Streaming: AI Answers on the Screen as They Are Written</span>
-            </a>
-            <a href="model-provider.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">Connecting and Choosing Models</span>
-            </a>
-          </div>
+<h2 id="api">API reference</h2>
+<details>
+  <summary><strong><code>LLMOperations</code></strong> — methods that take an <code>ExecutionContext</code></summary>
+  <table>
+    <thead><tr><th>Method</th><th>Returns</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>execute(ExecutionContext)</code></td><td><code>Mono&lt;String&gt;</code></td><td>The answer text, with time limit, retries and metadata</td></tr>
+      <tr><td><code>stream(ExecutionContext)</code></td><td><code>Flux&lt;String&gt;</code></td><td>The answer in pieces. With tool execution on it goes to tool streaming</td></tr>
+      <tr><td><code>executeEntity(ExecutionContext, Class&lt;T&gt;)</code></td><td><code>Mono&lt;T&gt;</code></td><td>The answer as an object of that type. The decision engine's response type (<code>SecurityDecisionResponseLite</code>) is received as text and read by the decision engine's parser, which asks once more when the format is wrong</td></tr>
+    </tbody>
+  </table>
+</details>
+<details>
+  <summary><strong><code>LLMClient</code></strong> — methods that take only a prompt</summary>
+  <table>
+    <thead><tr><th>Method</th><th>Returns</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>call(Prompt)</code></td><td><code>Mono&lt;String&gt;</code></td><td><code>execute()</code> with <code>ExecutionContext.from(prompt)</code></td></tr>
+      <tr><td><code>entity(Prompt, Class&lt;T&gt;)</code></td><td><code>Mono&lt;T&gt;</code></td><td><code>executeEntity()</code> the same way</td></tr>
+      <tr><td><code>stream(Prompt)</code></td><td><code>Flux&lt;String&gt;</code></td><td><code>stream()</code> the same way</td></tr>
+    </tbody>
+  </table>
+</details>
+<details>
+  <summary><strong><code>ToolCapableLLMClient</code></strong> — <code>LLMClient</code> plus tool calling</summary>
+  <table>
+    <thead><tr><th>Method</th><th>Returns</th><th>What it does</th></tr></thead>
+    <tbody>
+      <tr><td><code>callTools(Prompt, List&lt;Object&gt;)</code></td><td><code>Mono&lt;String&gt;</code></td><td>Tool calling with objects that have <code>@Tool</code> methods</td></tr>
+      <tr><td><code>callToolCallbacks(Prompt, ToolCallback[])</code></td><td><code>Mono&lt;String&gt;</code></td><td>Tool calling with a <code>ToolCallback</code> array</td></tr>
+      <tr><td><code>callToolsResponse(Prompt, List&lt;Object&gt;)</code></td><td><code>Mono&lt;ChatResponse&gt;</code></td><td>The whole response, including the tool calls</td></tr>
+      <tr><td><code>callToolCallbacksResponse(Prompt, ToolCallback[])</code></td><td><code>Mono&lt;ChatResponse&gt;</code></td><td>The same, with a <code>ToolCallback</code> array</td></tr>
+      <tr><td><code>streamTools(Prompt, List&lt;Object&gt;)</code></td><td><code>Flux&lt;String&gt;</code></td><td>Streaming while the model calls tools</td></tr>
+      <tr><td><code>streamToolCallbacks(Prompt, ToolCallback[])</code></td><td><code>Flux&lt;String&gt;</code></td><td>Runs the tools first, adds the results and streams (<a href="#tools">above</a>)</td></tr>
+    </tbody>
+  </table>
+</details>
+<details>
+  <summary><strong><code>UnifiedLLMOrchestrator</code></strong> — the implementation of the three interfaces</summary>
+  <p><code>public class UnifiedLLMOrchestrator implements LLMOperations, ToolCapableLLMClient</code>. The auto-configuration creates it with five constructor arguments.</p>
+  <table>
+    <thead><tr><th>Argument</th><th>Used for</th></tr></thead>
+    <tbody>
+      <tr><td><code>ModelSelectionStrategy</code></td><td>Choosing the model for each call (<a href="model-provider.html">Connecting and Choosing Models</a>)</td></tr>
+      <tr><td><code>StreamingHandler</code></td><td>Handling <code>stream()</code> (it also applies the layer time limit)</td></tr>
+      <tr><td><code>TieredLLMProperties</code></td><td>The layer model name used when building Ollama options</td></tr>
+      <tr><td><code>AdvisorRegistry</code></td><td>The enabled global advisors</td></tr>
+      <tr><td><code>SecurityPlaneProperties</code></td><td>The provider call time limit and the throttling settings</td></tr>
+    </tbody>
+  </table>
+  <p><code>setObservationRegistry(…)</code> changes the registry used for observations (the ChatClients already built are rebuilt).</p>
+</details>

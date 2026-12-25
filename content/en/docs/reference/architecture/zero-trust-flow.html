@@ -1,239 +1,224 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">The Life of a Request</span>
-          </nav>
+<h1>The Life of a Request</h1>
+  <p class="lead">This page follows one request from its arrival to the moment its decision is made and applied. CONTEXA splits the work into a path that handles the request and a path that analyzes it. At request time it applies only the decision already stored. The new decision is made after the response has left, and it applies to the next request. The page also covers the response a user gets for each decision, how a block spreads and is released, and how application code reads the decision.</p>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-primary">contexa-core</span>
-              <span class="badge badge-primary">contexa-identity</span>
-              <span class="badge badge-primary">contexa-iam</span>
-            </div>
-            <h1>The Life of a Request</h1>
-            <p class="lead">This page follows one request from its arrival to the moment its decision is made and applied. CONTEXA splits the work into a path that handles the request and a path that analyzes it. At request time it applies only the decision already stored. The new decision is made after the response has left, and it applies to the next request. The page also covers the response a user gets for each decision, how a block spreads and is released, and how application code reads the decision.</p>
-          </div>
+<h2 id="overview">Overview: the request path and the analysis path</h2>
+<p>CONTEXA does two kinds of work on separate paths. The <strong>request path</strong> runs from the arrival of a request to the end of its response, and it applies only <strong>the decision already stored</strong>. The <strong>analysis path</strong> starts after the response has left: an AI model analyzes the request, makes a new decision and stores it. The new decision applies from the same user's <strong>next request</strong>.</p>
+<p>A <strong>decision</strong> is the result that says how to treat one user's requests. It is one of allow (ALLOW), step-up authentication (CHALLENGE, one more verification is required), hold for review (ESCALATE, requests stop until an administrator has reviewed them) or block (BLOCK). A user with no stored decision, or whose decision's lifetime is over, is in the state pending analysis (PENDING_ANALYSIS). Requests in that state pass, and analysis starts.</p>
+<p>One per-user <strong>decision store</strong> links the two paths. The analysis path writes the decision to the store, and the request path reads it on the same user's next request. In standalone mode (<code>standalone</code>, the default) the store is server memory. In distributed mode (<code>distributed</code>) it is Redis. The mode is set with <code>contexa.infrastructure.mode</code>.</p>
+<figure class="dia">
+  <figcaption><strong>The two paths of one request</strong>Steps 1–5 are the request path and happen while the request is handled. Steps 6–7 are the analysis path and happen after the response has left. The decision stored in step 7 is read in step 2 of the same user's next request.</figcaption>
+  <ol class="flow num">
+    <li class="request"><b>Request arrives</b><span>a signed-in user or an AI agent sends a request</span></li>
+    <li class="store"><b>Read the stored decision</b><span>reads this user's decision from the decision store; with none, or when its lifetime is over, the state is pending analysis</span></li>
+    <li><b>Enforce</b><span>a block, step-up or hold in force stops the request here and CONTEXA answers it. Filters and protected methods do this in either mode. Under <code>SANDBOX</code> the filters run after the application's security chain and all of its servlet filters</span></li>
+    <li class="host"><b>Run</b><span>your application logic and the protected method (<code>@Protectable</code>) run</span></li>
+    <li><b>Publish an analysis event</b><span>when the protected method has finished (<code>finally</code>), CONTEXA publishes an event with the facts of the request and its outcome</span></li>
+    <li class="model"><b>Decide</b><span>the AI model runs Layer 1, and Layer 2 when needed</span></li>
+    <li class="store"><b>Store the decision</b><span>only in enforce mode (<code>ENFORCE</code>). A block also sends a signal that cuts responses in flight</span></li>
+  </ol>
+</figure>
+<p><strong>Example.</strong> A user exports a report through a protected method. The response leaves at once, and analysis starts in the background. If the AI model chooses block, the decision is stored and the user's next request gets the block response. If the model chooses allow, that allow is used only for 15 minutes, in the same session, IP and browser (<code>contexa.security.zerotrust.allow-validity</code>). A request after those 15 minutes is pending analysis again and is analyzed. Only a method that needs its decision inside the call itself is an exception; the method step below describes it.</p>
+<p>How step 3 is done depends on the security mode. When your application keeps its sign-in, the mode is <code>SANDBOX</code>. When CONTEXA provides the sign-in, it is <code>FULL</code>. The security mode is set with <code>@EnableAISecurity(mode = ...)</code> (setting <code>contexa.ai.security.mode</code>) and is a separate setting from the authentication ownership (<code>contexa.bridge.ownership</code>).</p>
+<figure class="dia">
+  <figcaption><strong>Step 3 depends on the security mode</strong>The default is <code>SANDBOX</code>. The full comparison is in the overview.</figcaption>
+  <div class="compare">
+    <div class="host"><b>The application keeps sign-in (<code>SANDBOX</code>, default)</b><ul><li>your application's Spring Security keeps sign-in, sessions and cookies, and CONTEXA builds no sign-in chain for your application's users</li><li>the step-up, block and hold filters run as servlet filters after the application's security chain and all of its servlet filters, on every path</li><li>the user's authorities are not changed</li><li>a step-up goes to CONTEXA's verification-only step-up (<code>/contexa/step-up</code>). That page signs no one in; it asks the person once more to prove that they are the user your application signed in</li><li>enforced once more in front of <code>@Protectable</code> methods</li></ul></div>
+    <div><b>CONTEXA provides the sign-in (<code>FULL</code>)</b><ul><li>CONTEXA builds the sign-in chain and handles sign-in and MFA</li><li>the user's authorities are changed to match the decision when the security context is read</li><li>two filters return the step-up, block and hold responses</li><li>enforced once more in front of <code>@Protectable</code> methods</li></ul></div>
+  </div>
+</figure>
+<p>In either security mode, filters and protected methods apply the stored decision. What differs is whether authorities are changed and where a step-up is sent. The full comparison of the security modes is in <a href="overview.html#ownership">How CONTEXA Works</a>.</p>
 
-          <h2 id="overview">Overview: the request path and the analysis path</h2>
-          <p>CONTEXA does two kinds of work on separate paths. The <strong>request path</strong> runs from the arrival of a request to the end of its response, and it applies only <strong>the decision already stored</strong>. The <strong>analysis path</strong> starts after the response has left: an AI model analyzes the request, makes a new decision and stores it. The new decision applies from the same user's <strong>next request</strong>.</p>
-          <p>A <strong>decision</strong> is the result that says how to treat one user's requests. It is one of allow (ALLOW), step-up authentication (CHALLENGE, one more verification is required), hold for review (ESCALATE, requests stop until an administrator has reviewed them) or block (BLOCK). A user with no stored decision, or whose decision's lifetime is over, is in the state pending analysis (PENDING_ANALYSIS). Requests in that state pass, and analysis starts.</p>
-          <p>One per-user <strong>decision store</strong> links the two paths. The analysis path writes the decision to the store, and the request path reads it on the same user's next request. In standalone mode (<code>standalone</code>, the default) the store is server memory. In distributed mode (<code>distributed</code>) it is Redis. The mode is set with <code>contexa.infrastructure.mode</code>.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>The two paths of one request</strong>Steps 1–5 are the request path and happen while the request is handled. Steps 6–7 are the analysis path and happen after the response has left. The decision stored in step 7 is read in step 2 of the same user's next request.</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-step"><span class="dg-step-no">1</span><div class="dg-node dg-request"><span class="dg-node-title">Request arrives</span><span class="dg-node-desc">a signed-in user or an AI agent sends a request</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">2</span><div class="dg-node dg-store"><span class="dg-node-title">Read the stored decision</span><span class="dg-node-desc">reads this user's decision from the decision store; with none, or when its lifetime is over, the state is pending analysis</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">3</span><div class="dg-node"><span class="dg-node-title">Enforce</span><span class="dg-node-desc">a block, step-up or hold in force stops the request here and CONTEXA answers it. Filters and protected methods do this in either mode. Under <code>SANDBOX</code> the filters run after the application's security chain and all of its servlet filters</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">4</span><div class="dg-node dg-host"><span class="dg-node-title">Run</span><span class="dg-node-desc">your application logic and the protected method (<code>@Protectable</code>) run</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">5</span><div class="dg-node"><span class="dg-node-title">Publish an analysis event</span><span class="dg-node-desc">when the protected method has finished (<code>finally</code>), CONTEXA publishes an event with the facts of the request and its outcome</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">6</span><div class="dg-node dg-model"><span class="dg-node-title">Decide</span><span class="dg-node-desc">the AI model runs Layer 1, and Layer 2 when needed</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">7</span><div class="dg-node dg-store"><span class="dg-node-title">Store the decision</span><span class="dg-node-desc">only in enforce mode (<code>ENFORCE</code>). A block also sends a signal that cuts responses in flight</span></div></li>
-            </ol>
-          </figure>
-          <p><strong>Example.</strong> A user exports a report through a protected method. The response leaves at once, and analysis starts in the background. If the AI model chooses block, the decision is stored and the user's next request gets the block response. If the model chooses allow, that allow is used only for 15 minutes, in the same session, IP and browser (<code>contexa.security.zerotrust.allow-validity</code>). A request after those 15 minutes is pending analysis again and is analyzed. Only a method that needs its decision inside the call itself is an exception; the method step below describes it.</p>
-          <p>How step 3 is done depends on the security mode. When your application keeps its sign-in, the mode is <code>SANDBOX</code>. When CONTEXA provides the sign-in, it is <code>FULL</code>. The security mode is set with <code>@EnableAISecurity(mode = ...)</code> (setting <code>contexa.ai.security.mode</code>) and is a separate setting from the authentication ownership (<code>contexa.bridge.ownership</code>).</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>Step 3 depends on the security mode</strong>The default is <code>SANDBOX</code>. The full comparison is in the overview.</figcaption>
-            <div class="dg-compare">
-              <div class="dg-side dg-host"><p class="dg-side-title">The application keeps sign-in (<code>SANDBOX</code>, default)</p><ul><li>your application's Spring Security keeps sign-in, sessions and cookies, and CONTEXA builds no sign-in chain for your application's users</li><li>the step-up, block and hold filters run as servlet filters after the application's security chain and all of its servlet filters, on every path</li><li>the user's authorities are not changed</li><li>a step-up goes to CONTEXA's verification-only step-up (<code>/contexa/step-up</code>). That page signs no one in; it asks the person once more to prove that they are the user your application signed in</li><li>enforced once more in front of <code>@Protectable</code> methods</li></ul></div>
-              <div class="dg-side"><p class="dg-side-title">CONTEXA provides the sign-in (<code>FULL</code>)</p><ul><li>CONTEXA builds the sign-in chain and handles sign-in and MFA</li><li>the user's authorities are changed to match the decision when the security context is read</li><li>two filters return the step-up, block and hold responses</li><li>enforced once more in front of <code>@Protectable</code> methods</li></ul></div>
-            </div>
-          </figure>
-          <p>In either security mode, filters and protected methods apply the stored decision. What differs is whether authorities are changed and where a step-up is sent. The full comparison of the security modes is in <a href="overview.html#ownership">How CONTEXA Works</a>.</p>
+<h2 id="read-decision">Request time ①: applying the stored decision to authorities (FULL)</h2>
+<p>This step exists only in <code>FULL</code> (CONTEXA provides the sign-in). The moment the chain CONTEXA built reads the security context (Spring Security's sign-in information) from the request, it reads the stored decision and changes the user's authorities to match it. The application's authority checks such as <code>hasRole()</code> then follow the decision without any extra code. For example, a blocked user holds only <code>ROLE_BLOCKED</code> instead of the original authorities, so a <code>hasRole('ADMIN')</code> check fails.</p>
+<ul>
+  <li><strong>Where:</strong> in the chain that signs in with sessions (the session chain), the security context repository (<code>AISessionSecurityContextRepository</code>) applies it when it first reads the context. In the chain that authenticates with JWTs (the token chain), the filter right after JWT validation (<code>AIOAuth2ZeroTrustFilter</code>) applies it.</li>
+  <li><strong>Whose decision:</strong> it reads the decision stored under the user ID. An AI agent acting for a person reads the decision stored under its own key (<code>&lt;user&gt;::agent::&lt;agent&gt;</code>). When the user who delegated the work to the agent (the delegator) is blocked, the agent counts as blocked too.</li>
+  <li><strong>An allow is tied to where it was made:</strong> an allow reads as allow only for a request with the same value (the context hash) built from the session ID, client IP and browser (User-Agent) the decision was made for. If any of the three differs, it reads as pending analysis. Step-up, block and hold are not tied this way; they apply to all of the user's sessions.</li>
+  <li><strong>5-second cache:</strong> a result read as allow is kept in server memory for 5 seconds for the same user and context. Restricting decisions such as a block are not cached. So changing authorities right after a new block is stored can be up to 5 seconds late. The two filters described in the next section read the store directly without the cache, so the block response is not late.</li>
+  <li><strong>Invalidated sessions and tokens:</strong> a session on the invalidation list is ended, and the request is handled as not signed in. An invalidated JWT is refused with 401.</li>
+  <li>With <code>contexa.security.zerotrust.enabled=false</code>, this step (applying the decision, changing authorities, session tracking) does not run. Session tracking records each user's session IDs so that a forced logout reaches every session of that user. From the release after 0.3.0, authorities change only in enforce mode (<code>ENFORCE</code>). 0.3.0 also changes them in shadow mode (<code>SHADOW</code>) while a decision stored in enforce mode is still in force.</li>
+  <li><strong>Following it in code:</strong> the order is <code>AISessionSecurityContextRepository</code>'s <code>loadDeferredContext</code> → <code>AbstractZeroTrustSecurityService</code>'s <code>applyZeroTrustToContext</code> → <code>adjustAuthoritiesByAction</code>. Session tracking and invalidation records are kept in memory in standalone mode (<code>InMemoryZeroTrustSecurityService</code>) and in Redis in distributed mode (<code>RedisZeroTrustSecurityService</code>).</li>
+</ul>
+<table>
+  <thead><tr><th>Decision</th><th>Authorities after the change</th></tr></thead>
+  <tbody>
+    <tr><td>Allow</td><td>the original authorities</td></tr>
+    <tr><td>Step-up authentication</td><td>only <code>ROLE_MFA_REQUIRED</code> (the original authorities are dropped)</td></tr>
+    <tr><td>Block</td><td>only <code>ROLE_BLOCKED</code> (the original authorities are dropped)</td></tr>
+    <tr><td>Held for review</td><td>only <code>ROLE_REVIEW_REQUIRED</code> (the original authorities are dropped)</td></tr>
+    <tr><td>Pending analysis</td><td>the original authorities + <code>ROLE_PENDING_ANALYSIS</code></td></tr>
+  </tbody>
+</table>
+<p>The authentication object is replaced only when the authorities actually change. The session chain replaces it with a <code>ZeroTrustAuthenticationToken</code> that carries the decision and the scores. The token chain replaces it with a new <code>JwtAuthenticationToken</code> with only the authorities changed. Opaque tokens get no authority change, so for them only the two filters' reads of the decision apply.</p>
 
-          <h2 id="read-decision">Request time ①: applying the stored decision to authorities (FULL)</h2>
-          <p>This step exists only in <code>FULL</code> (CONTEXA provides the sign-in). The moment the chain CONTEXA built reads the security context (Spring Security's sign-in information) from the request, it reads the stored decision and changes the user's authorities to match it. The application's authority checks such as <code>hasRole()</code> then follow the decision without any extra code. For example, a blocked user holds only <code>ROLE_BLOCKED</code> instead of the original authorities, so a <code>hasRole('ADMIN')</code> check fails.</p>
-          <ul>
-            <li><strong>Where:</strong> in the chain that signs in with sessions (the session chain), the security context repository (<code>AISessionSecurityContextRepository</code>) applies it when it first reads the context. In the chain that authenticates with JWTs (the token chain), the filter right after JWT validation (<code>AIOAuth2ZeroTrustFilter</code>) applies it.</li>
-            <li><strong>Whose decision:</strong> it reads the decision stored under the user ID. An AI agent acting for a person reads the decision stored under its own key (<code>&lt;user&gt;::agent::&lt;agent&gt;</code>). When the user who delegated the work to the agent (the delegator) is blocked, the agent counts as blocked too.</li>
-            <li><strong>An allow is tied to where it was made:</strong> an allow reads as allow only for a request with the same value (the context hash) built from the session ID, client IP and browser (User-Agent) the decision was made for. If any of the three differs, it reads as pending analysis. Step-up, block and hold are not tied this way; they apply to all of the user's sessions.</li>
-            <li><strong>5-second cache:</strong> a result read as allow is kept in server memory for 5 seconds for the same user and context. Restricting decisions such as a block are not cached. So changing authorities right after a new block is stored can be up to 5 seconds late. The two filters described in the next section read the store directly without the cache, so the block response is not late.</li>
-            <li><strong>Invalidated sessions and tokens:</strong> a session on the invalidation list is ended, and the request is handled as not signed in. An invalidated JWT is refused with 401.</li>
-            <li>With <code>contexa.security.zerotrust.enabled=false</code>, this step (applying the decision, changing authorities, session tracking) does not run. Session tracking records each user's session IDs so that a forced logout reaches every session of that user. From the release after 0.3.0, authorities change only in enforce mode (<code>ENFORCE</code>). 0.3.0 also changes them in shadow mode (<code>SHADOW</code>) while a decision stored in enforce mode is still in force.</li>
-            <li><strong>Following it in code:</strong> the order is <code>AISessionSecurityContextRepository</code>'s <code>loadDeferredContext</code> → <code>AbstractZeroTrustSecurityService</code>'s <code>applyZeroTrustToContext</code> → <code>adjustAuthoritiesByAction</code>. Session tracking and invalidation records are kept in memory in standalone mode (<code>InMemoryZeroTrustSecurityService</code>) and in Redis in distributed mode (<code>RedisZeroTrustSecurityService</code>).</li>
-          </ul>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Decision</th><th>Authorities after the change</th></tr></thead>
-            <tbody>
-              <tr><td>Allow</td><td>the original authorities</td></tr>
-              <tr><td>Step-up authentication</td><td>only <code>ROLE_MFA_REQUIRED</code> (the original authorities are dropped)</td></tr>
-              <tr><td>Block</td><td>only <code>ROLE_BLOCKED</code> (the original authorities are dropped)</td></tr>
-              <tr><td>Held for review</td><td>only <code>ROLE_REVIEW_REQUIRED</code> (the original authorities are dropped)</td></tr>
-              <tr><td>Pending analysis</td><td>the original authorities + <code>ROLE_PENDING_ANALYSIS</code></td></tr>
-            </tbody>
-          </table></div>
-          <p>The authentication object is replaced only when the authorities actually change. The session chain replaces it with a <code>ZeroTrustAuthenticationToken</code> that carries the decision and the scores. The token chain replaces it with a new <code>JwtAuthenticationToken</code> with only the authorities changed. Opaque tokens get no authority change, so for them only the two filters' reads of the decision apply.</p>
+<h2 id="responses">Request time ②: what users get for each decision</h2>
+<p>When the stored decision is step-up, block or hold, CONTEXA does not pass the request to your application. It answers the request itself, through two filters: the challenge filter handles step-up, and the access control filter handles block and hold. Both filters read the decision from the decision store directly, not from the authorities. So both modes give the same responses. Under <code>SANDBOX</code> the filters run after the application's security chain and all of its servlet filters, and send a step-up to CONTEXA's step-up page (<a href="../identity/zero-trust-filters.html#host-step-up">The step-up under SANDBOX</a>). A browser request is sent to a notice page; an API or AJAX request gets a JSON error.</p>
+<table>
+  <thead><tr><th>Decision</th><th>Browser</th><th>API</th><th>How it ends</th></tr></thead>
+  <tbody>
+    <tr><td>Allow</td><td colspan="2">The request goes on. The response is wrapped and watched, and it is cut if a block signal arrives for this user while it is being written</td><td>—</td></tr>
+    <tr><td>Step-up authentication</td><td>Sent to <code>/contexa/zero-trust/challenge-required?mfaUrl=…</code></td><td><code>401</code> <code>MFA_CHALLENGE_REQUIRED</code>, with the step-up address in the body field <code>mfaUrl</code>. CONTEXA starts the MFA only once per user and takes a lock for it (held for up to 30 s by default). While another request is starting it, the answer is <code>503</code> <code>MFA_BUSY_RETRY</code> with <code>Retry-After: 3</code>. If the application has no MFA flow, the answer is <code>401</code> <code>ZERO_TRUST_CHALLENGE</code>. From the release after 0.3.0, a service client (<code>SERVICE_CLIENT</code>), which cannot pass an MFA, gets <code>403</code> <code>SERVICE_VERIFICATION_REQUIRED</code> with <code>Retry-After: 60</code> instead. Under <code>SANDBOX</code> CONTEXA starts no MFA, and <code>mfaUrl</code> is <code>/contexa/step-up</code></td><td>An MFA passed after the decision was made lifts it. An MFA passed at a sign-in before the decision does not. Only the session that passed becomes allow; the user's other sessions stay under the step-up until each passes it. Under <code>SANDBOX</code> it is lifted by passing the step-up page, or when the application re-authenticates the user itself after the decision. With no action it ends after 1,800 s</td></tr>
+    <tr><td>Block</td><td>Sent to <code>/contexa/zero-trust/blocked</code></td><td><code>403</code> <code>ACCOUNT_BLOCKED</code>. After the user has started the unblock MFA, <code>401</code> <code>BLOCK_MFA_REQUIRED</code></td><td>An administrator's approval releases it (<a href="#block">How a block spreads and is released</a>)</td></tr>
+    <tr><td>Held for review</td><td>Sent to <code>/contexa/zero-trust/analysis-pending?returnUrl=…</code></td><td><code>423</code> <code>SECURITY_REVIEW_IN_PROGRESS</code> and <code>Retry-After: 30</code></td><td>An administrator's approval releases it; MFA does not. When both the analysis decision (300 s) and 5 minutes from the first hold response have passed, the next request turns the hold into a block</td></tr>
+    <tr><td>Pending analysis</td><td colspan="2">The request goes on. The response is wrapped and watched, and it is cut if a block signal arrives while it is being written</td><td>Changes when a decision is stored</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li><strong>A block response does not end the sign-in session.</strong> CONTEXA cuts the response in flight and answers every later request with the block response.</li>
+  <li>A request stopped by a decision is not analyzed by the AI model; it is recorded only as a fact of the session.</li>
+  <li>The filters' positions, excluded paths and full response bodies are in <a href="../identity/zero-trust-filters.html">Request-time enforcement</a>.</li>
+</ul>
 
-          <h2 id="responses">Request time ②: what users get for each decision</h2>
-          <p>When the stored decision is step-up, block or hold, CONTEXA does not pass the request to your application. It answers the request itself, through two filters: the challenge filter handles step-up, and the access control filter handles block and hold. Both filters read the decision from the decision store directly, not from the authorities. So both modes give the same responses. Under <code>SANDBOX</code> the filters run after the application's security chain and all of its servlet filters, and send a step-up to CONTEXA's step-up page (<a href="../identity/zero-trust-filters.html#host-step-up">The step-up under SANDBOX</a>). A browser request is sent to a notice page; an API or AJAX request gets a JSON error.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Decision</th><th>Browser</th><th>API</th><th>How it ends</th></tr></thead>
-            <tbody>
-              <tr><td>Allow</td><td colspan="2">The request goes on. The response is wrapped and watched, and it is cut if a block signal arrives for this user while it is being written</td><td>—</td></tr>
-              <tr><td>Step-up authentication</td><td>Sent to <code>/contexa/zero-trust/challenge-required?mfaUrl=…</code></td><td><code>401</code> <code>MFA_CHALLENGE_REQUIRED</code>, with the step-up address in the body field <code>mfaUrl</code>. CONTEXA starts the MFA only once per user and takes a lock for it (held for up to 30 s by default). While another request is starting it, the answer is <code>503</code> <code>MFA_BUSY_RETRY</code> with <code>Retry-After: 3</code>. If the application has no MFA flow, the answer is <code>401</code> <code>ZERO_TRUST_CHALLENGE</code>. From the release after 0.3.0, a service client (<code>SERVICE_CLIENT</code>), which cannot pass an MFA, gets <code>403</code> <code>SERVICE_VERIFICATION_REQUIRED</code> with <code>Retry-After: 60</code> instead. Under <code>SANDBOX</code> CONTEXA starts no MFA, and <code>mfaUrl</code> is <code>/contexa/step-up</code></td><td>An MFA passed after the decision was made lifts it. An MFA passed at a sign-in before the decision does not. Only the session that passed becomes allow; the user's other sessions stay under the step-up until each passes it. Under <code>SANDBOX</code> it is lifted by passing the step-up page, or when the application re-authenticates the user itself after the decision. With no action it ends after 1,800 s</td></tr>
-              <tr><td>Block</td><td>Sent to <code>/contexa/zero-trust/blocked</code></td><td><code>403</code> <code>ACCOUNT_BLOCKED</code>. After the user has started the unblock MFA, <code>401</code> <code>BLOCK_MFA_REQUIRED</code></td><td>An administrator's approval releases it (<a href="#block">How a block spreads and is released</a>)</td></tr>
-              <tr><td>Held for review</td><td>Sent to <code>/contexa/zero-trust/analysis-pending?returnUrl=…</code></td><td><code>423</code> <code>SECURITY_REVIEW_IN_PROGRESS</code> and <code>Retry-After: 30</code></td><td>An administrator's approval releases it; MFA does not. When both the analysis decision (300 s) and 5 minutes from the first hold response have passed, the next request turns the hold into a block</td></tr>
-              <tr><td>Pending analysis</td><td colspan="2">The request goes on. The response is wrapped and watched, and it is cut if a block signal arrives while it is being written</td><td>Changes when a decision is stored</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li><strong>A block response does not end the sign-in session.</strong> CONTEXA cuts the response in flight and answers every later request with the block response.</li>
-            <li>A request stopped by a decision is not analyzed by the AI model; it is recorded only as a fact of the session.</li>
-            <li>The filters' positions, excluded paths and full response bodies are in <a href="../identity/zero-trust-filters.html">Request-time enforcement</a>.</li>
-          </ul>
+<h2 id="protectable">The method step: protected methods (<code>@Protectable</code>)</h2>
+<p>Filters apply the stored decision to each HTTP request. The interception in front of a protected method (<code>AuthorizationManagerMethodInterceptor</code>) applies it once more at each method call. A protected method is also where analysis events are published. The interception runs in either mode, and it runs before Spring's method security (<code>@PreAuthorize</code> and the like).</p>
+<p>Protected methods come in two kinds. An ordinary method runs without waiting for a decision and is analyzed afterwards. An immediate-decision method (<code>@Protectable(sync=true)</code>) gets its decision inside the call and runs only if the result is allow. From the release after 0.3.0, a high-risk method without <code>sync=true</code> (<code>exportSensitive</code>, <code>privileged</code>, or a delete or export action) is decided inside the call too (<code>contexa.security.zerotrust.protectable.escalate-high-risk-async-to-sync</code>, default <code>true</code>).</p>
+<figure class="dia">
+  <figcaption><strong>One call of a protected method</strong>When any step refuses, the method does not run and no analysis event is published. The one exception is a sensitive resource called from a changed context (<code>429</code> below): the call is refused and its context is analyzed in the background.</figcaption>
+  <ol class="flow num">
+    <li><b>Sign-in check</b><span>in shadow mode (<code>SHADOW</code>) and enforce mode (<code>ENFORCE</code>), a call that is not signed in or is anonymous is refused. In off (<code>DISABLED</code>, including the old name <code>OBSERVE</code>) it goes on</span></li>
+    <li><b>Operating mode check</b><span>under <code>DISABLED</code> · <code>OBSERVE</code>, only the policy below is checked and no analysis event is published</span></li>
+    <li><b>Rapid re-entry</b><span>when one request calls the same protected method again within 5 seconds, an ordinary method runs without analysis and an immediate-decision method gets <code>503</code></span></li>
+    <li><b>Method policy (XACML)</b><span>a denial ends the call here. Nothing is analyzed; the denial is recorded only as a fact of the session</span></li>
+    <li><b>Delegator authority</b><span>a request from an AI agent acting on a person's delegation is evaluated once more with the delegator's authority. From the release after 0.3.0, a call outside the agent's <a href="../agent/controls.html#narrow">narrowed scope</a> is refused here too</span></li>
+    <li class="store"><b>Stored decision</b><span>a block, step-up or hold in force refuses the call before it runs. An immediate-decision method, and an AI agent request with no stored decision, are decided here</span></li>
+    <li class="host"><b>The method runs</b></li>
+    <li><b>Publish an analysis event</b><span>in <code>finally</code>, with the request context (session, IP, browser, resource, authentication method) and whether the method completed or failed</span></li>
+  </ol>
+</figure>
+<ul>
+  <li>In shadow mode (<code>SHADOW</code>), the stored decision and the immediate decision of step 6 are only recorded; they do not refuse the call.</li>
+  <li>If the application declares a resource certification gate (<code>ProtectableResourceCertificationGate</code>) bean, a method with <code>@Protectable(verificationRequired)</code> (default <code>true</code>) that handles an uncertified resource is refused with <code>423</code>. OSS has no implementation of this bean.</li>
+  <li>Whether an AI agent request with no stored decision is decided on the spot is set by <code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code>. The default is <code>DECIDE_IN_PLACE</code>; <code>PROCEED</code> lets the request through like a person's.</li>
+</ul>
+<p>When the method step refuses a call, CONTEXA answers with one of the HTTP responses below. The body has <code>status</code> · <code>code</code> (<code>ZERO_TRUST_&lt;decision&gt;</code>) · <code>message</code> · <code>action</code> · <code>resourceId</code> · <code>riskScore</code> · <code>analysisTimeout</code> · <code>timestamp</code>. For a block, a started step-up or a hold, a browser page request (<code>Accept</code> with <code>text/html</code>) is sent to the same notice page as in <a href="#responses">Request time ②</a> instead of getting JSON.</p>
+<table>
+  <thead><tr><th>HTTP status</th><th>When</th></tr></thead>
+  <tbody>
+    <tr><td><code>403</code></td><td>The decision is block. From the release after 0.3.0, also a call outside an AI agent's narrowed scope (<code>AGENT_SCOPE_NARROWED</code>), and a step-up decision for a service client (<code>SERVICE_VERIFICATION_REQUIRED</code>, <code>Retry-After: 60</code>).</td></tr>
+    <tr><td><code>401</code></td><td>The decision is step-up. The step-up MFA starts on the spot and the body carries <code>mfaUrl</code> (under <code>SANDBOX</code>, the step-up address <code>/contexa/step-up</code>). For an AI agent, the step-up is answered with a confirmation request to the accountable person instead of a person's MFA (<a href="../agent/controls.html#confirm">Confirmation</a>). A person's immediate decision that does not finish in time (40 seconds by default, <code>contexa.security.zerotrust.agent.flight.wait</code>) is answered with a step-up for this call only.</td></tr>
+    <tr><td><code>423</code></td><td>The decision is hold for review.</td></tr>
+    <tr><td><code>503</code></td><td>The call needs an analysis result that is not there yet, for example an immediate-decision method that the same request calls again within 5 seconds (rapid re-entry).</td></tr>
+    <tr><td><code>429</code></td><td>There is no decision yet and the call cannot wait for one (<code>ZERO_TRUST_ANALYSIS_BUSY</code>, <code>Retry-After</code>). For an AI agent: decision merging (analyzes one question once; on by default from the release after 0.3.0, off by default in 0.3.0) has no analysis slot, or the analysis did not finish in time. For a person: an ordinary method on a sensitive resource is called from another session, IP address or browser than at the last decision. From the release after 0.3.0, <code>contexa.security.zerotrust.protectable.changed-context-sensitive=WAIT</code> makes that call wait for its decision instead.</td></tr>
+  </tbody>
+</table>
 
-          <h2 id="protectable">The method step: protected methods (<code>@Protectable</code>)</h2>
-          <p>Filters apply the stored decision to each HTTP request. The interception in front of a protected method (<code>AuthorizationManagerMethodInterceptor</code>) applies it once more at each method call. A protected method is also where analysis events are published. The interception runs in either mode, and it runs before Spring's method security (<code>@PreAuthorize</code> and the like).</p>
-          <p>Protected methods come in two kinds. An ordinary method runs without waiting for a decision and is analyzed afterwards. An immediate-decision method (<code>@Protectable(sync=true)</code>) gets its decision inside the call and runs only if the result is allow. From the release after 0.3.0, a high-risk method without <code>sync=true</code> (<code>exportSensitive</code>, <code>privileged</code>, or a delete or export action) is decided inside the call too (<code>contexa.security.zerotrust.protectable.escalate-high-risk-async-to-sync</code>, default <code>true</code>).</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>One call of a protected method</strong>When any step refuses, the method does not run and no analysis event is published. The one exception is a sensitive resource called from a changed context (<code>429</code> below): the call is refused and its context is analyzed in the background.</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-step"><span class="dg-step-no">1</span><div class="dg-node"><span class="dg-node-title">Sign-in check</span><span class="dg-node-desc">in shadow mode (<code>SHADOW</code>) and enforce mode (<code>ENFORCE</code>), a call that is not signed in or is anonymous is refused. In off (<code>DISABLED</code>, including the old name <code>OBSERVE</code>) it goes on</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">2</span><div class="dg-node"><span class="dg-node-title">Operating mode check</span><span class="dg-node-desc">under <code>DISABLED</code> · <code>OBSERVE</code>, only the policy below is checked and no analysis event is published</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">3</span><div class="dg-node"><span class="dg-node-title">Rapid re-entry</span><span class="dg-node-desc">when one request calls the same protected method again within 5 seconds, an ordinary method runs without analysis and an immediate-decision method gets <code>503</code></span></div></li>
-              <li class="dg-step"><span class="dg-step-no">4</span><div class="dg-node"><span class="dg-node-title">Method policy (XACML)</span><span class="dg-node-desc">a denial ends the call here. Nothing is analyzed; the denial is recorded only as a fact of the session</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">5</span><div class="dg-node"><span class="dg-node-title">Delegator authority</span><span class="dg-node-desc">a request from an AI agent acting on a person's delegation is evaluated once more with the delegator's authority. From the release after 0.3.0, a call outside the agent's <a href="../agent/controls.html#narrow">narrowed scope</a> is refused here too</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">6</span><div class="dg-node dg-store"><span class="dg-node-title">Stored decision</span><span class="dg-node-desc">a block, step-up or hold in force refuses the call before it runs. An immediate-decision method, and an AI agent request with no stored decision, are decided here</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">7</span><div class="dg-node dg-host"><span class="dg-node-title">The method runs</span></div></li>
-              <li class="dg-step"><span class="dg-step-no">8</span><div class="dg-node"><span class="dg-node-title">Publish an analysis event</span><span class="dg-node-desc">in <code>finally</code>, with the request context (session, IP, browser, resource, authentication method) and whether the method completed or failed</span></div></li>
-            </ol>
-          </figure>
-          <ul>
-            <li>In shadow mode (<code>SHADOW</code>), the stored decision and the immediate decision of step 6 are only recorded; they do not refuse the call.</li>
-            <li>If the application declares a resource certification gate (<code>ProtectableResourceCertificationGate</code>) bean, a method with <code>@Protectable(verificationRequired)</code> (default <code>true</code>) that handles an uncertified resource is refused with <code>423</code>. OSS has no implementation of this bean.</li>
-            <li>Whether an AI agent request with no stored decision is decided on the spot is set by <code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code>. The default is <code>DECIDE_IN_PLACE</code>; <code>PROCEED</code> lets the request through like a person's.</li>
-          </ul>
-          <p>When the method step refuses a call, CONTEXA answers with one of the HTTP responses below. The body has <code>status</code> · <code>code</code> (<code>ZERO_TRUST_&lt;decision&gt;</code>) · <code>message</code> · <code>action</code> · <code>resourceId</code> · <code>riskScore</code> · <code>analysisTimeout</code> · <code>timestamp</code>. For a block, a started step-up or a hold, a browser page request (<code>Accept</code> with <code>text/html</code>) is sent to the same notice page as in <a href="#responses">Request time ②</a> instead of getting JSON.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>HTTP status</th><th>When</th></tr></thead>
-            <tbody>
-              <tr><td><code>403</code></td><td>The decision is block. From the release after 0.3.0, also a call outside an AI agent's narrowed scope (<code>AGENT_SCOPE_NARROWED</code>), and a step-up decision for a service client (<code>SERVICE_VERIFICATION_REQUIRED</code>, <code>Retry-After: 60</code>).</td></tr>
-              <tr><td><code>401</code></td><td>The decision is step-up. The step-up MFA starts on the spot and the body carries <code>mfaUrl</code> (under <code>SANDBOX</code>, the step-up address <code>/contexa/step-up</code>). For an AI agent, the step-up is answered with a confirmation request to the accountable person instead of a person's MFA (<a href="../agent/controls.html#confirm">Confirmation</a>). A person's immediate decision that does not finish in time (40 seconds by default, <code>contexa.security.zerotrust.agent.flight.wait</code>) is answered with a step-up for this call only.</td></tr>
-              <tr><td><code>423</code></td><td>The decision is hold for review.</td></tr>
-              <tr><td><code>503</code></td><td>The call needs an analysis result that is not there yet, for example an immediate-decision method that the same request calls again within 5 seconds (rapid re-entry).</td></tr>
-              <tr><td><code>429</code></td><td>There is no decision yet and the call cannot wait for one (<code>ZERO_TRUST_ANALYSIS_BUSY</code>, <code>Retry-After</code>). For an AI agent: decision merging (analyzes one question once; on by default from the release after 0.3.0, off by default in 0.3.0) has no analysis slot, or the analysis did not finish in time. For a person: an ordinary method on a sensitive resource is called from another session, IP address or browser than at the last decision. From the release after 0.3.0, <code>contexa.security.zerotrust.protectable.changed-context-sensitive=WAIT</code> makes that call wait for its decision instead.</td></tr>
-            </tbody>
-          </table></div>
+<h2 id="analysis">The analysis path: how the decision is made</h2>
+<p>This is what happens after the analysis event has been published. The thread that handled the request does not wait for it. The analysis runs in the background, separately from the response, and its result is used by the next request.</p>
+<figure class="dia">
+  <figcaption><strong>From event to decision</strong>The detailed rules of each step are on the Decision Engine page.</figcaption>
+  <ol class="flow row">
+    <li><b>Filter</b><span>no analysis if a decision is already in force</span></li>
+    <li><b>Queue</b><span>one line per user and session, one at a time</span></li>
+    <li class="model"><b>Layer 1 · Layer 2</b><span>the AI model decides</span></li>
+    <li class="store"><b>Processing steps</b><span>apply the decision · seal evidence · audit</span></li>
+  </ol>
+</figure>
+<ul>
+  <li><strong>Filter:</strong> if the decision of this user (an AI agent's own key for an agent) and context is not pending analysis, nothing new is analyzed. The request is recorded only as "not analyzed". From the release after 0.3.0, an allow in force does not spare a high-risk request (a method marked <code>exportSensitive</code> or <code>privileged</code>, a delete or export, a request other than a read to a <code>CRITICAL</code> resource): it is analyzed each time (<code>contexa.security.zerotrust.protectable.bypass-allow-reuse-on-high-risk-async</code>, default <code>true</code>). With <code>contexa.security.zerotrust.enabled=false</code>, received events do nothing.</li>
+  <li><strong>Delivery:</strong> in standalone mode events are passed inside one server. In distributed mode they are passed through Kafka.</li>
+  <li><strong>Queue:</strong> events go into a queue of 10,000 and are taken 8 at a time. The events taken are lined up per user and session and handled one at a time. Each event gets up to 180 seconds of analysis time. After a temporary failure it goes back into the line, up to 3 times.</li>
+  <li><strong>Decision:</strong> Layer 1 decides first. Only when Layer 1 chooses hold (ESCALATE) does Layer 2 decide again. The Layer 1 and Layer 2 prompts of one event are drawn with the same prompt version.</li>
+  <li><strong>Processing steps:</strong> once the decision exists, the steps run in this order: make the decision (50) → apply (55) → seal evidence (56) → audit (60) → SaaS forwarding (65, only when turned on). The numbers are the run order. The apply step stores the decision and, for a block, sends the signal that cuts responses in flight. Evidence sealing seals the prompt exactly as it was sent to the model, together with the decision. Auditing writes the decision to the audit record.</li>
+</ul>
+<p>Which requests are analyzed, when the model's answer is changed, and using a different model per layer: <a href="decision-engine.html">Decision Engine</a>.</p>
 
-          <h2 id="analysis">The analysis path: how the decision is made</h2>
-          <p>This is what happens after the analysis event has been published. The thread that handled the request does not wait for it. The analysis runs in the background, separately from the response, and its result is used by the next request.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>From event to decision</strong>The detailed rules of each step are on the Decision Engine page.</figcaption>
-            <ol class="dg-flow dg-flow-h">
-              <li class="dg-node"><span class="dg-node-title">Filter</span><span class="dg-node-desc">no analysis if a decision is already in force</span></li>
-              <li class="dg-node"><span class="dg-node-title">Queue</span><span class="dg-node-desc">one line per user and session, one at a time</span></li>
-              <li class="dg-node dg-model"><span class="dg-node-title">Layer 1 · Layer 2</span><span class="dg-node-desc">the AI model decides</span></li>
-              <li class="dg-node dg-store"><span class="dg-node-title">Processing steps</span><span class="dg-node-desc">apply the decision · seal evidence · audit</span></li>
-            </ol>
-          </figure>
-          <ul>
-            <li><strong>Filter:</strong> if the decision of this user (an AI agent's own key for an agent) and context is not pending analysis, nothing new is analyzed. The request is recorded only as "not analyzed". From the release after 0.3.0, an allow in force does not spare a high-risk request (a method marked <code>exportSensitive</code> or <code>privileged</code>, a delete or export, a request other than a read to a <code>CRITICAL</code> resource): it is analyzed each time (<code>contexa.security.zerotrust.protectable.bypass-allow-reuse-on-high-risk-async</code>, default <code>true</code>). With <code>contexa.security.zerotrust.enabled=false</code>, received events do nothing.</li>
-            <li><strong>Delivery:</strong> in standalone mode events are passed inside one server. In distributed mode they are passed through Kafka.</li>
-            <li><strong>Queue:</strong> events go into a queue of 10,000 and are taken 8 at a time. The events taken are lined up per user and session and handled one at a time. Each event gets up to 180 seconds of analysis time. After a temporary failure it goes back into the line, up to 3 times.</li>
-            <li><strong>Decision:</strong> Layer 1 decides first. Only when Layer 1 chooses hold (ESCALATE) does Layer 2 decide again. The Layer 1 and Layer 2 prompts of one event are drawn with the same prompt version.</li>
-            <li><strong>Processing steps:</strong> once the decision exists, the steps run in this order: make the decision (50) → apply (55) → seal evidence (56) → audit (60) → SaaS forwarding (65, only when turned on). The numbers are the run order. The apply step stores the decision and, for a block, sends the signal that cuts responses in flight. Evidence sealing seals the prompt exactly as it was sent to the model, together with the decision. Auditing writes the decision to the audit record.</li>
-          </ul>
-          <p>Which requests are analyzed, when the model's answer is changed, and using a different model per layer: <a href="decision-engine.html">Decision Engine</a>.</p>
+<h2 id="block">How a block spreads and is released</h2>
+<p>A block is the strictest decision. This section explains how a stored block stops responses in flight and later requests, and how a block is released.</p>
+<h3 id="block-spread">How a block spreads</h3>
+<figure class="dia">
+  <figcaption><strong>After a block decision is stored</strong>Responses in flight are cut at once; the next request is stopped by the access control filter.</figcaption>
+  <ol class="msgs">
+    <li><b>Enforcement step</b><b class="store">Decision store</b><span>stores the block and sets a block flag with no expiry. For a person it writes a block record; for an AI agent it stops the agent</span></li>
+    <li><b>Enforcement step</b><b>Every server</b><span>sends the block signal <code>BLOCK:{user}:{decision}</code> (distributed mode: Redisson channel <code>contexa:security:block-signal</code>)</span></li>
+    <li><b>Each server</b><b class="request">Response in flight</b><span>cuts the response if the block came after the response started. If nothing has been sent yet, what was written is dropped and <code>403</code> goes out. If sending has started, only the cut marker is written and the response closes. From the release after 0.3.0, a compressed response closes without the marker</span></li>
+    <li><b class="request">Next request</b><b>Access control filter</b><span>gets <code>403</code> <code>ACCOUNT_BLOCKED</code> or the block page</span></li>
+  </ol>
+</figure>
+<p>A server that missed the signal also checks the store every 0.5 seconds. CONTEXA's own refusal responses are not cut.</p>
+<h3 id="unblock">How a block is released</h3>
+<figure class="dia">
+  <figcaption><strong>The user asks for release and an administrator releases</strong>Passing the MFA leaves the block in place; only an administrator's approval releases it.</figcaption>
+  <ol class="msgs">
+    <li><b class="request">User</b><b>CONTEXA</b><span>from the block page, sends <code>POST /contexa/admin/api/aiam/zero-trust/initiate-block-mfa</code>. CONTEXA checks the attempt limit and waits 10 minutes for the unblock MFA</span></li>
+    <li><b class="request">User</b><b>CONTEXA</b><span>passes the unblock MFA. CONTEXA marks the user as verified for 1 hour and lifts only the signal that cuts responses. The block itself stays</span></li>
+    <li><b class="request">User</b><b>CONTEXA</b><span>asks for release with <code>POST /contexa/admin/api/aiam/zero-trust/unblock-request</code> (a reason is required). The block record's status becomes <code>UNBLOCK_REQUESTED</code></span></li>
+    <li><b class="host">Administrator</b><b>CONTEXA</b><span>handles it in the admin console's "Blocked Users". The administrator's approval (<code>AdminOverrideService</code>) changes the decision, removes the block flag and sends an <code>UNBLOCK</code> signal</span></li>
+  </ol>
+</figure>
+<ul>
+  <li>A block record has five states: <code>BLOCKED</code> · <code>UNBLOCK_REQUESTED</code> · <code>RESOLVED</code> · <code>TIMEOUT_RESPONDED</code> · <code>MFA_FAILED</code>. <code>TIMEOUT_RESPONDED</code> is defined for a block without a release request within 24 hours, but the task that sets it is not registered, so it is not recorded today.</li>
+  <li>The unblock MFA cannot be started again once the attempt limit (<code>contexa.security.zerotrust.max-block-mfa-attempts</code>, default 2) is reached. Failures are counted for 24 hours.</li>
+  <li>In <code>SANDBOX</code> (your application keeps its sign-in), CONTEXA starts no MFA flow of its own. The unblock MFA goes through the verification-only step-up page (<code>/contexa/step-up?purpose=block</code>); see <a href="../identity/zero-trust-filters.html#host-step-up">The step-up under SANDBOX</a>.</li>
+  <li>The block of an AI agent working on a delegation cannot be released by MFA; its requests get <code>403</code> <code>AGENT_BLOCKED</code>.</li>
+  <li>When an unresolved hold turns into a block, the same things happen: the block is stored, the block flag is set, and a block record (person) is written or the agent is stopped.</li>
+</ul>
 
-          <h2 id="block">How a block spreads and is released</h2>
-          <p>A block is the strictest decision. This section explains how a stored block stops responses in flight and later requests, and how a block is released.</p>
-          <h3 id="block-spread">How a block spreads</h3>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>After a block decision is stored</strong>Responses in flight are cut at once; the next request is stopped by the access control filter.</figcaption>
-            <ol class="dg-msgs">
-              <li class="dg-msg"><span class="dg-actor">Enforcement step</span><span class="dg-msg-arrow">→</span><span class="dg-actor dg-store">Decision store</span><span class="dg-msg-text">stores the block and sets a block flag with no expiry. For a person it writes a block record; for an AI agent it stops the agent</span></li>
-              <li class="dg-msg"><span class="dg-actor">Enforcement step</span><span class="dg-msg-arrow">→</span><span class="dg-actor">Every server</span><span class="dg-msg-text">sends the block signal <code>BLOCK:{user}:{decision}</code> (distributed mode: Redisson channel <code>contexa:security:block-signal</code>)</span></li>
-              <li class="dg-msg"><span class="dg-actor">Each server</span><span class="dg-msg-arrow">→</span><span class="dg-actor dg-request">Response in flight</span><span class="dg-msg-text">cuts the response if the block came after the response started. If nothing has been sent yet, what was written is dropped and <code>403</code> goes out. If sending has started, only the cut marker is written and the response closes. From the release after 0.3.0, a compressed response closes without the marker</span></li>
-              <li class="dg-msg"><span class="dg-actor dg-request">Next request</span><span class="dg-msg-arrow">→</span><span class="dg-actor">Access control filter</span><span class="dg-msg-text">gets <code>403</code> <code>ACCOUNT_BLOCKED</code> or the block page</span></li>
-            </ol>
-          </figure>
-          <p>A server that missed the signal also checks the store every 0.5 seconds. CONTEXA's own refusal responses are not cut.</p>
-          <h3 id="unblock">How a block is released</h3>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>The user asks for release and an administrator releases</strong>Passing the MFA leaves the block in place; only an administrator's approval releases it.</figcaption>
-            <ol class="dg-msgs">
-              <li class="dg-msg"><span class="dg-actor dg-request">User</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">from the block page, sends <code>POST /contexa/admin/api/aiam/zero-trust/initiate-block-mfa</code>. CONTEXA checks the attempt limit and waits 10 minutes for the unblock MFA</span></li>
-              <li class="dg-msg"><span class="dg-actor dg-request">User</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">passes the unblock MFA. CONTEXA marks the user as verified for 1 hour and lifts only the signal that cuts responses. The block itself stays</span></li>
-              <li class="dg-msg"><span class="dg-actor dg-request">User</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">asks for release with <code>POST /contexa/admin/api/aiam/zero-trust/unblock-request</code> (a reason is required). The block record's status becomes <code>UNBLOCK_REQUESTED</code></span></li>
-              <li class="dg-msg"><span class="dg-actor dg-host">Administrator</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">handles it in the admin console's "Blocked Users". The administrator's approval (<code>AdminOverrideService</code>) changes the decision, removes the block flag and sends an <code>UNBLOCK</code> signal</span></li>
-            </ol>
-          </figure>
-          <ul>
-            <li>A block record has five states: <code>BLOCKED</code> · <code>UNBLOCK_REQUESTED</code> · <code>RESOLVED</code> · <code>TIMEOUT_RESPONDED</code> · <code>MFA_FAILED</code>. <code>TIMEOUT_RESPONDED</code> is defined for a block without a release request within 24 hours, but the task that sets it is not registered, so it is not recorded today.</li>
-            <li>The unblock MFA cannot be started again once the attempt limit (<code>contexa.security.zerotrust.max-block-mfa-attempts</code>, default 2) is reached. Failures are counted for 24 hours.</li>
-            <li>In <code>SANDBOX</code> (your application keeps its sign-in), CONTEXA starts no MFA flow of its own. The unblock MFA goes through the verification-only step-up page (<code>/contexa/step-up?purpose=block</code>); see <a href="../identity/zero-trust-filters.html#host-step-up">The step-up under SANDBOX</a>.</li>
-            <li>The block of an AI agent working on a delegation cannot be released by MFA; its requests get <code>403</code> <code>AGENT_BLOCKED</code>.</li>
-            <li>When an unresolved hold turns into a block, the same things happen: the block is stored, the block flag is set, and a block record (person) is written or the agent is stopped.</li>
-          </ul>
+<h2 id="agents">How agent requests differ</h2>
+<p>Requests an AI agent sends on a user's behalf have their decisions stored separately from the person's, and the agent is answered with the accountable person's confirmation instead of a person's MFA. The table shows what differs from a person's request.</p>
+<table>
+  <thead><tr><th>Item</th><th>For an agent request</th><th>Security mode where it runs</th></tr></thead>
+  <tbody>
+    <tr><td>Decision key (the name a decision is stored under)</td><td>A delegated agent's decision is stored separately under <code>&lt;user&gt;::agent::&lt;agent&gt;</code>. When the delegator is blocked, the agent counts as blocked too</td><td>both</td></tr>
+    <tr><td>No stored decision</td><td>The request is not let through; it is decided on the spot (default). While decision merging is on (the default from the release after 0.3.0), up to 3 reads of a resource the application declared not sensitive may run before the first decision (<code>contexa.security.zerotrust.agent.flight.pass-budget</code>)</td><td>both (<code>@Protectable</code>)</td></tr>
+    <tr><td>Block response</td><td><code>403</code> <code>AGENT_BLOCKED</code>; MFA does not release it</td><td>both (filter)</td></tr>
+    <tr><td>Agent request gate (checks applied to agent requests only)</td><td>Checks call limits, ended delegations, confirmation by the accountable person and narrowed scope</td><td>both</td></tr>
+  </tbody>
+</table>
+<p>Details are in <a href="../agent/overview.html">Agents as Security Subjects</a> and <a href="../agent/controls.html">Stop, Confirm, Limit</a>.</p>
 
-          <h2 id="agents">How agent requests differ</h2>
-          <p>Requests an AI agent sends on a user's behalf have their decisions stored separately from the person's, and the agent is answered with the accountable person's confirmation instead of a person's MFA. The table shows what differs from a person's request.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Item</th><th>For an agent request</th><th>Security mode where it runs</th></tr></thead>
-            <tbody>
-              <tr><td>Decision key (the name a decision is stored under)</td><td>A delegated agent's decision is stored separately under <code>&lt;user&gt;::agent::&lt;agent&gt;</code>. When the delegator is blocked, the agent counts as blocked too</td><td>both</td></tr>
-              <tr><td>No stored decision</td><td>The request is not let through; it is decided on the spot (default). While decision merging is on (the default from the release after 0.3.0), up to 3 reads of a resource the application declared not sensitive may run before the first decision (<code>contexa.security.zerotrust.agent.flight.pass-budget</code>)</td><td>both (<code>@Protectable</code>)</td></tr>
-              <tr><td>Block response</td><td><code>403</code> <code>AGENT_BLOCKED</code>; MFA does not release it</td><td>both (filter)</td></tr>
-              <tr><td>Agent request gate (checks applied to agent requests only)</td><td>Checks call limits, ended delegations, confirmation by the accountable person and narrowed scope</td><td>both</td></tr>
-            </tbody>
-          </table></div>
-          <p>Details are in <a href="../agent/overview.html">Agents as Security Subjects</a> and <a href="../agent/controls.html">Stop, Confirm, Limit</a>.</p>
+<h2 id="modes">Operating modes and operation</h2>
+<p>The operating mode decides whether CONTEXA analyzes requests and whether it stores and applies decisions. At the start of adoption you can run shadow mode (<code>SHADOW</code>), which analyzes requests and keeps the decisions in its own memory without applying them to requests.</p>
+<table>
+  <thead><tr><th>Operating mode</th><th>AI analysis</th><th>Decision stored and applied</th><th>Observation and audit records</th><th>Learning</th></tr></thead>
+  <tbody>
+    <tr><td>Off (<code>DISABLED</code>, including the old name <code>OBSERVE</code>)</td><td>no</td><td>none</td><td>none</td><td>none</td></tr>
+    <tr><td>Shadow mode (<code>SHADOW</code>)</td><td>yes</td><td>not applied. The decision stays in shadow mode's own memory. A protected method's stored decision is recorded only</td><td>written</td><td>allows only</td></tr>
+    <tr><td>Enforce mode (<code>ENFORCE</code>, default)</td><td>yes</td><td>stored and applied from the next request</td><td>written</td><td>allows actually applied, and stopped requests confirmed later</td></tr>
+  </tbody>
+</table>
+<ul>
+  <li><strong>The request-time filters follow the operating mode.</strong> After switching to <code>SHADOW</code> or turning off <code>contexa.security.zerotrust.enabled</code>, nothing is stopped in either mode (in 0.3.0 the authority change above still applies in shadow mode). The block (no expiry), step-up and hold already stored stay in the store and apply again under <code>ENFORCE</code>.</li>
+  <li><strong>An analysis event carries the operating mode it was published under.</strong> The decision of an event published under <code>SHADOW</code> is not stored or applied, even if the mode has meanwhile become <code>ENFORCE</code>.</li>
+  <li><strong>Decision results go to the observation and audit records.</strong> The observation table is <code>ctxa_ai_security_decision_observation</code>. The decision records are shown in the admin console's "Security event log" (<code>/contexa/admin/security-monitor</code>) and in the Zero Trust console's decision records (<code>/contexa/admin/zero-trust/decisions</code>).</li>
+</ul>
+<h3 id="settings">Settings you often change</h3>
+<table>
+  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
+  <tbody>
+    <tr><td><code>contexa.security.zerotrust.mode</code></td><td><code>ENFORCE</code></td><td>operating mode (<code>DISABLED</code> · <code>OBSERVE</code> · <code>SHADOW</code> · <code>ENFORCE</code>)</td><td>Use <code>SHADOW</code> at the start of adoption. A value saved in the admin console wins</td></tr>
+    <tr><td><code>contexa.security.zerotrust.enabled</code></td><td><code>true</code></td><td>When off, no decision is applied, no authority is changed and no analysis event is handled. The filters stop no request</td><td>to stop the whole decision flow while looking into a problem</td></tr>
+    <tr><td><code>contexa.security.zerotrust.max-block-mfa-attempts</code></td><td><code>2</code></td><td>attempt limit of the unblock MFA (filter and release API)</td><td>to change the limit. The MFA failure handling clears the waiting state at the 2nd failure whatever this value is</td></tr>
+    <tr><td><code>contexa.security.zerotrust.protectable.rapid-reentry-window-ms</code></td><td><code>5000</code></td><td>how long (ms) a repeat call of the same protected method within one request is not analyzed</td><td>raise it for very long requests; <code>0</code> disables the check</td></tr>
+    <tr><td><code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code></td><td><code>DECIDE_IN_PLACE</code></td><td>decide an AI agent request with no stored decision on the spot</td><td><code>PROCEED</code> to let agents through first, like people</td></tr>
+    <tr><td><code>contexa.security.zerotrust.redis.update-interval-seconds</code></td><td><code>30</code></td><td>minimum interval (s) before the session tracking record of the same session is written again</td><td>to write session tracking less often</td></tr>
+  </tbody>
+</table>
+<p>All settings are in <a href="../../install/configuration.html">Configuration</a>.</p>
 
-          <h2 id="modes">Operating modes and operation</h2>
-          <p>The operating mode decides whether CONTEXA analyzes requests and whether it stores and applies decisions. At the start of adoption you can run shadow mode (<code>SHADOW</code>), which analyzes requests and keeps the decisions in its own memory without applying them to requests.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Operating mode</th><th>AI analysis</th><th>Decision stored and applied</th><th>Observation and audit records</th><th>Learning</th></tr></thead>
-            <tbody>
-              <tr><td>Off (<code>DISABLED</code>, including the old name <code>OBSERVE</code>)</td><td>no</td><td>none</td><td>none</td><td>none</td></tr>
-              <tr><td>Shadow mode (<code>SHADOW</code>)</td><td>yes</td><td>not applied. The decision stays in shadow mode's own memory. A protected method's stored decision is recorded only</td><td>written</td><td>allows only</td></tr>
-              <tr><td>Enforce mode (<code>ENFORCE</code>, default)</td><td>yes</td><td>stored and applied from the next request</td><td>written</td><td>allows actually applied, and stopped requests confirmed later</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li><strong>The request-time filters follow the operating mode.</strong> After switching to <code>SHADOW</code> or turning off <code>contexa.security.zerotrust.enabled</code>, nothing is stopped in either mode (in 0.3.0 the authority change above still applies in shadow mode). The block (no expiry), step-up and hold already stored stay in the store and apply again under <code>ENFORCE</code>.</li>
-            <li><strong>An analysis event carries the operating mode it was published under.</strong> The decision of an event published under <code>SHADOW</code> is not stored or applied, even if the mode has meanwhile become <code>ENFORCE</code>.</li>
-            <li><strong>Decision results go to the observation and audit records.</strong> The observation table is <code>ctxa_ai_security_decision_observation</code>. The decision records are shown in the admin console's "Security event log" (<code>/contexa/admin/security-monitor</code>) and in the Zero Trust console's decision records (<code>/contexa/admin/zero-trust/decisions</code>).</li>
-          </ul>
-          <h3 id="settings">Settings you often change</h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
-            <tbody>
-              <tr><td><code>contexa.security.zerotrust.mode</code></td><td><code>ENFORCE</code></td><td>operating mode (<code>DISABLED</code> · <code>OBSERVE</code> · <code>SHADOW</code> · <code>ENFORCE</code>)</td><td>Use <code>SHADOW</code> at the start of adoption. A value saved in the admin console wins</td></tr>
-              <tr><td><code>contexa.security.zerotrust.enabled</code></td><td><code>true</code></td><td>When off, no decision is applied, no authority is changed and no analysis event is handled. The filters stop no request</td><td>to stop the whole decision flow while looking into a problem</td></tr>
-              <tr><td><code>contexa.security.zerotrust.max-block-mfa-attempts</code></td><td><code>2</code></td><td>attempt limit of the unblock MFA (filter and release API)</td><td>to change the limit. The MFA failure handling clears the waiting state at the 2nd failure whatever this value is</td></tr>
-              <tr><td><code>contexa.security.zerotrust.protectable.rapid-reentry-window-ms</code></td><td><code>5000</code></td><td>how long (ms) a repeat call of the same protected method within one request is not analyzed</td><td>raise it for very long requests; <code>0</code> disables the check</td></tr>
-              <tr><td><code>contexa.security.zerotrust.protectable.unrecorded-agent-request</code></td><td><code>DECIDE_IN_PLACE</code></td><td>decide an AI agent request with no stored decision on the spot</td><td><code>PROCEED</code> to let agents through first, like people</td></tr>
-              <tr><td><code>contexa.security.zerotrust.redis.update-interval-seconds</code></td><td><code>30</code></td><td>minimum interval (s) before the session tracking record of the same session is written again</td><td>to write session tracking less often</td></tr>
-            </tbody>
-          </table></div>
-          <p>All settings are in <a href="../../install/configuration.html">Configuration</a>.</p>
-
-          <h2 id="app-code">Reading the decision in application code</h2>
-          <p>These are the ways application code learns the current user's decision.</p>
-          <ul>
-            <li><strong>Request attribute</strong> <code>contexa.zeroTrustAction</code>: a request the decision was applied to keeps the decision under this name (a request a CONTEXA chain loaded the security context for: the main chain in <code>FULL</code>, the console's administrator flow).</li>
-            <li><strong>Authentication object</strong> <code>ZeroTrustAuthenticationToken</code>: use <code>getAction()</code> · <code>getTrustScore()</code> · <code>getThreatScore()</code>. It becomes this object only when the session chain changed the authorities; the token chain keeps its <code>JwtAuthenticationToken</code>.</li>
-            <li><strong>Policy expressions</strong> <code>#ai</code>: used in CONTEXA's policy (XACML) expressions. They cannot be used in the application's <code>@PreAuthorize</code>.</li>
-            <li><strong>Decision classes</strong>: on <code>ZeroTrustAction</code>, <code>isBlocking()</code> is true for block and hold, and <code>isAccessRestricted()</code> is true for block, step-up and hold.</li>
-          </ul>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Expression</th><th>True when</th></tr></thead>
-            <tbody>
-              <tr><td><code>#ai.isAllowed()</code></td><td>the current decision is allow</td></tr>
-              <tr><td><code>#ai.isBlocked()</code></td><td>the current decision is block</td></tr>
-              <tr><td><code>#ai.needsChallenge()</code></td><td>the current decision is step-up</td></tr>
-              <tr><td><code>#ai.needsEscalation()</code></td><td>the current decision is held for review</td></tr>
-              <tr><td><code>#ai.isPendingAnalysis()</code></td><td>the current decision is pending analysis</td></tr>
-              <tr><td><code>#ai.hasAction('ALLOW')</code></td><td>the current decision is the one given</td></tr>
-              <tr><td><code>#ai.hasActionIn('ALLOW', 'PENDING_ANALYSIS')</code></td><td>the current decision is one of those given</td></tr>
-            </tbody>
-          </table></div>
-          <div class="callout callout-warning">
-            <strong>With no stored decision the state is pending analysis.</strong> An allow is used only for 15 minutes, in the session, IP and browser it was made for. So a user's first request, a request after those 15 minutes and a request from another environment all read as pending analysis. Requiring only <code>#ai.isAllowed()</code> refuses those requests. To filter out only step-up, block and hold, accept allow and pending analysis together, as below.
-          </div>
-          <pre><code class="language-java">// #ai cannot be used in the application's @PreAuthorize. Use it in the condition of a Contexa method policy on a @Protectable method.
+<h2 id="app-code">Reading the decision in application code</h2>
+<p>These are the ways application code learns the current user's decision.</p>
+<ul>
+  <li><strong>Request attribute</strong> <code>contexa.zeroTrustAction</code>: a request the decision was applied to keeps the decision under this name (a request a CONTEXA chain loaded the security context for: the main chain in <code>FULL</code>, the console's administrator flow).</li>
+  <li><strong>Authentication object</strong> <code>ZeroTrustAuthenticationToken</code>: use <code>getAction()</code> · <code>getTrustScore()</code> · <code>getThreatScore()</code>. It becomes this object only when the session chain changed the authorities; the token chain keeps its <code>JwtAuthenticationToken</code>.</li>
+  <li><strong>Policy expressions</strong> <code>#ai</code>: used in CONTEXA's policy (XACML) expressions. They cannot be used in the application's <code>@PreAuthorize</code>.</li>
+  <li><strong>Decision classes</strong>: on <code>ZeroTrustAction</code>, <code>isBlocking()</code> is true for block and hold, and <code>isAccessRestricted()</code> is true for block, step-up and hold.</li>
+</ul>
+<table>
+  <thead><tr><th>Expression</th><th>True when</th></tr></thead>
+  <tbody>
+    <tr><td><code>#ai.isAllowed()</code></td><td>the current decision is allow</td></tr>
+    <tr><td><code>#ai.isBlocked()</code></td><td>the current decision is block</td></tr>
+    <tr><td><code>#ai.needsChallenge()</code></td><td>the current decision is step-up</td></tr>
+    <tr><td><code>#ai.needsEscalation()</code></td><td>the current decision is held for review</td></tr>
+    <tr><td><code>#ai.isPendingAnalysis()</code></td><td>the current decision is pending analysis</td></tr>
+    <tr><td><code>#ai.hasAction('ALLOW')</code></td><td>the current decision is the one given</td></tr>
+    <tr><td><code>#ai.hasActionIn('ALLOW', 'PENDING_ANALYSIS')</code></td><td>the current decision is one of those given</td></tr>
+  </tbody>
+</table>
+<div class="note warn">
+  <strong>With no stored decision the state is pending analysis.</strong> An allow is used only for 15 minutes, in the session, IP and browser it was made for. So a user's first request, a request after those 15 minutes and a request from another environment all read as pending analysis. Requiring only <code>#ai.isAllowed()</code> refuses those requests. To filter out only step-up, block and hold, accept allow and pending analysis together, as below.
+</div>
+<pre><code class="language-java">// #ai cannot be used in the application's @PreAuthorize. Use it in the condition of a Contexa method policy on a @Protectable method.
 // Policy condition (entered in the policy center): #ai.hasActionIn('ALLOW', 'PENDING_ANALYSIS') and hasRole('ADMIN')
 import io.contexa.contexacommon.annotation.Protectable;
 import org.springframework.stereotype.Service;
@@ -246,23 +231,12 @@ public class ReportService {
         return "ok";
     }
 }</code></pre>
-          <p>Agent expressions (<code>isAgent()</code> and others) are in <a href="../agent/controls.html#expressions">Stop, Confirm, Limit</a>; all policy expressions are in <a href="../iam/ai-security-expressions.html">AI security expressions</a>.</p>
+<p>Agent expressions (<code>isAgent()</code> and others) are in <a href="../agent/controls.html#expressions">Stop, Confirm, Limit</a>; all policy expressions are in <a href="../iam/ai-security-expressions.html">AI security expressions</a>.</p>
 
-          <h2 id="learning-sse">Learning and live notifications</h2>
-          <p>This covers how decisions feed learning, and how a user receives their own decisions live.</p>
-          <ul>
-            <li><strong>Learning:</strong> the behavioral baseline (the pattern of working hours, devices and networks learned for each user) learns from allow decisions: in enforce mode the ones actually applied, in shadow mode the ones kept in shadow mode's own memory. A request that was stopped in enforce mode is learned as well, with half the weight, once the user passes the MFA or an administrator releases the block. The learning service (<code>SecurityLearningService</code>) hands them to baseline learning (<code>BaselineLearningService</code>, an exponential moving average). Frequently used IP ranges are kept up to a fixed number, and when the number is exceeded the least used are pushed out first. The conditions are in <a href="decision-engine.html#learning">Decision Engine, "What is learned"</a>.</li>
-            <li><strong>Live notifications (SSE):</strong> subscribing to <code>GET /contexa/admin/api/aiam/sse/zero-trust/subscribe</code> gives the signed-in user <strong>their own</strong> decision, analysis progress and error notifications (<code>ZeroTrustSsePublisher</code>). It is not a channel that sends every decision to administrators.</li>
-            <li><strong>Notice pages:</strong> <code>/contexa/zero-trust/blocked</code> · <code>/contexa/zero-trust/challenge-required</code> · <code>/contexa/zero-trust/analysis-pending</code> are the pages a user who got a decision sees.</li>
-          </ul>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="overview.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">How CONTEXA Works</span>
-            </a>
-            <a href="decision-engine.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">Decision Engine: How a Decision Is Made</span>
-            </a>
-          </div>
+<h2 id="learning-sse">Learning and live notifications</h2>
+<p>This covers how decisions feed learning, and how a user receives their own decisions live.</p>
+<ul>
+  <li><strong>Learning:</strong> the behavioral baseline (the pattern of working hours, devices and networks learned for each user) learns from allow decisions: in enforce mode the ones actually applied, in shadow mode the ones kept in shadow mode's own memory. A request that was stopped in enforce mode is learned as well, with half the weight, once the user passes the MFA or an administrator releases the block. The learning service (<code>SecurityLearningService</code>) hands them to baseline learning (<code>BaselineLearningService</code>, an exponential moving average). Frequently used IP ranges are kept up to a fixed number, and when the number is exceeded the least used are pushed out first. The conditions are in <a href="decision-engine.html#learning">Decision Engine, "What is learned"</a>.</li>
+  <li><strong>Live notifications (SSE):</strong> subscribing to <code>GET /contexa/admin/api/aiam/sse/zero-trust/subscribe</code> gives the signed-in user <strong>their own</strong> decision, analysis progress and error notifications (<code>ZeroTrustSsePublisher</code>). It is not a channel that sends every decision to administrators.</li>
+  <li><strong>Notice pages:</strong> <code>/contexa/zero-trust/blocked</code> · <code>/contexa/zero-trust/challenge-required</code> · <code>/contexa/zero-trust/analysis-pending</code> are the pages a user who got a decision sees.</li>
+</ul>

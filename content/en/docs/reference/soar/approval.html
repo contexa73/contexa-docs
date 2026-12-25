@@ -1,96 +1,80 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="index.html">SOAR Extension Points</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">Connecting Human Approval</span>
-          </nav>
+<h1>Connecting Human Approval (Implementing ApprovalService)</h1>
+  <p class="lead">For when you add your own flow that gets a person's approval before a response tool runs. It covers the methods you must fill in, where the OSS calls this service, the approval data types, notification hooks and the storage tables.</p>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-primary">contexa-core</span>
-              <span class="badge badge-secondary">Extension point · Enterprise</span>
-            </div>
-            <h1>Connecting Human Approval (Implementing ApprovalService)</h1>
-            <p class="lead">For when you add your own flow that gets a person's approval before a response tool runs. It covers the methods you must fill in, where the OSS calls this service, the approval data types, notification hooks and the storage tables.</p>
-          </div>
+<div class="note warn">
+  <strong>The OSS has no <code>ApprovalService</code> implementation.</strong> Creating approval requests, notifying approvers, and waiting for approval before resuming a response all need your own implementation or the enterprise SOAR module. Several default methods of the interface throw <code>UnsupportedOperationException</code>.
+</div>
 
-          <div class="callout callout-warning">
-            <strong>The OSS has no <code>ApprovalService</code> implementation.</strong> Creating approval requests, notifying approvers, and waiting for approval before resuming a response all need your own implementation or the enterprise SOAR module. Several default methods of the interface throw <code>UnsupportedOperationException</code>.
-          </div>
+<h2 id="oss-approval">The human approval that works in the OSS today: unblocking</h2>
+<p>The human approval that actually works in the OSS is not SOAR but <strong>an administrator unblocking a user</strong>. When an administrator releases a blocked user in the admin console, CONTEXA records and learns from that decision.</p>
+<ul>
+  <li>The user's behavioral baseline learns from the facts of the blocked request.</li>
+  <li>The administrator override is written to the audit log.</li>
+  <li>If the decision feedback and threat outcome channels of the CONTEXA SaaS connection are on, those results are sent (<a href="../core/saas.html">CONTEXA SaaS connection</a>, off by default).</li>
+</ul>
+<p>The block and unblock flows are in <a href="../identity/zero-trust-filters.html">Request-time enforcement</a> and <a href="../iam/admin.html">Admin console</a>.</p>
 
-          <h2 id="oss-approval">The human approval that works in the OSS today: unblocking</h2>
-          <p>The human approval that actually works in the OSS is not SOAR but <strong>an administrator unblocking a user</strong>. When an administrator releases a blocked user in the admin console, CONTEXA records and learns from that decision.</p>
-          <ul>
-            <li>The user's behavioral baseline learns from the facts of the blocked request.</li>
-            <li>The administrator override is written to the audit log.</li>
-            <li>If the decision feedback and threat outcome channels of the CONTEXA SaaS connection are on, those results are sent (<a href="../core/saas.html">CONTEXA SaaS connection</a>, off by default).</li>
-          </ul>
-          <p>The block and unblock flows are in <a href="../identity/zero-trust-filters.html">Request-time enforcement</a> and <a href="../iam/admin.html">Admin console</a>.</p>
+<h2 id="called-from">Where the OSS calls this service</h2>
+<figure class="dia">
+  <figcaption><strong>How Layer 2 requests approval</strong>This is the only place the OSS calls the service, and today the call is never reached.</figcaption>
+  <ol class="flow">
+    <li class="model"><small>Layer 2</small><b>A decision is made</b></li>
+    <li><small>Condition</small><b>The decision carries the "approval required" flag and an <code>ApprovalService</code> bean exists</b><span>The flag is set only on Layer 2's technical-failure fallback decision, which returns before this step. So in the OSS the next step is never reached.</span></li>
+    <li class="host"><small>Call</small><b><code>requestApproval(SoarContext, ApprovalRequestDetails)</code></b><span>Context: session reference (<code>sid-</code> and part of a hash, not the session ID itself), organization ID, creation time. Details: <code>actionName</code>=<code>SOAR_CRITICAL_RESPONSE</code>, <code>actionType</code>=<code>CRITICAL_RESPONSE</code>, <code>riskLevel</code>=<code>CRITICAL</code>, description (the model's recommendation, or a default sentence), <code>arguments</code>=<code>event:&lt;event ID&gt;</code>, parameters (threat category, action)</span></li>
+    <li><small>Then</small><b>The decision goes on without waiting for the result</b><span>The returned approval ID is not used. It is not a pause-and-resume design.</span></li>
+  </ol>
+</figure>
+<p>The bean is injected optionally (<code>@Autowired(required = false)</code>), so one <code>ApprovalService</code> bean in your application is what Layer 2 receives. In practice your service serves your own SOAR flow (<a href="index.html#build">SOAR extension points</a>) rather than this call.</p>
 
-          <h2 id="called-from">Where the OSS calls this service</h2>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>How Layer 2 requests approval</strong>This is the only place the OSS calls the service, and today the call is never reached.</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-node dg-model"><span class="dg-node-tag">Layer 2</span><span class="dg-node-title">A decision is made</span></li>
-              <li class="dg-node"><span class="dg-node-tag">Condition</span><span class="dg-node-title">The decision carries the "approval required" flag and an <code>ApprovalService</code> bean exists</span><span class="dg-node-desc">The flag is set only on Layer 2's technical-failure fallback decision, which returns before this step. So in the OSS the next step is never reached.</span></li>
-              <li class="dg-node dg-host"><span class="dg-node-tag">Call</span><span class="dg-node-title"><code>requestApproval(SoarContext, ApprovalRequestDetails)</code></span><span class="dg-node-desc">Context: session reference (<code>sid-</code> and part of a hash, not the session ID itself), organization ID, creation time. Details: <code>actionName</code>=<code>SOAR_CRITICAL_RESPONSE</code>, <code>actionType</code>=<code>CRITICAL_RESPONSE</code>, <code>riskLevel</code>=<code>CRITICAL</code>, description (the model's recommendation, or a default sentence), <code>arguments</code>=<code>event:&lt;event ID&gt;</code>, parameters (threat category, action)</span></li>
-              <li class="dg-node"><span class="dg-node-tag">Then</span><span class="dg-node-title">The decision goes on without waiting for the result</span><span class="dg-node-desc">The returned approval ID is not used. It is not a pause-and-resume design.</span></li>
-            </ol>
-          </figure>
-          <p>The bean is injected optionally (<code>@Autowired(required = false)</code>), so one <code>ApprovalService</code> bean in your application is what Layer 2 receives. In practice your service serves your own SOAR flow (<a href="index.html#build">SOAR extension points</a>) rather than this call.</p>
+<h2 id="checklist">Implementation checklist</h2>
+<p>Implement the five abstract methods. Many default methods throw, so override the ones you intend to use.</p>
+<table>
+  <thead><tr><th>Method</th><th>Kind</th><th>Default behavior</th></tr></thead>
+  <tbody>
+    <tr><td><code>String requestApproval(SoarContext, ApprovalRequestDetails)</code></td><td>Abstract</td><td>Creates an approval request and returns its approval ID</td></tr>
+    <tr><td><code>ApprovalStatus getApprovalStatus(String approvalId)</code></td><td>Abstract</td><td>The current status of the request</td></tr>
+    <tr><td><code>void handleApprovalResponse(String approvalId, boolean isApproved, String comment, String reviewer)</code></td><td>Abstract</td><td>Handles an approval or a rejection</td></tr>
+    <tr><td><code>Set&lt;String&gt; getPendingApprovalIds()</code></td><td>Abstract</td><td>IDs of the pending requests</td></tr>
+    <tr><td><code>int getPendingCount()</code></td><td>Abstract</td><td>Number of pending requests</td></tr>
+    <tr><td><code>handleApprovalResponse(..., Set&lt;String&gt; reviewerRoles)</code></td><td>Default</td><td>Drops the roles and calls the four-argument method</td></tr>
+    <tr><td><code>processApprovalResponse(requestId, approved, reviewer, comment)</code></td><td>Default</td><td>Calls <code>handleApprovalResponse</code> with the arguments reordered (a form with roles also exists)</td></tr>
+    <tr><td><code>processApproval(approvalId, approved, reason)</code></td><td>Default</td><td><code>handleApprovalResponse</code> with reviewer <code>"system"</code></td></tr>
+    <tr><td><code>approve(approvalId)</code>, <code>reject(approvalId)</code></td><td>Default</td><td><code>handleApprovalResponse</code> with comment <code>"Approved"</code> or <code>"Rejected"</code> and reviewer <code>"system"</code></td></tr>
+    <tr><td><code>getPendingApprovals()</code></td><td>Default</td><td>Empty list</td></tr>
+    <tr><td><code>getApprovalRequest(approvalId)</code></td><td>Default</td><td><code>null</code></td></tr>
+    <tr><td><code>CompletableFuture&lt;Boolean&gt; requestApproval(ApprovalRequest)</code></td><td>Default</td><td><code>UnsupportedOperationException</code></td></tr>
+    <tr><td><code>waitForApprovalSync(ApprovalRequest)</code></td><td>Default</td><td><code>UnsupportedOperationException</code>. No OSS code calls it</td></tr>
+    <tr><td><code>saveApprovalRequest(ApprovalRequest)</code>, <code>sendApprovalNotification(ApprovalRequest)</code></td><td>Default</td><td><code>UnsupportedOperationException</code></td></tr>
+    <tr><td><code>submitApprovalRequest(ApprovalRequest)</code></td><td>Default</td><td>Saves, then notifies. Throws unless you override the two methods above</td></tr>
+    <tr><td><code>cancelApproval</code>, <code>reassignApproval</code>, <code>reopenApproval</code>, <code>bulkHandleApprovals</code></td><td>Default</td><td><code>UnsupportedOperationException</code></td></tr>
+  </tbody>
+</table>
 
-          <h2 id="checklist">Implementation checklist</h2>
-          <p>Implement the five abstract methods. Many default methods throw, so override the ones you intend to use.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Method</th><th>Kind</th><th>Default behavior</th></tr></thead>
-            <tbody>
-              <tr><td><code>String requestApproval(SoarContext, ApprovalRequestDetails)</code></td><td>Abstract</td><td>Creates an approval request and returns its approval ID</td></tr>
-              <tr><td><code>ApprovalStatus getApprovalStatus(String approvalId)</code></td><td>Abstract</td><td>The current status of the request</td></tr>
-              <tr><td><code>void handleApprovalResponse(String approvalId, boolean isApproved, String comment, String reviewer)</code></td><td>Abstract</td><td>Handles an approval or a rejection</td></tr>
-              <tr><td><code>Set&lt;String&gt; getPendingApprovalIds()</code></td><td>Abstract</td><td>IDs of the pending requests</td></tr>
-              <tr><td><code>int getPendingCount()</code></td><td>Abstract</td><td>Number of pending requests</td></tr>
-              <tr><td><code>handleApprovalResponse(..., Set&lt;String&gt; reviewerRoles)</code></td><td>Default</td><td>Drops the roles and calls the four-argument method</td></tr>
-              <tr><td><code>processApprovalResponse(requestId, approved, reviewer, comment)</code></td><td>Default</td><td>Calls <code>handleApprovalResponse</code> with the arguments reordered (a form with roles also exists)</td></tr>
-              <tr><td><code>processApproval(approvalId, approved, reason)</code></td><td>Default</td><td><code>handleApprovalResponse</code> with reviewer <code>"system"</code></td></tr>
-              <tr><td><code>approve(approvalId)</code>, <code>reject(approvalId)</code></td><td>Default</td><td><code>handleApprovalResponse</code> with comment <code>"Approved"</code> or <code>"Rejected"</code> and reviewer <code>"system"</code></td></tr>
-              <tr><td><code>getPendingApprovals()</code></td><td>Default</td><td>Empty list</td></tr>
-              <tr><td><code>getApprovalRequest(approvalId)</code></td><td>Default</td><td><code>null</code></td></tr>
-              <tr><td><code>CompletableFuture&lt;Boolean&gt; requestApproval(ApprovalRequest)</code></td><td>Default</td><td><code>UnsupportedOperationException</code></td></tr>
-              <tr><td><code>waitForApprovalSync(ApprovalRequest)</code></td><td>Default</td><td><code>UnsupportedOperationException</code>. No OSS code calls it</td></tr>
-              <tr><td><code>saveApprovalRequest(ApprovalRequest)</code>, <code>sendApprovalNotification(ApprovalRequest)</code></td><td>Default</td><td><code>UnsupportedOperationException</code></td></tr>
-              <tr><td><code>submitApprovalRequest(ApprovalRequest)</code></td><td>Default</td><td>Saves, then notifies. Throws unless you override the two methods above</td></tr>
-              <tr><td><code>cancelApproval</code>, <code>reassignApproval</code>, <code>reopenApproval</code>, <code>bulkHandleApprovals</code></td><td>Default</td><td><code>UnsupportedOperationException</code></td></tr>
-            </tbody>
-          </table></div>
-
-          <h2 id="data">Approval data</h2>
-          <h3 id="approval-request"><code>ApprovalRequest</code></h3>
-          <p>A serializable value object in <code>io.contexa.contexacore.domain</code>. Main fields:</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
-            <tbody>
-              <tr><td><code>requestId</code></td><td>Request ID. Made by <code>create(...)</code>: <code>APR-&lt;current millis&gt;</code> (for example <code>APR-1709942400000</code>)</td></tr>
-              <tr><td><code>sessionId</code>, <code>incidentId</code>, <code>organizationId</code></td><td>Session, incident, organization</td></tr>
-              <tr><td><code>toolName</code>, <code>actionType</code>, <code>parameters</code>, <code>reason</code>, <code>potentialImpact</code></td><td>What is to be done and why</td></tr>
-              <tr><td><code>approvalType</code>, <code>status</code></td><td>Approval type and status (table below)</td></tr>
-              <tr><td><code>requestedAt</code>, <code>requestedBy</code>, <code>approvedAt</code>, <code>approvedBy</code>, <code>rejectionReason</code></td><td>Request and handling record</td></tr>
-              <tr><td><code>requiredRoles</code></td><td>Roles that may approve</td></tr>
-              <tr><td><code>requiredApprovers</code></td><td>Number of approvers needed. No OSS code reads this value</td></tr>
-              <tr><td><code>approvalTimeout</code></td><td>Approval time limit (minutes). The same value as <code>getTimeoutMinutes()</code> and the builder's <code>timeoutMinutes(...)</code></td></tr>
-              <tr><td><code>metadata</code></td><td>Other values (the builder's <code>toolDescription</code> and <code>riskAssessment</code> go here)</td></tr>
-            </tbody>
-          </table></div>
-          <p>The methods that change the status do not check the current status; they only set values.</p>
-          <ul>
-            <li><code>approve(approver)</code>: <code>APPROVED</code>, records who and when. <code>reject(approver, reason)</code>: <code>REJECTED</code> with the reason.</li>
-            <li><code>expire()</code>, <code>cancel()</code>: <code>EXPIRED</code>, <code>CANCELLED</code>, <strong>even when the request is not pending</strong>.</li>
-            <li><code>addApproval(approver, name, role, comments)</code>: stores neither name, role nor comments and becomes <code>APPROVED</code> <strong>on the first call</strong>. It does not count several approvers' approvals; count multi-approval in your implementation.</li>
-            <li><code>isAutoApprovable()</code>: true when the approval type is <code>AUTO</code>.</li>
-          </ul>
-          <pre><code class="language-java">// Static factory: requestId = "APR-&lt;millis&gt;", status = PENDING, requestedAt = now
+<h2 id="data">Approval data</h2>
+<h3 id="approval-request"><code>ApprovalRequest</code></h3>
+<p>A serializable value object in <code>io.contexa.contexacore.domain</code>. Main fields:</p>
+<table>
+  <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>requestId</code></td><td>Request ID. Made by <code>create(...)</code>: <code>APR-&lt;current millis&gt;</code> (for example <code>APR-1709942400000</code>)</td></tr>
+    <tr><td><code>sessionId</code>, <code>incidentId</code>, <code>organizationId</code></td><td>Session, incident, organization</td></tr>
+    <tr><td><code>toolName</code>, <code>actionType</code>, <code>parameters</code>, <code>reason</code>, <code>potentialImpact</code></td><td>What is to be done and why</td></tr>
+    <tr><td><code>approvalType</code>, <code>status</code></td><td>Approval type and status (table below)</td></tr>
+    <tr><td><code>requestedAt</code>, <code>requestedBy</code>, <code>approvedAt</code>, <code>approvedBy</code>, <code>rejectionReason</code></td><td>Request and handling record</td></tr>
+    <tr><td><code>requiredRoles</code></td><td>Roles that may approve</td></tr>
+    <tr><td><code>requiredApprovers</code></td><td>Number of approvers needed. No OSS code reads this value</td></tr>
+    <tr><td><code>approvalTimeout</code></td><td>Approval time limit (minutes). The same value as <code>getTimeoutMinutes()</code> and the builder's <code>timeoutMinutes(...)</code></td></tr>
+    <tr><td><code>metadata</code></td><td>Other values (the builder's <code>toolDescription</code> and <code>riskAssessment</code> go here)</td></tr>
+  </tbody>
+</table>
+<p>The methods that change the status do not check the current status; they only set values.</p>
+<ul>
+  <li><code>approve(approver)</code>: <code>APPROVED</code>, records who and when. <code>reject(approver, reason)</code>: <code>REJECTED</code> with the reason.</li>
+  <li><code>expire()</code>, <code>cancel()</code>: <code>EXPIRED</code>, <code>CANCELLED</code>, <strong>even when the request is not pending</strong>.</li>
+  <li><code>addApproval(approver, name, role, comments)</code>: stores neither name, role nor comments and becomes <code>APPROVED</code> <strong>on the first call</strong>. It does not count several approvers' approvals; count multi-approval in your implementation.</li>
+  <li><code>isAutoApprovable()</code>: true when the approval type is <code>AUTO</code>.</li>
+</ul>
+<pre><code class="language-java">// Static factory: requestId = "APR-&lt;millis&gt;", status = PENDING, requestedAt = now
 ApprovalRequest request = ApprovalRequest.create(
         "session-123", "session_termination", Map.of("userId", "alice"), "Repeated unblock MFA failures");
 
@@ -107,19 +91,19 @@ ApprovalRequest built = ApprovalRequest.builder()
         .timeoutMinutes(30)
         .build();</code></pre>
 
-          <h3 id="approval-type">Approval type <code>ApprovalType</code> and status <code>ApprovalStatus</code></h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Enum</th><th>Values (descriptions in code)</th></tr></thead>
-            <tbody>
-              <tr><td><code>ApprovalRequest.ApprovalType</code></td><td><code>AUTO</code> (Auto Approval), <code>MANUAL</code> (Manual Approval Required), <code>SINGLE</code> (Single Approval), <code>MULTI</code> (Multi Approval Required), <code>UNANIMOUS</code> (Unanimous), <code>EMERGENCY</code> (Emergency Approval)</td></tr>
-              <tr><td><code>ApprovalRequest.ApprovalStatus</code></td><td><code>PENDING</code>, <code>APPROVED</code>, <code>REJECTED</code>, <code>EXPIRED</code>, <code>CANCELLED</code></td></tr>
-            </tbody>
-          </table></div>
-          <p>The OSS has no code that handles each type differently (multi or unanimous counting, an emergency procedure). Use the type as a marker your implementation uses to choose how to handle a request. Which type an <code>@SoarTool</code> approval requirement becomes is in <a href="soar-tool.html#approval-requirement">@SoarTool and Tool Approval Levels</a>.</p>
+<h3 id="approval-type">Approval type <code>ApprovalType</code> and status <code>ApprovalStatus</code></h3>
+<table>
+  <thead><tr><th>Enum</th><th>Values (descriptions in code)</th></tr></thead>
+  <tbody>
+    <tr><td><code>ApprovalRequest.ApprovalType</code></td><td><code>AUTO</code> (Auto Approval), <code>MANUAL</code> (Manual Approval Required), <code>SINGLE</code> (Single Approval), <code>MULTI</code> (Multi Approval Required), <code>UNANIMOUS</code> (Unanimous), <code>EMERGENCY</code> (Emergency Approval)</td></tr>
+    <tr><td><code>ApprovalRequest.ApprovalStatus</code></td><td><code>PENDING</code>, <code>APPROVED</code>, <code>REJECTED</code>, <code>EXPIRED</code>, <code>CANCELLED</code></td></tr>
+  </tbody>
+</table>
+<p>The OSS has no code that handles each type differently (multi or unanimous counting, an emergency procedure). Use the type as a marker your implementation uses to choose how to handle a request. Which type an <code>@SoarTool</code> approval requirement becomes is in <a href="soar-tool.html#approval-requirement">@SoarTool and Tool Approval Levels</a>.</p>
 
-          <h3 id="details"><code>ApprovalRequestDetails</code></h3>
-          <p>A serializable record (<code>io.contexa.contexacore.soar.approval</code>) passed to <code>requestApproval(SoarContext, ApprovalRequestDetails)</code>. Fields: <code>actionName</code>, <code>actionType</code>, <code>riskLevel</code>, <code>description</code>, <code>arguments</code> (a string), <code>parameters</code> (a map).</p>
-          <pre><code class="language-java">ApprovalRequestDetails details = new ApprovalRequestDetails(
+<h3 id="details"><code>ApprovalRequestDetails</code></h3>
+<p>A serializable record (<code>io.contexa.contexacore.soar.approval</code>) passed to <code>requestApproval(SoarContext, ApprovalRequestDetails)</code>. Fields: <code>actionName</code>, <code>actionType</code>, <code>riskLevel</code>, <code>description</code>, <code>arguments</code> (a string), <code>parameters</code> (a map).</p>
+<pre><code class="language-java">ApprovalRequestDetails details = new ApprovalRequestDetails(
         "session_termination",            // actionName
         "CONTAINMENT",                    // actionType
         "HIGH",                           // riskLevel
@@ -129,20 +113,20 @@ ApprovalRequest built = ApprovalRequest.builder()
 
 String approvalId = approvalService.requestApproval(soarContext, details);   // the bean you implemented</code></pre>
 
-          <h2 id="notifier">Receiving notices: <code>SoarApprovalNotifier</code></h2>
-          <p>An interface in <code>io.contexa.contexacore.autonomous.notification</code> with two methods: <code>receiveApprovalNotification(String message)</code> and <code>sendApprovalReminder(String approvalId)</code>. The OSS has no implementation.</p>
-          <ul>
-            <li>In distributed mode (<code>contexa.infrastructure.mode=distributed</code>), when the Redis configuration is on (with the Redisson library and a Redis connection) and this bean exists, messages on the Redis channel <code>soar:approval:requests</code> go to <code>receiveApprovalNotification</code>. When the application has a name (<code>contexa.namespace</code>, or <code>spring.application.name</code>), the channel is <code>ctxa:&lt;name&gt;:soar:approval:requests</code>, so publish to that name.</li>
-            <li>No OSS code sends to this channel. The sender (publishing when an approval request is made) and mail or messenger notices are yours to write.</li>
-            <li>No OSS code calls <code>sendApprovalReminder</code> either.</li>
-          </ul>
+<h2 id="notifier">Receiving notices: <code>SoarApprovalNotifier</code></h2>
+<p>An interface in <code>io.contexa.contexacore.autonomous.notification</code> with two methods: <code>receiveApprovalNotification(String message)</code> and <code>sendApprovalReminder(String approvalId)</code>. The OSS has no implementation.</p>
+<ul>
+  <li>In distributed mode (<code>contexa.infrastructure.mode=distributed</code>), when the Redis configuration is on (with the Redisson library and a Redis connection) and this bean exists, messages on the Redis channel <code>soar:approval:requests</code> go to <code>receiveApprovalNotification</code>. When the application has a name (<code>contexa.namespace</code>, or <code>spring.application.name</code>), the channel is <code>ctxa:&lt;name&gt;:soar:approval:requests</code>, so publish to that name.</li>
+  <li>No OSS code sends to this channel. The sender (publishing when an approval request is made) and mail or messenger notices are yours to write.</li>
+  <li>No OSS code calls <code>sendApprovalReminder</code> either.</li>
+</ul>
 
-          <h2 id="storage">Storage</h2>
-          <p>The OSS schema creates 6 approval tables (<code>ctxa_soar_approval_policies</code>, <code>ctxa_soar_approval_requests</code>, <code>ctxa_soar_approval_steps</code>, <code>ctxa_soar_approval_assignments</code>, <code>ctxa_soar_approval_votes</code>, <code>ctxa_approval_notifications</code>) and includes entities (<code>ApprovalPolicyEntity</code>, <code>SoarApprovalRequest</code>, <code>SoarApprovalStep</code>, <code>SoarApprovalAssignment</code>, <code>SoarApprovalVote</code>, <code>ApprovalNotification</code>) and repositories. But no OSS code writes or reads these tables (the repositories are registered as beans, and nothing uses them). To keep approval records in the database, inject the repositories in your implementation.</p>
+<h2 id="storage">Storage</h2>
+<p>The OSS schema creates 6 approval tables (<code>ctxa_soar_approval_policies</code>, <code>ctxa_soar_approval_requests</code>, <code>ctxa_soar_approval_steps</code>, <code>ctxa_soar_approval_assignments</code>, <code>ctxa_soar_approval_votes</code>, <code>ctxa_approval_notifications</code>) and includes entities (<code>ApprovalPolicyEntity</code>, <code>SoarApprovalRequest</code>, <code>SoarApprovalStep</code>, <code>SoarApprovalAssignment</code>, <code>SoarApprovalVote</code>, <code>ApprovalNotification</code>) and repositories. But no OSS code writes or reads these tables (the repositories are registered as beans, and nothing uses them). To keep approval records in the database, inject the repositories in your implementation.</p>
 
-          <h2 id="example">A minimal implementation</h2>
-          <p>The smallest implementation, keeping approval requests in memory. A real one adds storage (database) and approver notices.</p>
-          <pre><code class="language-java">import io.contexa.contexacore.domain.ApprovalRequest;
+<h2 id="example">A minimal implementation</h2>
+<p>The smallest implementation, keeping approval requests in memory. A real one adds storage (database) and approver notices.</p>
+<pre><code class="language-java">import io.contexa.contexacore.domain.ApprovalRequest;
 import io.contexa.contexacore.domain.SoarContext;
 import io.contexa.contexacore.soar.approval.ApprovalRequestDetails;
 import io.contexa.contexacore.soar.approval.ApprovalService;
@@ -212,14 +196,3 @@ public class InMemoryApprovalService implements ApprovalService {
         return requests.get(approvalId);
     }
 }</code></pre>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="index.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">SOAR Extension Points: What the OSS Has and What You Build</span>
-            </a>
-            <a href="soar-tool.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">@SoarTool and Tool Approval Levels</span>
-            </a>
-          </div>
