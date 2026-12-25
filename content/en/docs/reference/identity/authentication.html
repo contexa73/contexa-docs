@@ -291,7 +291,8 @@ Authorization: Bearer &lt;accessToken&gt;</code></pre>
 <thead><tr><th>Flow</th><th>How the handler is called</th></tr></thead>
 <tbody>
 <tr><td>Form in the session state</td><td>The given handler is attached directly. It is responsible for the whole response.</td></tr>
-<tr><td>Form in the token state, REST</td><td>From the release after 0.3.0, <code>successHandler</code> is called after the tokens are issued, and <code>failureHandler</code> before CONTEXA's own processing. CONTEXA writes the response only if the handler did not.</td></tr>
+<tr><td>REST in the session state</td><td>From the release after 0.3.0, the handler is called before CONTEXA writes the response. CONTEXA writes it only if the handler did not. In 0.3.0 the handler is responsible for the whole response.</td></tr>
+<tr><td>Form and REST in the token state</td><td>From the release after 0.3.0, <code>successHandler</code> is called after the tokens are issued, and <code>failureHandler</code> before CONTEXA's own processing. CONTEXA writes the response only if the handler did not.</td></tr>
 <tr><td>One-time code</td><td>The automatic handler, when there is one, takes precedence. In the token state, the given handler is called first after the tokens are issued, and CONTEXA writes the response only if the handler did not.</td></tr>
 <tr><td>Passkey in the session state</td><td>The given handlers are not used. In the token state and for a passkey factor of MFA, they are called as for the other methods.</td></tr>
 <tr><td>MFA</td><td>The <code>successHandler</code> of the step that completes the login and the <code>failureHandler</code> of the step that fails are called. CONTEXA writes the response only if the handler did not.</td></tr>
@@ -299,6 +300,37 @@ Authorization: Bearer &lt;accessToken&gt;</code></pre>
 </table>
 <div class="note warn"><b>In 0.3.0, a handler in the token state prevents tokens from being issued</b><p>In 0.3.0, a handler given to a form or REST flow replaces CONTEXA's handler, so CONTEXA issues no token.</p></div>
 <p>In MFA, when the policy requires no factor, the handler given to the primary login is called. When it requires a factor, the handler given to the factor that completed the login is called. Each handler is called only for its own flow and step. See <a href="mfa.html#results">MFA result handling</a>.</p>
+<h3 id="handler-methods">Methods of a handler</h3>
+<p>A handler implements <code>PlatformAuthenticationSuccessHandler</code> or <code>PlatformAuthenticationFailureHandler</code>. Their methods, <code>onAuthenticationSuccess</code> and <code>onAuthenticationFailure</code>, each come in two forms.</p>
+<table>
+<thead><tr><th>Form</th><th>Flows that call it</th><th>What it receives</th></tr></thead>
+<tbody>
+<tr><td>Spring Security's form (three arguments)</td><td>Single flows in the session state</td><td>The <code>Authentication</code> on success, the <code>AuthenticationException</code> on failure</td></tr>
+<tr><td>CONTEXA's form (four arguments on success, six on failure)</td><td>Single flows in the token state, MFA</td><td>In addition, a <code>TokenTransportResult</code> with the tokens on success, and the <code>FailureType</code> with its details on failure</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Which form to implement:</strong> From the release after 0.3.0, one form is enough: every flow that calls the handler calls the method you implement. In 0.3.0, single form and REST flows call only Spring Security's form, and MFA calls only CONTEXA's form.</li>
+<li><strong>Sending the tokens:</strong> In the token state, a handler that writes the response must also send the tokens. Only CONTEXA's form receives them.</li>
+<li><strong>What counts as a response:</strong> From the release after 0.3.0, the handler has written the response when it sets a status code, a body, a redirect or an error. If it only adds headers or cookies, CONTEXA writes the response. In MFA with 0.3.0, call <code>response.flushBuffer()</code> after writing the body. Otherwise the JSON of CONTEXA is added after it.</li>
+</ul>
+<p><em class="since">Release after 0.3.0</em> The following handler adds the server time to the login response in the token state. It also sends the cookies from <code>getCookiesToSet()</code>, for configurations that send tokens in cookies.</p>
+<pre><code class="language-java">public class LoginSuccessHandler implements PlatformAuthenticationSuccessHandler {
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Override
+    public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response,
+                                        Authentication authentication, TokenTransportResult result) throws IOException {
+        if (result.getCookiesToSet() != null) {
+            result.getCookiesToSet().forEach(cookie -&gt; response.addHeader("Set-Cookie", cookie.toString()));
+        }
+        Map&lt;String, Object&gt; body = new HashMap&lt;&gt;(result.getBody());
+        body.put("serverTime", Instant.now().toString());
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write(objectMapper.writeValueAsString(body));
+    }
+}</code></pre>
 <h3 id="expired-password">Expired passwords</h3>
 <p>When the password matches but is past its validity period, the handling depends on the flow.</p>
 <table>
@@ -309,7 +341,7 @@ Authorization: Bearer &lt;accessToken&gt;</code></pre>
 <tr><td>One-time code, passkey</td><td>Not applicable, because no password is used.</td></tr>
 </tbody>
 </table>
-<p>The account name is stored in the session for the password change page.</p>
+<p>The account name is stored in the session for the password change page. If the <code>failureHandler</code> of a single flow writes the response, that response is sent and the user is not directed to the password change page.</p>
 <details class="more"><summary>List of default handlers<small>Classes per flow and authentication state</small></summary><div>
 <p>Single means a flow without MFA, MFA primary is the first login of MFA, and MFA second factor is the one-time code or passkey after it.</p>
 <table>
