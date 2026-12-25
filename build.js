@@ -3,7 +3,7 @@
  *
  * Input:  site.json (contents and order of the documents), templates/page.html, locale/ (interface texts),
  *         content/{en,ko}/ (the documents), assets/
- * Output: dist/en, dist/ko, dist/assets, sitemap.xml, robots.txt, llms.txt
+ * Output: dist/en, dist/ko, dist/assets, 404.html, sitemap.xml, robots.txt, llms.txt
  *
  * A document holds its own text only. The build adds what follows from the whole site: the contents on the left, the
  * headings on the right, the previous and next documents, the frame of code samples and the labels of table cells.
@@ -418,6 +418,13 @@ function llms(built) {
   ].join('\n');
 }
 
+// What is answered at an address without a document. The host sends the 404.html at the root, with status 404, for every
+// such address in either language; a Korean one goes on to the Korean page.
+function notFound() {
+  const korean = `<script>if (location.pathname.startsWith('/ko/')) location.replace('/ko/404');</script>`;
+  return readUtf8(path.join(DIST_DIR, 'en', '404.html')).replace('</head>', () => korean + '\n</head>');
+}
+
 // -- Build ----------------------------------------------------------------------------------------------------------
 
 function build() {
@@ -450,6 +457,7 @@ function build() {
   }
 
   writeFile(path.join(DIST_DIR, 'index.html'), rootIndex());
+  writeFile(path.join(DIST_DIR, '404.html'), notFound());
   writeFile(path.join(DIST_DIR, 'sitemap.xml'), sitemap());
   writeFile(path.join(DIST_DIR, 'robots.txt'), `User-agent: *\nAllow: /\nDisallow: /assets/search-*.json\nDisallow: /assets/settings-*.json\n\nSitemap: ${DOCS_BASE_URL}/sitemap.xml\n`);
   writeFile(path.join(DIST_DIR, 'indexnow-key.txt'), INDEXNOW_KEY);
