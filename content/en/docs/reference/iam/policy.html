@@ -1,154 +1,425 @@
 <h1>Policy Management</h1>
-  <p class="lead">This page shows how to create URL and method access policies in the admin console's Policy Center, how to approve drafts written by AI, and how to check what a saved policy decides for a request. Policies are stored in the CONTEXA database and are reloaded the moment you save them, so they apply from the next request.</p>
+<p class="lead">Write, approve and verify access policies for URLs and methods in the Policy Center of the admin console. Policies are stored in the CONTEXA database, and a saved policy applies from the next request without redeployment.</p>
+<figure><div class="gate"><div><small>Step 1</small><b>Write</b><small>Choose Quick, Manual or AI Mode</small></div><div><small>Step 2</small><b>Check and save</b><small>Expressions and conflicts are checked first</small></div><div><small>Step 3</small><b>Approve</b><small>Only for policies written by AI</small></div><div><small>Step 4</small><b>Verify</b><small>Simulator, impact analysis, audit records</small></div></div></figure>
+<p><a href="xacml.html">Authorization Overview</a> describes the basic terms, the combining algorithms and the decision when no policy matches. <a href="dynamic-authorization.html">URL Access Policies</a> describes how URL policies are applied to requests.</p>
 
-<div class="note">
-  <strong>Terms on this page.</strong> <strong>Policy Center</strong> is the set of admin console screens where you create and check policies. <strong>Quick Mode, Manual Mode and AI Mode</strong> are the three ways to create a policy. The <strong>simulator</strong> computes in advance what a policy will do to a real request, and <strong>impact analysis</strong> finds the users whose access changes because of a policy. A <strong>conflict</strong> is a state in which policies with opposite effects have overlapping targets. A <strong>reload</strong> clears the policy cache and reads the policies again. Basic terms such as policy, target, condition, effect and combining algorithm are explained in <a href="xacml.html">Authorization Overview</a>.
-</div>
-
-<h2 id="overview">Overview</h2>
-<p>A policy has four parts: <strong>where</strong> (targets), <strong>under which condition</strong> (conditions), <strong>allow or deny</strong> (effect), and <strong>which policy is looked at first</strong> (priority). For example, "for <code>/api/v1/invoices/**</code>, if the user has <code>ROLE_FINANCE</code>, allow, priority 100" is one policy.</p>
+<h2 id="overview">How a policy takes effect</h2>
+<p>A saved policy is loaded again at once and is evaluated from the next request. For example, the rule "allow users with <code>ROLE_FINANCE</code> on <code>/api/v1/invoices/**</code>, priority 100" is one policy.</p>
 <figure class="dia">
-  <figcaption><strong>From a saved policy to enforcement</strong>Saving reloads the policies at once, so they apply from the next request. Nothing is rebuilt.</figcaption>
-  <ol class="flow">
-    <li class="host"><small>Administrator</small><b>Write it in Policy Center</b><span>Quick Mode · Manual Mode · AI Mode</span></li>
-    <li class="contexa"><small>Before saving</small><b>Expression safety and conflict checks</b><span>A forbidden expression, one with an unknown function or an unreadable value, or a severe conflict is not saved</span></li>
-    <li class="store"><small>Store</small><b>Saved to the CONTEXA database</b><span>With a version record and an audit record</span></li>
-    <li class="contexa"><small>Reload</small><b>Clear the policy cache and read again</b><span>In distributed mode the other instances are told as well</span></li>
-    <li class="request"><small>Request</small><b>URL requests and method calls are evaluated</b><span>The conditions of the policies whose targets match are evaluated and combined</span></li>
-  </ol>
+<figcaption><strong>From writing to evaluation</strong>The application is not rebuilt or restarted.</figcaption>
+<ol class="flow">
+<li class="host"><b>Write in Policy Center</b><span>Quick Mode, Manual Mode, AI Mode</span></li>
+<li class="contexa"><b>Expression check and conflict check</b><span>A policy with a forbidden expression or a severe conflict is not saved.</span></li>
+<li class="store"><b>Save to the database</b><span>A version record and an audit record are saved with it.</span></li>
+<li class="contexa"><b>Reload the policies</b><span>The policy cache is cleared and read again. In distributed mode, the other instances are notified.</span></li>
+<li class="request"><b>Evaluate URL requests and method calls</b><span>The conditions of the policies whose targets match are evaluated, and the results are combined.</span></li>
+</ol>
 </figure>
-<div class="note warn">
-  <strong>URL policies are evaluated only when the request passes the dynamic authorization manager.</strong> With <code>@EnableAISecurity(mode = SecurityMode.FULL)</code>, the security chain CONTEXA builds sends every request to <code>CustomDynamicAuthorizationManager</code>. On your application's paths (requests a chain of your application takes, or no chain takes) CONTEXA applies the named policies with the same manager from the URL policy filter behind your chain, in all four combinations, so URL policies are evaluated in the default SANDBOX without connecting anything. Having your own chain call it, for example <code>.anyRequest().access(customDynamicAuthorizationManager)</code>, is optional (<a href="end-to-end-workflow.html#prepare">Preparation</a>). <code>@Protectable</code> method policies are evaluated in either mode, whenever the method is called.
-</div>
+<p>URL policies apply in both security modes, and the default configuration does not change the security chain of the application. Connecting <code>CustomDynamicAuthorizationManager</code> directly to the application's chain is optional (<a href="dynamic-authorization.html#enable">How policies are applied</a>). Method policies are evaluated when a <code>@Protectable</code> method is called.</p>
 
-<h2 id="structure">What a policy is made of</h2>
+<h2 id="create">Ways to write a policy</h2>
+<p>In the admin console, open Policy &gt; Policy Center (<code>/contexa/admin/policy-center</code>) and select the "Policy Creation" tab. The tab contains the resource list and three authoring modes. The <a href="resource-scanner.html">Resource Scanner</a> registers the resources in the list.</p>
 <table>
-  <thead><tr><th>Part</th><th>Meaning</th><th>Values and rules</th></tr></thead>
-  <tbody>
-    <tr><td>Name <code>name</code></td><td>The policy name</td><td>Required, unique among policies</td></tr>
-    <tr><td>Description <code>description</code></td><td>Free text</td><td>Optional</td></tr>
-    <tr><td>Effect <code>effect</code></td><td>Allow or deny when the condition holds</td><td><code>ALLOW</code> · <code>DENY</code>, required</td></tr>
-    <tr><td>Priority <code>priority</code></td><td>Evaluation order. Lower numbers go first</td><td>100 for Quick Mode, AI Mode and batch creation, 500 for automatic role policies</td></tr>
-    <tr><td>Targets <code>targets</code></td><td>Where the policy applies</td><td>Type (<code>URL</code> · <code>METHOD</code>), identifier, HTTP method, order (<code>targetOrder</code>), source (<code>RESOURCE</code> · <code>MANUAL</code>). At least one in Manual Mode</td></tr>
-    <tr><td>Rules <code>rules</code></td><td>A description and a group of conditions</td><td>Rules have no effect and no order; effect and priority belong to the policy</td></tr>
-    <tr><td>Condition</td><td>One SpEL expression</td><td>Expression, phase (<code>PRE_AUTHORIZE</code> · <code>POST_AUTHORIZE</code> · <code>PROTECTABLE</code>), description. The phase is stored, but the evaluation code does not read it today</td></tr>
-    <tr><td>Source <code>source</code></td><td>Who made it</td><td><code>MANUAL</code> (default) · <code>AI_GENERATED</code> · <code>AI_EVOLVED</code> · <code>IMPORTED</code></td></tr>
-    <tr><td>Approval status <code>approvalStatus</code></td><td>Whether it may be evaluated</td><td><code>PENDING</code> · <code>APPROVED</code> · <code>REJECTED</code> · <code>NOT_REQUIRED</code> (<a href="#approval">Approving AI drafts</a>)</td></tr>
-    <tr><td>Active <code>isActive</code></td><td>Whether it takes part in evaluation</td><td>Always active when created; a rejection makes it inactive</td></tr>
-    <tr><td>Readable description <code>friendlyDescription</code></td><td>The conditions in words</td><td>Filled in when saved (<a href="#on-save">What saving does</a>)</td></tr>
-    <tr><td>AI fields <code>confidenceScore</code> · <code>aiModel</code> · <code>reasoning</code></td><td>Confidence, model and reasoning of an AI draft</td><td>When a draft of the API where the model writes the whole draft (<code>/generate</code>) is saved. From the release after 0.3.0, AI Mode saves the request (<code>sourceRequest</code>) instead</td></tr>
-    <tr><td>Approval record <code>approvedBy</code> · <code>approvedAt</code></td><td>Who approved or rejected it, and when</td><td>Filled in on approval or rejection</td></tr>
-    <tr><td>Times <code>createdAt</code> · <code>updatedAt</code></td><td>Created and updated</td><td>Automatic</td></tr>
-    <tr><td>Change reason <code>changeReason</code></td><td>Why this change was made</td><td>Only in the input (<code>PolicyDto</code>); kept in the version record</td></tr>
-  </tbody>
+<thead><tr><th>Mode</th><th>Suitable for</th><th>Where to start</th><th>Resulting policy</th></tr></thead>
+<tbody>
+<tr><td><a href="#quick">Quick Mode</a></td><td>Assigning roles and permissions to resources</td><td>Select "Create Permission &amp; Policy" on a resource and then "Quick Mode", or enter a target with "Configure Resource Permissions"</td><td>Priority 100, source <code>MANUAL</code>, effective at once</td></tr>
+<tr><td><a href="#manual">Manual Mode</a></td><td>Writing targets, rules and conditions by hand</td><td>Select a resource or enter a target, and then select the "Manual Mode" card</td><td>As entered, source <code>MANUAL</code>, effective at once</td></tr>
+<tr><td><a href="#ai">AI Mode</a></td><td>Creating a draft from a requirement in plain language</td><td>Select a resource or enter a target, and then select the "AI Mode" card. For one resource, "AI Policy Wizard" is also available</td><td>Source <code>AI_GENERATED</code>, <strong>effective after approval</strong></td></tr>
+</tbody>
 </table>
-<p>URL targets are matched with Spring path patterns (<code>/api/**</code>, <code>/api/v1/invoices/{id}</code>). A target without an HTTP method, or with <code>ANY</code> or <code>ALL</code>, matches every method; choosing <code>ALL</code> on screen stores no method. Path variables can be used in conditions, for example <code>#id</code>. From the release after 0.3.0, a target for <code>GET</code> covers <code>HEAD</code> requests as well (in 0.3.0 it does not), and a URL that does not start with <code>/</code> or cannot be read as a path pattern, or an HTTP method that does not exist, is refused on save. 0.3.0 saves such a target, and the policies then cannot be read again, nor at the next start of the application.</p>
-<p>A method target identifier looks like <code>package.Class.method(SimpleParameterTypes)</code>, for example <code>com.example.docs.DocumentService.getDocument(Long)</code>. It is the same identifier the <a href="resource-scanner.html#method-resources">Resource Scanner</a> produces.</p>
 
-<h3 id="combining">How conditions are combined</h3>
-<p>When a policy has several conditions, CONTEXA joins them into one expression. URL policies and method policies join them differently.</p>
+<h3 id="quick">Quick Mode</h3>
+<p>Select one or more roles, or one expression permission, and the condition is written automatically.</p>
 <figure class="dia">
-  <figcaption><strong>URL policies use OR, method policies use AND</strong>All conditions of the policy are joined at once, however many rules hold them.</figcaption>
-  <div class="compare">
-    <div class="request"><b>URL policy</b><ul><li>All conditions are joined with <strong>OR</strong>; one true condition is enough</li><li>A bare authority name (an upper-case name such as <code>ROLE_ADMIN</code>) is read as <code>hasAuthority('ROLE_ADMIN')</code></li><li>No condition means <code>permitAll</code> (always true)</li><li><code>hasPermission(...)</code> is removed. If nothing is left, an ALLOW policy becomes <code>denyAll</code> and a DENY policy <code>permitAll</code></li></ul></div>
-    <div class="host"><b>Method policy (<code>@Protectable</code>)</b><ul><li>All conditions are joined with <strong>AND</strong>; all must be true</li><li>No condition means always true</li><li><code>hasPermission(...)</code> is evaluated as written; with <code>@Protectable(ownerField)</code> the owner is checked as well</li></ul></div>
-  </div>
+<figcaption><strong>Quick Mode in four steps</strong>When an expression permission is selected, roles and permissions cannot be selected.</figcaption>
+<ol class="flow num">
+<li><b>Select Role</b><span>Select one or more roles from the list.</span></li>
+<li><b>Select Permission</b><span>Select CRUD permissions (<code>READ</code>, <code>WRITE</code>, <code>UPDATE</code>, <code>DELETE</code>). The one that corresponds to the HTTP method of the resource is already selected. Alternatively, select one item from "Expression Permissions", which are saved SpEL expressions.</span></li>
+<li><b>Policy Settings</b><span>Enter the name, description and effect (<code>ALLOW</code>, <code>DENY</code>). An empty name is filled in automatically.</span></li>
+<li><b>Create</b><span>Select "Create Policy" to save.</span></li>
+</ol>
+</figure>
+<p>For example, two roles and the CRUD permission <code>READ</code> result in the following condition. Roles, CRUD permissions and permissions you created are each joined with <code>or</code>, and the three groups are joined with <code>and</code>.</p>
+<pre><code class="language-text">(hasAuthority('ROLE_ADMIN') or hasAuthority('ROLE_FINANCE')) and (hasAuthority('READ'))</code></pre>
+<ul>
+<li><strong>Target:</strong> the path and HTTP method of the selected resource. A resource with several HTTP methods uses <code>ANY</code>. For a target entered with "Configure Resource Permissions", the HTTP method can be selected; without a selection it is <code>ANY</code>.</li>
+<li><strong>Subject:</strong> only roles can be selected, not groups. Quick Mode does not create permissions or attach permissions to roles. Use the <a href="admin.html#access-center">Access Center</a> to give roles and CRUD permissions to users and groups.</li>
+<li><strong>Groups and accounts without the permission</strong> <em class="since">After 0.3.0</em><strong>:</strong> the policy denies a group or an account that has a selected role without the selected CRUD permissions. The screen shows such groups and accounts before saving.</li>
+</ul>
+<details class="more"><summary>Details of Quick Mode<small>Automatically created permissions, expression permissions, automatic policy warning, screen API</small></summary><div>
+<ul>
+<li><strong>Automatically created permissions:</strong> the permission created when a resource is defined (<code>URL_…</code>, <code>METHOD_…</code>) only determines the target of the policy. It is not part of the condition.</li>
+<li><strong>Source of the target:</strong> a target entered with "Configure Resource Permissions" has the source <code>MANUAL</code>.</li>
+<li><strong>Policies created with an expression permission:</strong> from the release after 0.3.0, they also apply to the selected resource. In 0.3.0 they apply only to a target entered by hand.</li>
+<li><strong>Existing automatic policy of a role:</strong> if a selected role already has an automatic policy (<code>AUTO_POLICY_FOR_&lt;role name&gt;</code>), the policy is created and a warning is returned with it (<a href="#role-sync">Automatic role synchronization</a>).</li>
+<li><strong>Screen API:</strong> <code>POST /contexa/admin/policy-center/api/quick-create</code> creates the policy. <code>POST /contexa/admin/policy-center/api/validate-quick</code> runs the checks before saving. <code>GET /contexa/admin/policy-center/api/role-gaps</code> returns the groups and accounts without the permission.</li>
+</ul>
+</div></details>
+
+<h3 id="manual">Manual Mode</h3>
+<p>Enter the targets and conditions by hand. Manual Mode has no step for selecting or recommending condition templates.</p>
+<ol>
+<li><strong>Basic information:</strong> enter the policy name (unique), description, effect and priority. Lower priority numbers are evaluated first.</li>
+<li><strong>Targets:</strong> enter the type (<code>URL</code>, <code>METHOD</code>), the identifier and the HTTP method. Several targets can be added. From the release after 0.3.0, the path and HTTP method of a resource selected first are already entered.</li>
+<li><strong>Rules and conditions:</strong> enter a rule description, a SpEL expression and a phase ("Pre-Authorize (Pre)", "Post-Authorize (Post)"). See <a href="#conditions">Writing conditions</a>.</li>
+<li><strong>Save:</strong> select "Save Policy", and the Policy List tab opens. From the release after 0.3.0, a refused policy returns to the form with the reason and the entered values. In 0.3.0 the Policy List tab opens with the reason, and the entered values are lost.</li>
+</ol>
+<details class="more"><summary>Check before saving, and <code>notes</code><small>Finding policies that can be saved but behave differently than intended</small></summary><div>
+<p>The policy is saved with <code>POST /contexa/admin/policy-center/create-policy</code>. Before saving, <code>POST /contexa/admin/policy-center/api/validate</code> returns the result of the expression check, conflicts and duplicates. From the release after 0.3.0, <code>notes</code> in the response also lists the following.</p>
+<ul>
+<li>A URL that is allowed for everyone because there is no condition</li>
+<li>A method to which no policy applies because it has no <code>@Protectable</code></li>
+<li><code>hasPermission</code> that is removed from a URL policy</li>
+<li><code>hasIpAddress</code> and <code>httpMethod</code>, which are not available in a method policy</li>
+<li>A phase set to after the method runs</li>
+<li>An authority written by its name alone in a method policy</li>
+</ul>
+</div></details>
+
+<h3 id="ai">AI Mode</h3>
+<p>AI Mode creates a policy draft from a requirement. The draft is not evaluated until it is approved. An AI model connection is required (<a href="../../install/configuration/ai.html">AI Model Connection</a>). The following steps apply from the release after 0.3.0.</p>
+<ol>
+<li><strong>Enter the requirement:</strong> select "AI Policy Wizard" on a resource and describe who may use it and when. Example: "let the finance team read it during business hours only".</li>
+<li><strong>Check the interpretation:</strong> a table shows the roles and conditions that each expression of the requirement was interpreted as. Select the answer on the screen for expressions that are ambiguous or missing.</li>
+<li><strong>Check the expression and the result for each role:</strong> the screen shows the expression to be saved and whether each role passes now and after approval. The result is recalculated when the effect, a role or a condition is changed.</li>
+<li><strong>Save:</strong> the policy is saved with the source <code>AI_GENERATED</code> and the status pending (<code>PENDING</code>). It takes effect after <a href="#approval">approval</a>.</li>
+</ol>
+<ul>
+<li><strong>Role of the AI model:</strong> it only extracts the expressions for the users, limits and actions from the requirement. The server determines the roles, conditions and effect from these expressions. Lists of roles or policies are not sent to the AI model.</li>
+<li><strong>Not provided:</strong> AI Mode does not recommend conditions separately or apply them in one step.</li>
+<li><strong>Behavior in 0.3.0:</strong> the AI model writes the whole draft. The administrator corrects it on the card on the screen and saves it as pending.</li>
+</ul>
+<details class="more"><summary>Interpretation rules and screen API<small>Role search, unsupported requirements, accounts without the permission, stored information</small></summary><div>
+<ul>
+<li><strong>Roles and conditions:</strong> roles are found by the names and descriptions of the registered roles. Conditions are written only in fixed forms.</li>
+<li><strong>Requirements that a policy cannot express:</strong> for an item that cannot be written as a policy of the resource, such as an amount in a URL policy, the screen shows the reason and an alternative.</li>
+<li><strong>Scope of the result for each role:</strong> it is calculated with the permissions attached to the role. Groups and accounts that have the role without the permission for the selected action type are shown separately.</li>
+<li><strong>Interpretation API:</strong> <code>POST /contexa/admin/api/ai/policies/interpret</code>. It is called again with the answers selected on the screen.</li>
+<li><strong>Recalculation API:</strong> <code>POST /contexa/admin/api/ai/policies/interpret/preview</code>. It does not call the AI model.</li>
+<li><strong>Save API:</strong> <code>POST /contexa/admin/api/policies/build-from-business-rule</code>. The requirement is saved with the policy and shown in the validation window before approval.</li>
+<li><strong>API that generates the whole draft:</strong> <code>POST /contexa/admin/api/ai/policies/generate</code> and <code>/generate/stream</code> remain available, but the screen of the release after 0.3.0 does not use them.</li>
+</ul>
+</div></details>
+
+<h3 id="batch">Policies for several resources</h3>
+<p>Select several resources in the resource list and then Quick Mode, and one permission and one policy are created for each resource. The AI Policy Wizard supports one resource only.</p>
+<ul>
+<li><strong>Required selection:</strong> one or more roles, or one expression permission. In 0.3.0 only roles can be selected. When roles are selected, a resource without a CRUD permission is skipped.</li>
+<li><strong>Partial failure:</strong> each resource is checked before saving, and only the resources that fail are skipped. The result for each resource is <code>CREATED</code>, <code>SKIPPED</code> or <code>ERROR</code>.</li>
+</ul>
+<details class="more"><summary>Generated names and error handling<small>Name format, 200-character limit, deleted roles and permissions</small></summary><div>
+<ul>
+<li><strong>Generated policy:</strong> the condition is <code>(role or …) and (CRUD permission or …)</code>, and the priority is 100.</li>
+<li><strong>Name:</strong> the format is <code>&lt;EFFECT&gt;_&lt;ROLES&gt;_&lt;CRUD&gt;_&lt;PATH&gt;</code>, up to 200 characters.</li>
+<li><strong>Entered name and description:</strong> used from the release after 0.3.0. With several resources, the path is added to the name. A name cut at 200 characters ends with the resource number. 0.3.0 does not use the entered values.</li>
+<li><strong>Deleted roles and permissions:</strong> from the release after 0.3.0, no policy is created if a selected role no longer exists. A resource whose permission no longer exists is reported as <code>ERROR</code>.</li>
+<li><strong>Automatic policy notice:</strong> from the release after 0.3.0, the result window shows when a selected role already has an automatic policy (<code>warning</code>).</li>
+<li><strong>Screen API:</strong> <code>define-batch</code> creates the permissions of the resources, and <code>POST /contexa/admin/policy-center/api/batch-create</code> creates the policies.</li>
+</ul>
+</div></details>
+
+<h2 id="structure">Fields of a policy</h2>
+<p>An administrator enters the name, description, effect, priority, targets, rules and conditions. The other fields are recorded automatically when the policy is saved or approved.</p>
+<table>
+<thead><tr><th>Field</th><th>Meaning</th><th>Values and rules</th></tr></thead>
+<tbody>
+<tr><td>Name <code>name</code></td><td>Name of the policy</td><td>Required. It must be unique among policies.</td></tr>
+<tr><td>Description <code>description</code></td><td>Description written by the administrator</td><td>Optional</td></tr>
+<tr><td>Effect <code>effect</code></td><td>Result when the condition is true</td><td>Required. <code>ALLOW</code> or <code>DENY</code></td></tr>
+<tr><td>Priority <code>priority</code></td><td>Evaluation order. Lower numbers are evaluated first</td><td>100 for Quick Mode, AI Mode and batch creation, 500 for the automatic policies of roles</td></tr>
+<tr><td>Targets <code>targets</code></td><td>URLs or methods to which the policy applies</td><td>Type (<code>URL</code>, <code>METHOD</code>), identifier, HTTP method. Manual Mode requires at least one.</td></tr>
+<tr><td>Rules <code>rules</code></td><td>Group of a description and conditions</td><td>Effect and priority belong to the policy, not to a rule.</td></tr>
+<tr><td>Condition</td><td>One SpEL expression</td><td><a href="#conditions">Writing conditions</a></td></tr>
+</tbody>
+</table>
+<h3 id="targets">Format of targets</h3>
+<ul>
+<li><strong>URL target:</strong> a Spring path pattern (<code>/api/**</code>, <code>/api/v1/invoices/{id}</code>). A target without an HTTP method, or with <code>ANY</code> or <code>ALL</code>, matches every method. Path variables can be used in conditions, for example <code>#id</code>.</li>
+<li><strong>METHOD target:</strong> the format is <code>package.Class.method(SimpleParameterTypes)</code>. Example: <code>com.example.docs.DocumentService.getDocument(Long)</code>. It is the same identifier that the <a href="resource-scanner.html#method-resources">Resource Scanner</a> generates.</li>
+</ul>
+<div class="note warn"><b>In 0.3.0, do not save an invalid address</b><p>0.3.0 also saves an address that does not start with <code>/</code>, an address that cannot be parsed as a path pattern, and an HTTP method that does not exist. After that the policies cannot be loaded again, and they cannot be loaded at the next startup either. From the release after 0.3.0, such targets are refused on save.</p></div>
+<details class="more"><summary>Fields recorded automatically, and storage format<small>Source, approval status, active, AI information, times, phase, target order</small></summary><div>
+<table>
+<thead><tr><th>Field</th><th>Meaning</th><th>Values and rules</th></tr></thead>
+<tbody>
+<tr><td>Source <code>source</code></td><td>How the policy was written</td><td><code>MANUAL</code> (default), <code>AI_GENERATED</code>, <code>AI_EVOLVED</code>, <code>IMPORTED</code></td></tr>
+<tr><td>Approval status <code>approvalStatus</code></td><td>Whether the policy can be evaluated</td><td><code>PENDING</code>, <code>APPROVED</code>, <code>REJECTED</code>, <code>NOT_REQUIRED</code> (<a href="#approval">Approving AI drafts</a>)</td></tr>
+<tr><td>Active <code>isActive</code></td><td>Whether the policy takes part in evaluation</td><td>Always active when created. A rejection makes it inactive.</td></tr>
+<tr><td>Condition description <code>friendlyDescription</code></td><td>The conditions as sentences</td><td>Written automatically on save (<a href="#on-save">Processing order of a save</a>).</td></tr>
+<tr><td>AI information <code>confidenceScore</code>, <code>aiModel</code>, <code>reasoning</code></td><td>Confidence, model and reason of an AI draft</td><td>Recorded when a draft of the API that generates the whole draft (<code>/generate</code>) is saved. From the release after 0.3.0, AI Mode saves the requirement (<code>sourceRequest</code>) instead.</td></tr>
+<tr><td>Approval record <code>approvedBy</code>, <code>approvedAt</code></td><td>Administrator who approved or rejected the policy, and the time</td><td>Recorded on approval or rejection.</td></tr>
+<tr><td>Times <code>createdAt</code>, <code>updatedAt</code></td><td>Creation time and update time</td><td>Automatic</td></tr>
+<tr><td>Change reason <code>changeReason</code></td><td>Reason for the change</td><td>Only in the input (<code>PolicyDto</code>). It is saved in the version record.</td></tr>
+<tr><td>Phase and description of a condition</td><td><code>PRE_AUTHORIZE</code>, <code>POST_AUTHORIZE</code>, <code>PROTECTABLE</code></td><td>The phase is stored but is not currently used in evaluation.</td></tr>
+<tr><td>Order and source of a target</td><td><code>targetOrder</code>, <code>RESOURCE</code> or <code>MANUAL</code></td><td>The order is used to sort method policies.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Storage of <code>ALL</code>:</strong> when <code>ALL</code> is selected on the screen, the target is saved without an HTTP method.</li>
+<li><strong><code>GET</code> targets and <code>HEAD</code> requests:</strong> from the release after 0.3.0, a <code>GET</code> target also matches <code>HEAD</code> requests. In 0.3.0 it does not.</li>
+</ul>
+</div></details>
+
+<h3 id="combining">How several conditions are joined</h3>
+<p>Several conditions of one policy are joined into one expression. Regardless of the number of rules, URL policies use <code>or</code> and method policies use <code>and</code>.</p>
+<figure class="dia">
+<figcaption><strong>Result for the same two conditions</strong>Condition 1 is <code>hasAuthority('ROLE_ADMIN')</code>, and condition 2 is <code>#ai.isAllowed()</code>.</figcaption>
+<div class="compare">
+<div><b>URL policy</b><ul><li>True if one condition is true</li><li>Always true without a condition (<code>permitAll</code>)</li><li>An authority written by its name alone, such as <code>ROLE_ADMIN</code>, is converted to <code>hasAuthority('ROLE_ADMIN')</code></li><li><code>hasPermission(...)</code> is removed</li></ul></div>
+<div><b>Method policy (<code>@Protectable</code>)</b><ul><li>True only if all conditions are true</li><li>Always true without a condition</li><li>The expression is evaluated as written, without conversion</li><li><code>hasPermission(...)</code> is evaluated. With <code>@Protectable(ownerField)</code>, the owner is also checked</li></ul></div>
+</div>
 </figure>
 <pre><code class="language-text">Condition 1: hasAuthority('ROLE_ADMIN')
 Condition 2: #ai.isAllowed()
 
 URL policy    → (hasAuthority('ROLE_ADMIN')) or (#ai.isAllowed())
 Method policy → (hasAuthority('ROLE_ADMIN')) and (#ai.isAllowed())</code></pre>
-<p>In a URL policy <code>hasPermission(...)</code> joined with <code>or</code> is left out as well: in an ALLOW policy the rest of the condition decides, and a DENY policy applies. 0.3.0 cannot read such a condition, nor a bare authority name with a digit in it (<code>ROLE_LEVEL2</code>), and denies every request to the target.</p>
-<div class="note warn">
-  <strong>In 0.3.0 the Manual Mode screen describes this differently from what the code does.</strong> The screen says "Rules (each rule combined with OR)" and "Conditions (AND within Rule)". In fact, regardless of rules, all conditions of a URL policy are joined with OR and all conditions of a method policy with AND. If a URL policy needs several conditions to hold together, write them in one condition joined with <code>and</code>. From the release after 0.3.0 the screen and the generated description of a policy say the same as this page. The way policies are enforced does not change.
-</div>
+<div class="note warn"><b>To require all conditions in a URL policy, write them as one condition</b><p>Join the conditions with <code>and</code> and save them as one condition.</p><p>The Manual Mode screen of 0.3.0 describes the joining differently from the actual behavior. It shows "Rules (each rule combined with OR)" and "Conditions (AND within Rule)". From the release after 0.3.0, the screen and the generated condition description match this page. The way policies are applied does not change.</p></div>
+<p><a href="dynamic-authorization.html#conversion">Conversion rules for stored conditions</a> describes how <code>hasPermission(...)</code> is removed from a URL policy and which conditions 0.3.0 does not support. A URL policy with only <code>hasPermission(...)</code> always denies (<code>denyAll</code>) if the effect is <code>ALLOW</code>, and always applies (<code>permitAll</code>) if it is <code>DENY</code>.</p>
 
-<h3 id="effect">Effect, priority and combining</h3>
-<p>The policies whose targets match the request are evaluated in ascending priority. For method policies the <code>targetOrder</code> of the target bound to that method comes first, then priority, then policy ID. The effect turns the condition result into a decision:</p>
+<h2 id="effect">Effect, priority and conflict check</h2>
+<p>Policies whose targets match are evaluated in ascending order of priority. The default combining algorithm (<code>FIRST_APPLICABLE</code>) uses the first result that applies. <strong>An <code>ALLOW</code> policy whose condition is false also denies</strong>, so if the first <code>ALLOW</code> policy has a false condition, the request is denied regardless of the following policies. <a href="xacml.html#decision">Decision rules</a> describes all the rules.</p>
+<p>To block certain users and decide the others by role, use one condition instead of separate policies. Example: <code>hasAuthority('ROLE_FINANCE') and !#ai.isBlocked()</code>. A separate <code>DENY</code> policy and <code>ALLOW</code> policy for the same target do not pass the conflict check.</p>
+<h3 id="conflicts">Conflict check</h3>
+<p>On save, active policies with the opposite effect and an overlapping target are checked. The save is refused if the severity is <code>CRITICAL</code> or <code>HIGH</code>.</p>
 <table>
-  <thead><tr><th>Effect</th><th>Condition true</th><th>Condition false</th></tr></thead>
-  <tbody>
-    <tr><td><code>ALLOW</code></td><td>Allow</td><td>Deny</td></tr>
-    <tr><td><code>DENY</code></td><td>Deny</td><td>Not applicable (this policy gives no result)</td></tr>
-  </tbody>
+<thead><tr><th>Relation of the targets</th><th>Example</th><th>Severity</th><th>Save</th></tr></thead>
+<tbody>
+<tr><td>Same URL path and HTTP method</td><td><code>GET /a</code> and <code>GET /a</code></td><td><code>CRITICAL</code></td><td>Refused</td></tr>
+<tr><td>Same method identifier</td><td>The same <code>@Protectable</code> method</td><td><code>CRITICAL</code></td><td>Refused</td></tr>
+<tr><td>Different patterns that one request can match</td><td><code>/a/**</code> and <code>/a/b</code>, <code>/a/*</code> and <code>/*/b</code></td><td><code>HIGH</code></td><td>Refused</td></tr>
+<tr><td>Same path, and one side covers more HTTP methods</td><td><code>ANY</code> and <code>POST</code>, <code>GET</code> and <code>HEAD</code></td><td><code>MEDIUM</code></td><td>Saved</td></tr>
+<tr><td>Different HTTP methods</td><td><code>GET</code> and <code>DELETE</code></td><td>No conflict</td><td>Saved</td></tr>
+</tbody>
 </table>
-<p>The default combining algorithm <code>FIRST_APPLICABLE</code> takes the first result that is not "not applicable". So an ALLOW policy evaluated first decides even when its condition is false: it denies. The <a href="#role-sync">automatic policies</a> of roles are the exception. Where one resource has the automatic policies of several roles, a request passes when any of them holds and is denied only when none does, under every combining algorithm (from the release after 0.3.0; in 0.3.0, under <code>FIRST_APPLICABLE</code> and <code>DENY_OVERRIDES</code>, the automatic policy evaluated first denies everyone without its role). When no policy matches, or every matching one is not applicable, the "decision when no policy applies" (default <code>AUTHENTICATED</code> for URLs, <code>PERMIT</code> for methods) is used. See <a href="#decision-settings">Decision settings</a> to change it.</p>
-<p>Example: to stop users with a BLOCK decision and decide everyone else by role, write both in one condition: <code>hasAuthority('ROLE_FINANCE') and !#ai.isBlocked()</code>. Putting a separate DENY policy and ALLOW policy on the same target fails the conflict check below and is not saved.</p>
-<div class="note warn">
-  <strong>Policies with opposite effects are not saved when their targets overlap.</strong> On save, CONTEXA looks for active policies with the opposite effect whose targets overlap. URL targets with the same path and HTTP method are <code>CRITICAL</code>; two different patterns that one request can match (<code>/a/**</code> and <code>/a/b</code>, <code>/a/*</code> and <code>/*/b</code>) are <code>HIGH</code>; both block the save. The same path where one side covers more methods (<code>ANY</code> and <code>POST</code>, <code>GET</code> and <code>HEAD</code>) is <code>MEDIUM</code> and is saved. Different HTTP methods (<code>GET</code> and <code>DELETE</code>) do not overlap. In 0.3.0, two wildcard patterns that share their first two segments are <code>HIGH</code> even when no request matches both (<code>/api/v1/orders/**</code> and <code>/api/v1/users/**</code>). Method targets with the same identifier are <code>CRITICAL</code>. So a broad DENY policy such as <code>/**</code> cannot be used to build a "default deny". Set default deny with the "decision when no policy applies" in <a href="#decision-settings">Decision settings</a>.
-</div>
-
-<h2 id="create">Three ways to create a policy</h2>
-<p>Open "Policy → Policy Center" (<code>/contexa/admin/policy-center</code>) in the admin console and go to the "Policy Creation" tab. It holds the resource list and the three authoring modes. The resource list is filled by the <a href="resource-scanner.html">Resource Scanner</a>.</p>
+<ul>
+<li><strong>Setting a default deny:</strong> a broad <code>DENY</code> policy such as <code>/**</code> conflicts with other <code>ALLOW</code> policies, so it cannot be used as a default deny. Set the default deny in <a href="#decision-settings">Decision settings</a> below.</li>
+<li><strong>Difference in 0.3.0:</strong> two wildcard patterns with the same first two path segments are <code>HIGH</code> even if no request matches both. Example: <code>/api/v1/orders/**</code> and <code>/api/v1/users/**</code>.</li>
+</ul>
+<h3 id="decision-settings">Decision settings</h3>
+<p>The combining algorithm and the default decisions when no policy applies are changed under IAM &gt; System Settings in the admin console. Saving applies them to the instance at once and reloads the URL policies. In distributed mode, the other instances are notified as well.</p>
 <table>
-  <thead><tr><th>Mode</th><th>Use it to</th><th>How to get there</th><th>Resulting policy</th></tr></thead>
-  <tbody>
-    <tr><td>Quick Mode</td><td>Attach roles and permissions to resources</td><td>A resource's "Create Permission &amp; Policy" → "Quick Mode", or "Configure Resource Permissions" (enter a target yourself)</td><td>Priority 100, source <code>MANUAL</code>, effective at once</td></tr>
-    <tr><td>Manual Mode</td><td>Write targets, rules and conditions yourself</td><td>The "Manual Mode" card, once a resource is chosen or a target is entered</td><td>Exactly as entered, source <code>MANUAL</code>, effective at once</td></tr>
-    <tr><td>AI Mode</td><td>Describe the policy in words and get a draft</td><td>The "AI Mode" card (once a resource is chosen or a target is entered), or a resource's "AI Policy Wizard" (one resource only)</td><td>Source <code>AI_GENERATED</code>, effective after approval</td></tr>
-  </tbody>
+<thead><tr><th>Item in System Settings</th><th>Corresponding YAML setting</th><th>Default behavior</th></tr></thead>
+<tbody>
+<tr><td>Policy Combining Algorithm</td><td><code>contexa.policy.combining-algorithm</code></td><td><code>FIRST_APPLICABLE</code>. <code>DENY_OVERRIDES</code>, <code>PERMIT_OVERRIDES</code> and <code>DENY_UNLESS_PERMIT</code> can also be selected (<a href="xacml.html#combining">Combining algorithms</a>).</td></tr>
+<tr><td>Decision when no URL policy applies</td><td><code>contexa.policy.no-matching-url-policy-decision</code></td><td><code>AUTHENTICATED</code>. Only signed-in users are allowed. The sign-in paths of CONTEXA are allowed without sign-in.</td></tr>
+<tr><td>Decision when no method policy applies</td><td><code>contexa.policy.missing-method-policy-decision</code></td><td><code>PERMIT</code>. A <code>@Protectable</code> method without a policy is allowed.</td></tr>
+</tbody>
 </table>
+<p><a href="xacml.html#no-policy">Default decision when no policy matches</a> describes the detailed rules, including the case where every matching policy is "not applicable". To deny everything else after all the required policies are written, set both default decisions to <code>DENY</code>.</p>
+<div class="note warn"><b>The values in System Settings take precedence over YAML</b><p>If the default seed creates the <code>ctxa_system_settings</code> row, the combining algorithm and the default decision for methods are taken from that row at startup. The default decision for URLs uses the YAML value until an administrator saves one on the screen.</p></div>
+<details class="more"><summary>Managing the values in YAML only<small>Disabling the seed, rows created by an earlier version</small></summary><div>
+<p>All three YAML values apply only when there is no <code>ctxa_system_settings</code> row. This is the case when <code>contexa.iam.seed.enabled: false</code> prevents the row from being created and the system settings have never been saved.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/contexa
+  iam:
+    seed:
+      enabled: false          # the values below apply only when no ctxa_system_settings row is created
+  policy:
+    combining-algorithm: DENY_OVERRIDES
+    no-matching-url-policy-decision: DENY
+    missing-method-policy-decision: PERMIT</code></pre>
+<p>The seed row starts with the combining algorithm <code>FIRST_APPLICABLE</code> and the default decision <code>PERMIT</code> for methods, and has no default decision for URLs. A row created by an earlier version contains <code>PERMIT</code> as the default decision for URLs and keeps it after an upgrade.</p>
+</div></details>
 
-<h3 id="quick">Quick Mode</h3>
+<h2 id="conditions">Writing conditions</h2>
+<p>Conditions are written in SpEL, the expression language of Spring Security. Expressions that start with <code>#ai</code> look up the AI decision stored for the user (<a href="ai-security-expressions.html">AI Security Expressions</a>). Policies also apply in shadow mode, where a policy that needs <code>#ai.isAllowed()</code> <a href="ai-security-expressions.html#shadow-mode">denies requests</a>.</p>
+<table>
+<thead><tr><th>Goal</th><th>Condition</th><th>Where it can be used</th></tr></thead>
+<tbody>
+<tr><td>Allow during business hours only (9:00 to 18:00)</td><td><code>T(java.time.LocalTime).now().isAfter(T(java.time.LocalTime).of(9,0)) and T(java.time.LocalTime).now().isBefore(T(java.time.LocalTime).of(18,0))</code></td><td>URL, method</td></tr>
+<tr><td>Allow from the internal network only</td><td><code>hasIpAddress('10.0.0.0/8')</code></td><td>URL</td></tr>
+<tr><td>Allow one role only</td><td><code>hasAuthority('ROLE_MANAGER')</code></td><td>URL, method</td></tr>
+<tr><td>Full sign-in, not remember-me</td><td><code>isFullyAuthenticated()</code></td><td>URL, method</td></tr>
+<tr><td>The AI decision is allow and no step-up is pending</td><td><code>#ai.isAllowed() and !#ai.needsChallenge()</code></td><td>URL, method</td></tr>
+<tr><td>The AI decision is allow and the user has the object permission (owner)</td><td><code>#ai.isAllowed() and hasPermission(#id, 'USER', 'READ')</code></td><td>Method. A URL policy evaluates only <code>#ai.isAllowed()</code>.</td></tr>
+<tr><td>Always allow administrators, and check the AI decision and object permission for other users</td><td><code>hasAnyAuthority('ROLE_ADMIN') or (#ai.isAllowed() and hasPermission(#id, 'DOCUMENT', 'UPDATE'))</code></td><td>Method. A URL policy converts it to <code>hasAnyAuthority('ROLE_ADMIN') or (#ai.isAllowed())</code>.</td></tr>
+</tbody>
+</table>
+<p>In a method policy, <code>hasPermission(target ID, 'target type', 'action')</code> requires a domain permission evaluator for the target type (<a href="permission-evaluators.html">Permission Evaluators</a>). On a method with <code>@Protectable(ownerField = "createdBy")</code>, the <code>createdBy</code> value of the object is compared with the sign-in name after the evaluator allows the call. A user with <code>ROLE_ADMIN</code> skips this comparison.</p>
+<h3 id="safety">Checks and restrictions on conditions</h3>
+<p>Conditions are checked on save and at load time, and are evaluated in a restricted environment that can only read values. A condition with syntax that is not allowed cannot be saved.</p>
+<table>
+<thead><tr><th>Time</th><th>Treatment of a condition with a problem</th></tr></thead>
+<tbody>
+<tr><td>Save</td><td>The save is refused. Every save path is checked, including the screen, the API and version rollback.</td></tr>
+<tr><td>Load</td><td>The policy is not left out but is treated as a policy that denies. Without the policy, the default decision could allow the target. The error log records the policy ID and the reason.</td></tr>
+<tr><td>Evaluation</td><td>From the release after 0.3.0, the request or call is denied regardless of the effect. In 0.3.0 a request to an application path passes, and a method call ends with a server error.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Syntax that is not allowed:</strong> constructor calls (<code>new</code>), bean references (<code>@name</code>), assignment, and <code>T(...)</code> type references outside the permitted list. <code>T(...)</code> can be used only with <code>LocalTime</code>, <code>LocalDate</code>, <code>LocalDateTime</code> and <code>DayOfWeek</code> of <code>java.time</code>.</li>
+<li><strong>Maximum length:</strong> one condition can have up to 100,000 characters. In 0.3.0 the limit is 2,048 characters.</li>
+</ul>
+<details class="more"><summary>Detailed list of checks<small>Forbidden methods and properties, additional checks on save, handling of load failures</small></summary><div>
+<ul>
+<li><strong>Forbidden methods and properties:</strong> methods used for reflection, class loading and process execution (<code>getClass</code>, <code>forName</code>, <code>exec</code>, <code>getRuntime</code> and others) and properties (<code>class</code>, <code>classLoader</code> and others).</li>
+<li><strong>Conditions that always fail</strong> <em class="since">After 0.3.0</em><strong>:</strong> a condition that is written or edited is also checked for the following errors.
+<ul>
+<li>A function or name that does not exist (<code>hasRol(...)</code>)</li>
+<li>A wrong number of arguments</li>
+<li>An IP address, time or regular expression that cannot be parsed. Write a time as <code>09:00</code>, not <code>9:00</code>.</li>
+<li><code>and</code> or <code>or</code> joined in a row more than 400 levels deep</li>
+</ul></li>
+<li><strong>Check immediately before writing:</strong> the condition entity is checked once more before it is written to the database.</li>
+<li><strong>How a load failure denies:</strong> a URL policy denies all requests to its target paths. A method policy is converted so that the result is deny for its effect.</li>
+<li><strong>Conditions that cannot be evaluated:</strong> this includes a condition stored earlier with a value that cannot be parsed.</li>
+</ul>
+</div></details>
+
+<h2 id="on-save">Processing of saves, edits and deletions</h2>
+<p>A save consists of checks, records and a reload, in this order. If any check fails, nothing is saved.</p>
 <figure class="dia">
-  <figcaption><strong>Quick Mode in four steps</strong>Pick at least one role, or one expression permission.</figcaption>
-  <ol class="flow num">
-    <li><b>Select Role</b><span>One or more roles from the list</span></li>
-    <li><b>Select Permission</b><span>CRUD permissions (READ · WRITE · UPDATE · DELETE; the one that fits the resource's HTTP method is checked in advance). Or one item from "Expression Permissions" (a saved SpEL expression); choosing it turns off role and permission selection</span></li>
-    <li><b>Policy Settings</b><span>Name (filled in when it is empty), description, effect (ALLOW · DENY)</span></li>
-    <li><b>Create</b><span><code>POST /contexa/admin/policy-center/api/quick-create</code></span></li>
-  </ol>
+<figcaption><strong>Processing order of a save</strong>A failure in steps 1 to 3 refuses the save.</figcaption>
+<ol class="flow num">
+<li><b>Input check</b><span>Manual Mode requires a name, an effect and targets.</span></li>
+<li class="contexa"><b>Expression check</b><span>Forbidden syntax is refused.</span></li>
+<li class="contexa"><b>Conflict check</b><span>A <code>CRITICAL</code> or <code>HIGH</code> conflict is refused.</span></li>
+<li><b>Condition description</b><span>The conditions are converted to English sentences and stored in <code>friendlyDescription</code>.</span></li>
+<li class="store"><b>Policy and version</b><span>The version types are <code>CREATED</code>, <code>UPDATED</code> and <code>ROLLBACK</code>.</span></li>
+<li class="store"><b>Resource status and audit record</b><span>The target resources become "Protected", and a record such as <code>POLICY_CREATED</code> is written.</span></li>
+<li class="contexa"><b>Reload</b><span>The policy cache is cleared and the URL matchers are rebuilt.</span></li>
+</ol>
 </figure>
-<p>Choosing two roles and the CRUD permission READ produces this condition:</p>
-<pre><code class="language-text">(hasAuthority('ROLE_ADMIN') or hasAuthority('ROLE_FINANCE')) and (hasAuthority('READ'))</code></pre>
+<h3 id="edit-delete">Edits and deletions</h3>
 <ul>
-  <li>Roles are joined with <code>or</code>, CRUD permissions with <code>or</code>, your own permissions with <code>or</code>, and the groups with <code>and</code>.</li>
-  <li>The permission created automatically when a resource is defined (<code>URL_…</code> · <code>METHOD_…</code>) only sets the policy target; it is not part of the condition.</li>
-  <li>The target is the chosen resource's path with its HTTP method (<code>ANY</code> for a resource with several). A target entered with "Configure Resource Permissions" is a <code>MANUAL</code> target and lets you pick the HTTP method (<code>ANY</code> when none is given).</li>
-  <li>A policy made with an expression permission guards the chosen resource as well from the release after 0.3.0; in 0.3.0 it guards only a target you entered.</li>
-  <li>Only roles can be chosen as subjects, not groups. Quick Mode creates no permissions and attaches no permissions to roles. Giving users and groups roles and CRUD permissions is done in the <a href="admin.html#access-center">Access Center</a>.</li>
-  <li>If an automatic policy of a chosen role already exists (<code>AUTO_POLICY_FOR_&lt;role name&gt;</code>, <a href="#role-sync">Automatic role sync</a>), the policy is still created and a warning is returned with it.</li>
-  <li>From the release after 0.3.0, the screen warns before saving when a group or an account holds a chosen role without the chosen CRUD permissions, because the policy would deny it (<code>GET /contexa/admin/policy-center/api/role-gaps</code>).</li>
-  <li>Run the checks before creating with <code>POST /contexa/admin/policy-center/api/validate-quick</code>.</li>
+<li><strong>Edit:</strong> policies are edited on the detail screen (<code>/contexa/admin/policies/{id}</code>). The content before the edit is recorded first as a version (<code>UPDATED</code>), and the same checks run.</li>
+<li><strong>Concurrent edits</strong> <em class="since">After 0.3.0</em><strong>:</strong> the edit is refused and the entered values are kept if another administrator saved the policy after the screen was opened. An edit that leaves no target is also refused.</li>
+<li><strong>Deletion:</strong> resources among the targets that no other policy uses change to "Unset". The automatically created permissions and the version records are deleted, and the policies are reloaded.</li>
 </ul>
-
-<h3 id="manual">Manual Mode</h3>
-<ol>
-  <li><strong>Basics:</strong> policy name (unique), description, effect, priority (lower is evaluated first)</li>
-  <li><strong>Targets:</strong> type (<code>URL</code> · <code>METHOD</code>), identifier (for example <code>/api/v1/invoices/**</code> or a method identifier), HTTP method. You can add several targets. From the release after 0.3.0, the path and HTTP method of a resource chosen first are filled in.</li>
-  <li><strong>Rules:</strong> a rule description</li>
-  <li><strong>Conditions:</strong> a SpEL expression and a phase ("Pre-Authorize (Pre)" · "Post-Authorize (Post)")</li>
-  <li><strong>Save Policy:</strong> saved with <code>POST /contexa/admin/policy-center/create-policy</code>, then the Policy List tab opens. From the release after 0.3.0, a refused policy comes back to the manual form with the reason and what you typed; in 0.3.0 the Policy List tab opens with the reason and what you typed is lost.</li>
-</ol>
-<p>Manual Mode has no condition-template picker and no recommendation step; you write the conditions (<a href="#conditions">Writing conditions</a>). Before saving, <code>POST /contexa/admin/policy-center/api/validate</code> shows the expression check, conflicts and duplicates. From the release after 0.3.0, the <code>notes</code> of the answer also name where a policy can be saved but does something else than it says: a URL open to everybody because there is no condition, a method no policy applies to because it has no <code>@Protectable</code>, <code>hasPermission</code> left out for a URL, <code>hasIpAddress</code> and <code>httpMethod</code> in a method policy, a phase after the method runs, and an authority written by its name alone in a method policy.</p>
-
-<h3 id="ai">AI Mode</h3>
-<p>The steps below are those of the release after 0.3.0. In 0.3.0 the model writes the whole draft, you correct it on the card on the screen, and it is saved pending approval.</p>
-<ol>
-  <li>Open a resource with the "AI Policy Wizard" and write in words who may use it and when (for example "let the finance team read it during business hours only").</li>
-  <li>The model only copies the words that name the people, the limits and the action. The server works out the roles, the conditions and the effect from those words: a role is found by the names and descriptions of your roles, and a condition is written in fixed forms only. No role and no policy is sent to the model.</li>
-  <li>A table shows what each word of the request was read as. Whatever can mean several things, or is missing, is not guessed but asked, and you choose the answer on the screen. What a policy of this resource cannot do (an amount in a URL policy, for example) is told with the reason and another way.</li>
-  <li>When nothing is left to ask, the screen shows the expression to be saved and, for each role, whether it passes now and after the approval. Changing the effect, a role or a condition works this out again. The result takes a role with the permissions tied to it, so groups and accounts that hold the role without the chosen action type are named separately.</li>
-  <li>Saving calls <code>POST /contexa/admin/api/policies/build-from-business-rule</code> and creates a policy with source <code>AI_GENERATED</code>. The request is saved with it and shown in the check before the approval.</li>
-  <li>The policy is saved as pending (<code>PENDING</code>) and is not evaluated until approved (<a href="#approval">Approving AI drafts</a>).</li>
-</ol>
-<p>The screen uses <code>POST /contexa/admin/api/ai/policies/interpret</code> (reads the request; called again with the answers to what was asked) and <code>POST /contexa/admin/api/ai/policies/interpret/preview</code> (works an edited draft out again without the model). <code>POST /contexa/admin/api/ai/policies/generate</code> and <code>/generate/stream</code>, where the model writes the whole draft, are still there, but the screen does not use them.</p>
-<div class="note">
-  <strong>AI Mode writes policy drafts.</strong> It does not recommend conditions separately or apply them with one click. It needs an AI model connection (<a href="../../install/configuration/ai.html">Connecting AI models</a>).
-</div>
-
-<h3 id="batch">Many resources at once</h3>
-<p>Selecting several resources in the list and choosing Quick Mode creates a permission for each resource (<code>define-batch</code>) and then all policies in one call (<code>POST /contexa/admin/policy-center/api/batch-create</code>).</p>
+<div class="note warn"><b>0.3.0 also deletes automatically created permissions that are in use</b><p>From the release after 0.3.0, permissions you created, permissions given to a group or a user, and permissions used in the conditions of another policy are not deleted. Their resource changes to "Awaiting Policy".</p></div>
+<div class="note"><b>The two default policies cannot be deleted or rejected</b><p>CONTEXA registers policy 1 for the console login page (<code>/contexa/admin/login</code>) and policy 2 for the admin area (<code>/contexa/admin/**</code>). Policy 1 cannot be moved away from the login page, and policy 2 cannot be changed to allow users other than administrators. From the release after 0.3.0, an edit that denies access to the login page is also refused. The same applies to an edit that evaluates policy 2 before policy 1.</p></div>
+<details class="more"><summary>Details of saving and deleting<small>Format of the condition description, notification of other instances, audit records of deletions, change event</small></summary><div>
 <ul>
-  <li>At least one role, or one expression permission, is required (in 0.3.0, a role). When you choose roles, a resource without a CRUD permission is skipped.</li>
-  <li>Each resource gets the condition <code>(role or …) and (CRUD permission or …)</code>, priority 100, and the name <code>&lt;EFFECT&gt;_&lt;ROLES&gt;_&lt;CRUD&gt;_&lt;PATH&gt;</code> (up to 200 characters). From the release after 0.3.0, a name and a description you typed are used instead (with several resources, the path follows the name), and a name cut at 200 characters ends with the resource number. 0.3.0 does not use what you typed.</li>
-  <li>Each resource is checked before saving; a blocked one is skipped on its own. The result lists <code>CREATED</code> · <code>SKIPPED</code> · <code>ERROR</code> per resource. From the release after 0.3.0, nothing is created when a chosen role no longer exists, a resource whose permission no longer exists is an <code>ERROR</code>, and the result window says when a chosen role already has an automatic policy (<code>warning</code>).</li>
-  <li>The AI Policy Wizard takes one resource only.</li>
+<li><strong>Example of a condition description:</strong> <code>hasAuthority('ROLE_ADMIN') and isAuthenticated()</code> is converted to <code>((Has authority(ROLE_ADMIN) and Authenticated user))</code>.</li>
+<li><strong>Description of several conditions:</strong> from the release after 0.3.0, all conditions are in one pair of parentheses, joined with <code>or</code> for URL targets and with <code>and</code> for method targets. A policy with both kinds of targets is split into <code>URL: (…); method: (…)</code>. 0.3.0 joins the conditions of a rule with <code>and</code>, puts each rule in parentheses and joins the rules with <code>or</code>.</li>
+<li><strong>Resource status:</strong> in 0.3.0, a policy saved in Manual Mode does not change the resource status.</li>
+<li><strong>Notification of other instances:</strong> a Redis topic is used if <code>contexa.infrastructure.mode: distributed</code> is set and Redisson is present. In standalone mode, only the local instance reloads.</li>
+<li><strong>Audit records of deletions</strong> <em class="since">After 0.3.0</em><strong>:</strong> <code>POLICY_DELETED</code> contains the entered reason, and <code>PERMISSION_DELETED</code> is recorded for each deleted permission.</li>
+<li><strong>Deletion confirmation window</strong> <em class="since">After 0.3.0</em><strong>:</strong> it shows the addresses and methods that only this policy protects, the permissions that are deleted and the permissions that are kept.</li>
+<li><strong>Concurrent edit check in the API:</strong> an API call that does not send <code>updatedAt</code> skips this check.</li>
+<li><strong>Change event:</strong> a save publishes <code>PolicyChangedEvent</code> with the IDs of the permissions written as <code>hasAuthority('…')</code> in the conditions. A deletion publishes it without permission IDs.</li>
 </ul>
+</div></details>
 
-<h3 id="business-rule-api">Creating from code (business rule API)</h3>
-<p>You can create a policy over HTTP without the screen. Quick Mode and AI Mode use the same translation.</p>
+<h2 id="approval">Approving AI drafts</h2>
+<p>A policy written by AI (<code>AI_GENERATED</code>, <code>AI_EVOLVED</code>) is evaluated only after an administrator approves it. Policies written by hand or imported (<code>MANUAL</code>, <code>IMPORTED</code>) need no approval (<code>NOT_REQUIRED</code>). Only active policies with the approval status <code>APPROVED</code> or <code>NOT_REQUIRED</code> are evaluated.</p>
+<figure class="dia">
+<figcaption><strong>Changes of the approval status</strong>A pending policy is listed but is not evaluated.</figcaption>
+<ol class="flow row">
+<li class="model"><b>AI draft saved</b><span>Source <code>AI_GENERATED</code></span></li>
+<li class="store"><b>Pending approval</b><span><code>PENDING</code></span></li>
+<li class="host"><b>Administrator review</b><span>Result of the AI validation</span></li>
+</ol>
+<p class="then">Decision of the administrator</p>
+<ul class="outcomes">
+<li><b>Approve <code>APPROVED</code></b><span>The policy becomes active and is evaluated at once.</span></li>
+<li><b>Reject <code>REJECTED</code></b><span>The policy becomes inactive and is not evaluated.</span></li>
+</ul>
+</figure>
+<ol>
+<li><strong>Find pending policies:</strong> in the "Policy List" tab of Policy Center, select "Pending" as the approval filter.</li>
+<li><strong>Review the content:</strong> open the policy and check the targets, the conditions and the reason given by the AI. Check the result in advance with the simulator and the impact analysis (<a href="#verify">Verifying the result</a>).</li>
+<li><strong>AI validation:</strong> select "Approve" in the list, and the AI validation window opens. The policy cannot be approved if any item fails.</li>
+<li><strong>Approve or reject:</strong> the administrator and the time are recorded, and the policies are reloaded. "Reject" is shown in the list for pending policies only.</li>
+</ol>
+<table>
+<thead><tr><th>AI validation item</th><th>Failure (cannot be approved)</th><th>Warning (can be approved)</th></tr></thead>
+<tbody>
+<tr><td>Referential integrity</td><td>A role or permission used in the condition does not exist</td><td>None</td></tr>
+<tr><td>Conflicts</td><td><code>CRITICAL</code> conflict</td><td>Other conflicts</td></tr>
+<tr><td>Duplicates</td><td>An identical policy exists</td><td>Another policy already gives the same results (in 0.3.0, a similar policy exists)</td></tr>
+<tr><td>Least privilege</td><td>None</td><td>The condition uses more than 10 roles and permissions</td></tr>
+<tr><td>Dangerous expressions</td><td>None</td><td><code>permitAll</code> in an <code>ALLOW</code> or <code>DENY</code> policy, or only <code>isAuthenticated()</code> without a role check</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Filters of the policy list and approval API<small>Address parameters, policy health, audit records</small></summary><div>
+<ul>
+<li><strong>Filters:</strong> the policy list (<code>/contexa/admin/policy-center?tab=list</code>) is filtered by keyword, approval status (<code>approvalStatus=</code>), active state (<code>activeFilter=true</code>, <code>false</code>) and Policy Health. The approval statuses are "Pending", "Approved", "Rejected" and "Not required".</li>
+<li><strong>"Conflicts or duplicates" (<code>health=ISSUES</code>):</strong> lists the policies for which the policy check found conflicts or duplicates. They are the same policies that the dashboard counts. The line "{count} policy conflicts · {count} duplicates: {count} policies involved" is shown above the list.</li>
+<li><strong>If the check cannot run:</strong> the screen shows "The policy check could not run, so no policy is listed."</li>
+<li><strong>Paging:</strong> page links keep the keyword and every filter. A page number out of range is treated as the first or the last page. "Previous" on the first page and "Next" on the last page stay inside the list.</li>
+<li><strong>AI validation API:</strong> <code>GET /contexa/admin/policy-center/api/{policyId}/ai-validation</code></li>
+<li><strong>Approval and rejection API:</strong> <code>POST /contexa/admin/policies/{id}/approve</code>, <code>POST /contexa/admin/policies/{id}/reject</code></li>
+<li><strong>Audit record:</strong> <code>POLICY_UPDATED</code> with the action <code>APPROVED</code> or <code>REJECTED</code>. The recent admin changes on the dashboard show it as "Policy approved" or "Policy rejected" (<a href="admin.html#dashboard">Dashboard</a>).</li>
+</ul>
+</div></details>
+
+<h2 id="verify">Verifying the result</h2>
+<p>Use the simulator before saving, and the impact analysis and audit records after saving.</p>
+<table>
+<thead><tr><th>Tool</th><th>What it shows</th></tr></thead>
+<tbody>
+<tr><td>Simulator tab</td><td>The result of the current policies for a user and a request (URL path or method identifier, HTTP method). If an unsaved policy is added, the results before and after the change are compared (allow to deny, deny to allow).</td></tr>
+<tr><td>Impact analysis</td><td>Users who gain or lose access through the policy. It is the same as "Impact Analysis" on the policy detail screen.</td></tr>
+<tr><td>Access Matrix tab</td><td>A table of roles and resources with access, the deciding policy, inheritance and conflicts. From the release after 0.3.0, each HTTP method has its own row.</td></tr>
+<tr><td>Validation report</td><td>Conflicts and duplicates of all policies, returned by an API.</td></tr>
+<tr><td><a href="admin.html#security-monitor">Security event log</a></td><td>Results of real requests. Both allow (<code>AUTHORIZATION_GRANTED</code>) and deny (<code>AUTHORIZATION_DENIED</code>) by URL policies are recorded.</td></tr>
+</tbody>
+</table>
+<div class="note"><b>A simulation does not reproduce information of the live request</b><p>From the release after 0.3.0, the simulator, impact analysis and Access Matrix use the same rules as the actual enforcement. The selection and order of policies, the joining of conditions, the effect and the combining algorithm are all the same. Information that exists only in a live request is treated as follows.</p><ul><li><strong><code>#ai</code> conditions:</strong> true</li><li><strong>Conditions that need the request or method arguments, such as <code>hasIpAddress</code> and object <code>hasPermission</code>:</strong> false</li><li><strong><code>httpMethod</code>:</strong> the HTTP method entered in the test case</li><li><strong>Agent conditions such as <code>isAgent()</code>:</strong> evaluated as a request of a user</li></ul></div>
+<details class="more"><summary>API of the tools and differences in 0.3.0<small>Paths, duplicates in the validation report</small></summary><div>
+<ul>
+<li><strong>Simulator:</strong> <code>POST /contexa/admin/policy-center/api/simulate</code></li>
+<li><strong>Impact analysis:</strong> <code>POST /contexa/admin/policy-center/api/impact-analysis</code></li>
+<li><strong>Access Matrix:</strong> <code>GET /contexa/admin/policy-center/api/matrix</code></li>
+<li><strong>Validation report:</strong> <code>GET /contexa/admin/policy-center/api/validation-report</code>. From the release after 0.3.0, a policy is reported as a duplicate only if deleting it does not change any result. The report returns the policy to delete (<code>redundantPolicyId</code>) and the policy to keep (<code>keptPolicyId</code>). <code>notes</code> lists the policies that are in force but do not decide anything.</li>
+<li><strong>Differences in 0.3.0:</strong> the results of the impact analysis and Access Matrix can differ from the actual enforcement. <code>httpMethod</code> and agent conditions are shown as denied.</li>
+</ul>
+</div></details>
+<h3 id="versions">Versions and rollback</h3>
+<p>On the policy detail screen, select two versions in "Version History" and "Compare" them, or restore earlier content with "Rollback to this version". A rollback takes a change reason and runs the expression and conflict checks again. It is recorded as a new version (<code>ROLLBACK</code>). From the release after 0.3.0, the content before the rollback is also recorded first as a version (<code>UPDATED</code>).</p>
+<details class="more"><summary>Version API<small>List, content, comparison, rollback</small></summary><div>
+<table>
+<thead><tr><th>API (under <code>/contexa/admin/policy-center</code>)</th><th>Function</th></tr></thead>
+<tbody>
+<tr><td><code>GET /api/{policyId}/versions</code></td><td>List of versions</td></tr>
+<tr><td><code>GET /api/{policyId}/versions/{versionNumber}</code></td><td>Content of one version</td></tr>
+<tr><td><code>GET /api/{policyId}/versions/compare?v1=&amp;v2=</code></td><td>Differences between two versions. <code>v1</code> is the earlier and <code>v2</code> the later version. From the release after 0.3.0, the order of targets, rules and conditions is not compared, and the screen uses the older version as the earlier one.</td></tr>
+<tr><td><code>POST /api/{policyId}/rollback/{versionNumber}</code></td><td>Rollback to the version (body <code>{"reason": "…"}</code>)</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h2 id="role-sync">Automatic role synchronization</h2>
+<p>When permissions are attached to a role or changed, CONTEXA creates or updates the automatic policy of the role. This runs asynchronously, separately from request processing.</p>
+<figure class="dia">
+<figcaption><strong>From a change of role permissions to the automatic policy</strong>The same checks, version record and reload as for any other save are performed.</figcaption>
+<ol class="flow">
+<li class="host"><b>Change of role permissions</b><span>A role is created with permissions, or a role is edited.</span></li>
+<li class="contexa"><b>Processing of the change event</b><span><code>PolicySynchronizationService</code> receives <code>RolePermissionsChangedEvent</code>.</span></li>
+<li class="contexa"><b>Automatic policy written</b><span>The name is <code>AUTO_POLICY_FOR_&lt;role name&gt;</code>, the effect <code>ALLOW</code> and the priority 500.</span></li>
+<li class="store"><b>Create or update</b><span>A policy with the same name is updated. Otherwise a new one is created.</span></li>
+</ol>
+</figure>
+<ul>
+<li><strong>Targets:</strong> the resources linked to the permissions of the role. If no resource is linked, there is no automatic policy.</li>
+<li><strong>Condition:</strong> the format is <code>hasAuthority('role') and (permission1 or permission2 …)</code>. Permissions are written with the upper-case name that is granted at sign-in.</li>
+<li><strong>Same permission in several roles:</strong> each role has its own automatic policy. From the release after 0.3.0, having one of the roles is sufficient to pass. <a href="xacml.html#combining">Combining algorithms</a> describes the behavior in 0.3.0.</li>
+<li><strong>Deletion of a role:</strong> the automatic policy is deleted with the role.</li>
+</ul>
+<h3 id="role-sync-failure">Synchronization failures and renaming</h3>
+<table>
+<thead><tr><th>Situation</th><th>Release after 0.3.0</th><th>0.3.0</th></tr></thead>
+<tbody>
+<tr><td>The automatic policy cannot be saved, for example because of a conflict</td><td>The change of the role is saved, and the policy keeps its previous content. The reason is recorded in the audit log (<code>AUTO_POLICY_SYNC_BLOCKED</code>), and a reason known at the time of the save is also shown on the screen.</td><td>The reason is written only to the server log.</td></tr>
+<tr><td>The role is renamed</td><td>The automatic policy is renamed as well.</td><td>The policy with the previous name remains.</td></tr>
+<tr><td>A permission name contains lower-case letters</td><td>The condition uses the upper-case name.</td><td>The condition uses the stored name, so every user is denied.</td></tr>
+</tbody>
+</table>
+<p>After an update from 0.3.0, save the role again to rewrite its automatic policy.</p>
+<details class="more"><summary>Roles with many permissions, and an unused method<small>Groups of 100, <code>synchronizePolicyForPermission</code></small></summary><div>
+<ul>
+<li><strong>Roles with more than 100 permissions:</strong> the permissions are grouped in parentheses, 100 at a time. 0.3.0 does not group them.</li>
+<li><strong>Automatic policy for each permission:</strong> the policy service has a method that creates one (<code>synchronizePolicyForPermission</code>), but nothing calls it at present.</li>
+</ul>
+</div></details>
+
+<h2 id="api">API and code reference</h2>
+<p>Only administrators (<code>ADMIN</code> role) can call the paths below. CONTEXA protects them regardless of the security mode and authentication ownership. Unless the security mode <code>FULL</code> (CONTEXA handles sign-in) is used with the authentication ownership <code>CONTEXA_OWNED</code>, only a CONTEXA administrator signed in to the console can call them (<a href="admin.html#access">Console access and protection</a>).</p>
+<h3 id="business-rule-api">Business rule API</h3>
+<p>This API creates a policy with an HTTP request, without the screen. Quick Mode and AI Mode use the same conversion.</p>
 <pre><code class="language-http">POST /contexa/admin/api/policies/build-from-business-rule
 Content-Type: application/json
 
@@ -162,239 +433,135 @@ Content-Type: application/json
   "aiActionEnabled": true,
   "allowedActions": ["ALLOW"]
 }</code></pre>
-<p>When a permission in <code>permissionIds</code> is linked to a resource, that resource becomes a target. One of roles, permissions or <code>spelId</code> is required. On success the created policy is returned; on failure <code>400</code> with the reason (<code>{"error": "…"}</code>; 0.3.0 sends no body).</p>
-<table>
-  <thead><tr><th>Input</th><th>Resulting condition</th></tr></thead>
-  <tbody>
-    <tr><td><code>roleIds</code></td><td><code>hasAuthority('ROLE_…')</code> joined with <code>or</code></td></tr>
-    <tr><td><code>crudPermissions</code></td><td><code>hasAuthority('READ')</code> and so on, joined with <code>or</code>; names are written in upper case</td></tr>
-    <tr><td><code>permissionIds</code></td><td>Only permissions you created: <code>hasAuthority('PERMISSION NAME')</code> joined with <code>or</code>, in upper case as a sign-in grants them. Automatically created and CRUD permissions are left out</td></tr>
-    <tr><td><code>aiActionEnabled</code> + one <code>allowedActions</code></td><td><code>ALLOW</code> → <code>#ai.isAllowed()</code>, <code>BLOCK</code> → <code>#ai.isBlocked()</code>, <code>CHALLENGE</code> → <code>#ai.needsChallenge()</code>, <code>ESCALATE</code> → <code>#ai.needsEscalation()</code>, anything else → <code>#ai.hasAction('X')</code></td></tr>
-    <tr><td>Several <code>allowedActions</code></td><td><code>#ai.hasActionIn('ALLOW','CHALLENGE')</code></td></tr>
-    <tr><td><code>customConditionSpel</code></td><td><code>(expression)</code> as written</td></tr>
-    <tr><td><code>conditions</code> (template ID → values)</td><td>The condition template with the quoted values in its <code>%s</code> slots, in parentheses. Refused when the number of values is not the number of slots</td></tr>
-    <tr><td><code>spelId</code></td><td>Only the stored expression permission; role and permission input is not used</td></tr>
-  </tbody>
-</table>
-<p>All of these are joined with <code>and</code> into one condition. The priority is fixed at 100. A <code>source</code> of <code>AI_GENERATED</code> or <code>AI_EVOLVED</code> makes the policy pending; anything else needs no approval. <code>sourceType: "MANUAL"</code> with <code>manualTargetType</code> · <code>manualTargetIdentifier</code> · <code>manualHttpMethod</code> · <code>manualTargetOrder</code> sets a target directly. From the release after 0.3.0, a role or permission ID that does not exist, or a policy with no target, is refused with the reason; 0.3.0 leaves such IDs out and saves. 0.3.0 also writes permission names as they are stored instead of in upper case, puts no parentheses around a condition template, and drops values that have no slot.</p>
-
-<h2 id="conditions">Writing conditions</h2>
-<p>Conditions are Spring Security expressions (SpEL). Expressions that start with <code>#ai</code> read the AI decision stored for the user (<a href="ai-security-expressions.html">AI security expressions</a>).</p>
-<table>
-  <thead><tr><th>Goal</th><th>Condition</th><th>Where it works</th></tr></thead>
-  <tbody>
-    <tr><td>Business hours only (9:00 to 18:00)</td><td><code>T(java.time.LocalTime).now().isAfter(T(java.time.LocalTime).of(9,0)) and T(java.time.LocalTime).now().isBefore(T(java.time.LocalTime).of(18,0))</code></td><td>URL · method</td></tr>
-    <tr><td>Internal network only</td><td><code>hasIpAddress('10.0.0.0/8')</code></td><td>URL</td></tr>
-    <tr><td>One role only</td><td><code>hasAuthority('ROLE_MANAGER')</code></td><td>URL · method</td></tr>
-    <tr><td>A full login, not remember-me</td><td><code>isFullyAuthenticated()</code></td><td>URL · method</td></tr>
-    <tr><td>AI decision is ALLOW and no step-up is pending</td><td><code>#ai.isAllowed() and !#ai.needsChallenge()</code></td><td>URL · method</td></tr>
-    <tr><td>AI allows and the object permission holds (owner)</td><td><code>#ai.isAllowed() and hasPermission(#id, 'USER', 'READ')</code></td><td>Method. In a URL policy <code>hasPermission(...)</code> is removed and only <code>#ai.isAllowed()</code> is left</td></tr>
-    <tr><td>Administrators always, others with AI allow and object permission</td><td><code>hasAnyAuthority('ROLE_ADMIN') or (#ai.isAllowed() and hasPermission(#id, 'DOCUMENT', 'UPDATE'))</code></td><td>Method. As a URL policy it becomes <code>hasAnyAuthority('ROLE_ADMIN') or (#ai.isAllowed())</code></td></tr>
-  </tbody>
-</table>
-<p>In a method policy, <code>hasPermission(target ID, 'target type', 'action')</code> needs a domain permission evaluator for that target type (<a href="permission-evaluators.html">Permission evaluators</a>). On a method with <code>@Protectable(ownerField = "createdBy")</code>, after the evaluator allows it, the object's <code>createdBy</code> value is compared with the login name as well. <code>ROLE_ADMIN</code> skips that owner comparison.</p>
-
-<h3 id="safety">Expression safety rules</h3>
-<p>Conditions are expressions stored in the database. CONTEXA checks them when saving and again when loading, and evaluates them in a restricted environment (sandbox).</p>
 <ul>
-  <li><strong>Not allowed:</strong> <code>T(...)</code> type references (only <code>LocalTime</code> · <code>LocalDate</code> · <code>LocalDateTime</code> · <code>DayOfWeek</code> from <code>java.time</code>), constructor calls (<code>new</code>), bean references (<code>@name</code>), assignment, and the methods and properties used for reflection, class loading or process execution (<code>getClass</code> · <code>forName</code> · <code>exec</code> · <code>getRuntime</code>, <code>class</code> · <code>classLoader</code> and others). Expressions only read values and cannot change them.</li>
-  <li><strong>On save:</strong> every save path (screen, API, version rollback and others) checks the expression, and a rejected one is not saved. The condition entity is checked once more right before it is written. From the release after 0.3.0, a condition being written is also checked for what can never work: an unknown function or name (<code>hasRol(...)</code>), a wrong number of arguments, an IP address, time or regular expression that cannot be read (write <code>09:00</code>, not <code>9:00</code>), and <code>and</code> or <code>or</code> joined more than 400 levels deep in one row. One condition may be up to 100,000 characters long (2,048 in 0.3.0).</li>
-  <li><strong>On evaluation:</strong> a condition that cannot be evaluated, including one stored earlier with an unreadable value, denies the request or call whatever its effect is. This holds from the release after 0.3.0; in 0.3.0 a request to an application path passes, and a method call ends with a server error.</li>
-  <li><strong>On load:</strong> a stored expression that fails is not dropped; the policy is turned into a deny. A URL policy denies all its target paths, and a method policy is made to yield deny for its effect. Dropping the policy could open the target through the "decision when no policy applies" (allow by default). The error log names the policy ID and the reason.</li>
+<li><strong>Required input:</strong> at least one of roles, permissions or <code>spelId</code>.</li>
+<li><strong>Targets:</strong> the resources linked to the permissions in <code>permissionIds</code>.</li>
+<li><strong>Response:</strong> the created policy on success, or <code>400</code> with the reason (<code>{"error": "…"}</code>) on failure. In 0.3.0 the failure response has no body.</li>
+<li><strong>Approval:</strong> if <code>source</code> is <code>AI_GENERATED</code> or <code>AI_EVOLVED</code>, the policy is saved as pending. With any other value, no approval is required.</li>
 </ul>
+<details class="more"><summary>Condition written for each input<small>Roles, permissions, AI decisions, custom expressions, templates, direct targets, differences in 0.3.0</small></summary><div>
+<table>
+<thead><tr><th>Input</th><th>Condition</th></tr></thead>
+<tbody>
+<tr><td><code>roleIds</code></td><td><code>hasAuthority('ROLE_…')</code> joined with <code>or</code></td></tr>
+<tr><td><code>crudPermissions</code></td><td><code>hasAuthority('READ')</code> and so on, joined with <code>or</code>. Names are written in upper case.</td></tr>
+<tr><td><code>permissionIds</code></td><td>Only permissions you created, as <code>hasAuthority('PERMISSION NAME')</code> joined with <code>or</code>. The name is the upper-case name granted at sign-in. Automatically created permissions and CRUD permissions are excluded.</td></tr>
+<tr><td><code>aiActionEnabled</code> and one <code>allowedActions</code></td><td><code>#ai.isAllowed()</code> for <code>ALLOW</code>, <code>#ai.isBlocked()</code> for <code>BLOCK</code>, <code>#ai.needsChallenge()</code> for <code>CHALLENGE</code>, <code>#ai.needsEscalation()</code> for <code>ESCALATE</code>, and <code>#ai.hasAction('X')</code> for any other value</td></tr>
+<tr><td>Several <code>allowedActions</code></td><td><code>#ai.hasActionIn('ALLOW','CHALLENGE')</code></td></tr>
+<tr><td><code>customConditionSpel</code></td><td>The entered expression in parentheses, <code>(expression)</code></td></tr>
+<tr><td><code>conditions</code> (template ID and list of values)</td><td>The condition template with the quoted values in its <code>%s</code> slots, in parentheses. It is refused if the number of values differs from the number of slots.</td></tr>
+<tr><td><code>spelId</code></td><td>Only the stored expression permission. Role and permission input is not used.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Joining and priority:</strong> all conditions are joined with <code>and</code> and saved as one condition. The priority is fixed at 100.</li>
+<li><strong>Direct targets:</strong> use <code>sourceType: "MANUAL"</code> with <code>manualTargetType</code>, <code>manualTargetIdentifier</code>, <code>manualHttpMethod</code> and <code>manualTargetOrder</code>.</li>
+<li><strong>Roles and permissions that do not exist:</strong> from the release after 0.3.0, a policy with a number that does not exist, or without any target to protect, is not saved. The reason is returned. 0.3.0 leaves out such numbers and saves.</li>
+<li><strong>Expressions in 0.3.0:</strong> permission names are written as stored, not in upper case. Condition templates are not put in parentheses, and values without a slot are dropped.</li>
+</ul>
+</div></details>
 
 <h3 id="condition-templates">Condition templates</h3>
-<p>A condition template is a reusable SpEL fragment with <code>%s</code> slots for values. AI Mode uses the templates for the business hours (<code>#isBusinessHours()</code>) and for one network address (<code>hasIpAddress('…')</code>). The API where the model writes the whole draft (<code>/generate</code>) picks a template ID and values. The condition list in Policy Center (<code>GET /contexa/admin/policy-center/api/conditions</code>) filters by a keyword in the name or description only.</p>
+<p>A condition template is a SpEL expression that is reused with values in its <code>%s</code> slots. AI Mode uses the templates for business hours (<code>#isBusinessHours()</code>) and for one address (<code>hasIpAddress('…')</code>). The AI model generates the templates. With <code>contexa.iam.admin.condition-templates.enabled: true</code>, they are also generated when resources are refreshed (default <code>false</code>).</p>
+<details class="more"><summary>Classification, generation and compatibility check<small>Three classes, API paths, audit records</small></summary><div>
 <table>
-  <thead><tr><th>Class</th><th>Fits a resource when</th><th>AI validation asked for (<code>requiresAiValidation</code>)</th></tr></thead>
-  <tbody>
-    <tr><td><code>UNIVERSAL</code></td><td>Always</td><td>No</td></tr>
-    <tr><td><code>CONTEXT_DEPENDENT</code></td><td>It passes the compatibility check below</td><td>When the expression has <code>hasPermission</code> or uses more than two variables</td></tr>
-    <tr><td><code>CUSTOM_COMPLEX</code></td><td>It passes the compatibility check below</td><td>Yes</td></tr>
-  </tbody>
+<thead><tr><th>Class</th><th>When it can be used for a resource</th><th>AI validation required (<code>requiresAiValidation</code>)</th></tr></thead>
+<tbody>
+<tr><td><code>UNIVERSAL</code></td><td>Always</td><td>No</td></tr>
+<tr><td><code>CONTEXT_DEPENDENT</code></td><td>When the compatibility check passes</td><td>When the expression contains <code>hasPermission</code> or uses three or more variables</td></tr>
+<tr><td><code>CUSTOM_COMPLEX</code></td><td>When the compatibility check passes</td><td>Yes</td></tr>
+</tbody>
 </table>
-<p>The AI model gives the class when it writes a template. A template whose class is missing or unknown is <code>CONTEXT_DEPENDENT</code>. The class, the complexity score and the "approval required" mark can be changed with the API below. The mark is information for administrators and for the model: it does not stop a policy from being saved.</p>
-<p>Templates are written by the AI model: common templates plus templates for each method resource that has parameters, 10 resources per batch. Nothing is generated when there is no method resource. To generate them while resources are loaded, set <code>contexa.iam.admin.condition-templates.enabled: true</code> (default <code>false</code>). You can also call the API below.</p>
-<table>
-  <thead><tr><th>API (under <code>/contexa/admin/api/conditions</code>)</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>GET /classified</code></td><td>Templates by class</td></tr>
-    <tr><td><code>GET /compatible/{resourceId}</code></td><td>Templates and compatibility results for that resource</td></tr>
-    <tr><td><code>POST /check-compatibility</code></td><td>Compatibility of one template with one resource</td></tr>
-    <tr><td><code>PUT /{conditionId}/classification</code></td><td>Change the class and the approval flag by hand</td></tr>
-    <tr><td><code>POST /regenerate-fixed-templates</code></td><td>Generate the generated templates again. From the release after 0.3.0 they are replaced once all the new ones are made; otherwise the old ones stay and the answer is <code>500</code>. 0.3.0 deletes the old ones first (<code>400</code> when there is no resource)</td></tr>
-    <tr><td><code>POST /generate-managed-resource-based</code> · <code>POST /generate-permission-based</code></td><td>Generate templates (both paths run the same generation)</td></tr>
-  </tbody>
-</table>
-<p>The compatibility check treats <code>UNIVERSAL</code> templates as always compatible. For other templates it checks, in order, whether ABAC conditions can be used on the resource (always for URLs, decided by the parameters for methods), whether the domain fits, and whether the variables the expression uses are available on that resource.</p>
-<p>A change of classification (<code>PUT /{conditionId}/classification</code>) and a generation or regeneration of the templates are written to the audit log (<code>CONDITION_TEMPLATE_CHANGED</code>). A classification saved as it was records nothing (<a href="admin.html#admin-change-audit">Audit records of admin changes</a>).</p>
-
-<h2 id="on-save">What saving does</h2>
-<figure class="dia">
-  <figcaption><strong>Save order</strong>If any step blocks, nothing is saved.</figcaption>
-  <ol class="flow num">
-    <li><b>Input check</b><span>Manual Mode requires name, effect and targets</span></li>
-    <li><b>Expression safety check</b><span>A forbidden expression is rejected</span></li>
-    <li><b>Conflict check</b><span>A <code>CRITICAL</code> or <code>HIGH</code> conflict with an existing policy is rejected</span></li>
-    <li><b>Readable description</b><span>The conditions in English sentences, stored in <code>friendlyDescription</code></span></li>
-    <li class="store"><b>Save and version</b><span>Version types <code>CREATED</code> · <code>UPDATED</code> · <code>ROLLBACK</code></span></li>
-    <li><b>Resource status and audit</b><span>The defined resources the policy targets become "Protected" (in 0.3.0, not after Manual Mode); an audit record (<code>POLICY_CREATED</code> and so on)</span></li>
-    <li><b>Reload</b><span>Clear the policy cache and rebuild the URL matchers; in distributed mode tell the other instances</span></li>
-  </ol>
-</figure>
-<p>The readable description of <code>hasAuthority('ROLE_ADMIN') and isAuthenticated()</code> is <code>((Has authority(ROLE_ADMIN) and Authenticated user))</code>. From the release after 0.3.0, all conditions stand in one pair of parentheses, joined as they are enforced: with <code>or</code> for URL targets, with <code>and</code> for method targets, and in both ways when the policy has both (<code>URL: (…); method: (…)</code>). 0.3.0 joins the conditions of a rule with <code>and</code>, puts each rule in parentheses and joins the rules with <code>or</code>.</p>
 <ul>
-  <li><strong>Telling other instances</strong> goes through a Redis topic when <code>contexa.infrastructure.mode: distributed</code> is set and Redisson is present. In standalone mode only the local instance reloads.</li>
-  <li><strong>Deleting</strong> resets to "Unset" every resource of the policy's targets that no other policy uses, deletes the automatically created permissions and the version records, and reloads. From the release after 0.3.0, a permission you created, one chosen for a group or a user, and one another policy names in its conditions are kept, and their resource goes back to "Awaiting Policy". The audit record (<code>POLICY_DELETED</code>) holds the reason you gave, each permission deleted has its own record (<code>PERMISSION_DELETED</code>), and the confirmation names the addresses and methods no other policy guards and the permissions that are deleted or stay. 0.3.0 deletes an automatically created permission even when it is used elsewhere.</li>
-  <li>Editing on the policy detail screen first records the content before the change as a version (<code>UPDATED</code>), then saves through the same checks. From the release after 0.3.0, the edit is refused, keeping what you typed, when another administrator saved the policy after you opened it, and an edit that leaves the policy with no target is refused too. API calls that send no <code>updatedAt</code> skip this check.</li>
-  <li><strong>The two policies CONTEXA starts with</strong>, number 1 for the console sign-in page (<code>/contexa/admin/login</code>) and number 2 for the admin area (<code>/contexa/admin/**</code>), cannot be deleted or rejected. An edit that would let in anyone but an administrator (number 2) or move the policy off the sign-in page (number 1) is refused. From the release after 0.3.0, an edit that would close the sign-in page, or evaluate number 2 before number 1, is refused as well.</li>
-  <li>When the policy service saves a policy whose conditions name permissions with <code>hasAuthority('…')</code>, it publishes a policy change event (<code>PolicyChangedEvent</code>) with those permission IDs; on delete it publishes one without permission IDs.</li>
+<li><strong>Assignment of the class:</strong> the AI model assigns it when it generates a template. A template with a missing or unknown class is <code>CONTEXT_DEPENDENT</code>. The class, the complexity score and the "approval required" mark can be changed with the API.</li>
+<li><strong>"Approval required" mark:</strong> information for administrators and the AI model. It does not restrict saving a policy.</li>
+<li><strong>Scope of generation:</strong> common templates, and templates for each method resource with parameters. Method resources are processed 10 at a time. Nothing is generated if there is no method resource.</li>
+<li><strong>Compatibility check:</strong> it checks, in order, whether ABAC conditions can be used, whether the domain matches, and whether the variables used in the expression are available. ABAC conditions can always be used for URLs; for methods this depends on the parameters.</li>
+<li><strong>API that generates the whole draft (<code>/generate</code>):</strong> it selects template IDs and values.</li>
+<li><strong>List of conditions:</strong> <code>GET /contexa/admin/policy-center/api/conditions</code> filters only by a keyword in the name and description.</li>
+<li><strong>Audit record:</strong> a change of classification and the generation or regeneration of templates are recorded as <code>CONDITION_TEMPLATE_CHANGED</code>. A save that changes no value is not recorded (<a href="admin.html#admin-change-audit">Audit records of admin changes</a>).</li>
 </ul>
-
-<h2 id="approval">Approving AI drafts</h2>
-<p>A policy written by AI must be approved before it is evaluated. Policies written by people (<code>MANUAL</code> · <code>IMPORTED</code>) need no approval (<code>NOT_REQUIRED</code>) and apply at once.</p>
-<figure class="dia">
-  <figcaption><strong>Approval states</strong>Only active policies with <code>APPROVED</code> or <code>NOT_REQUIRED</code> are evaluated.</figcaption>
-  <ol class="flow row">
-    <li class="model"><small>AI Mode</small><b>Source <code>AI_GENERATED</code> · <code>AI_EVOLVED</code></b></li>
-    <li class="pending"><b>Pending <code>PENDING</code></b><span>Listed, but not evaluated</span></li>
-  </ol>
-  <p class="then">Administrator decision</p>
-  <ul class="outcomes">
-    <li class="allow"><b>Approve <code>APPROVED</code></b><span>Becomes active and is evaluated at once</span></li>
-    <li class="block"><b>Reject <code>REJECTED</code></b><span>Inactive, never evaluated</span></li>
-  </ul>
-</figure>
-<ol>
-  <li>In Policy Center's "Policy List" tab (<code>/contexa/admin/policy-center?tab=list</code>), filter by approval status in the Approval box (<code>approvalStatus=</code>: Pending, Approved, Rejected, Not required). You can also filter by keyword, by State (<code>activeFilter=true</code> · <code>false</code>) and by Policy Health. "Conflicts or duplicates" (<code>health=ISSUES</code>) lists the policies of the conflicts and duplicates the policy check found, the ones the dashboard counts, under the line "{count} policy conflicts · {count} duplicates: {count} policies involved"; when the check cannot run: "The policy check could not run, so no policy is listed." The page links keep the search and every filter. "Previous" on the first page and "Next" on the last stay inside the list, and a page number before the first or after the last reads as the first or the last.</li>
-  <li>Open the policy (<code>/contexa/admin/policies/{id}</code>) to see its targets, conditions and the AI reasoning. Check the result in advance with the simulator and the impact analysis (<a href="#verify">Checking the effect</a>).</li>
-  <li>"Approve" in the list opens the AI validation window (<code>GET /contexa/admin/policy-center/api/{policyId}/ai-validation</code>). The policy can be approved only when no item fails.</li>
-  <li>Approve with <code>POST /contexa/admin/policies/{id}/approve</code>, reject with <code>POST /contexa/admin/policies/{id}/reject</code>. The person and time are recorded and the policies reload. The audit record is <code>POLICY_UPDATED</code> with the action <code>APPROVED</code> or <code>REJECTED</code>, which the dashboard's recent admin changes show as "Policy approved" or "Policy rejected" (<a href="admin.html#dashboard">Dashboard</a>). The list shows the reject button for pending policies only.</li>
-</ol>
 <table>
-  <thead><tr><th>AI validation item</th><th>Fail (blocks approval)</th><th>Warning</th></tr></thead>
-  <tbody>
-    <tr><td>Referential integrity</td><td>A role or permission the condition uses does not exist</td><td>—</td></tr>
-    <tr><td>Conflicts</td><td>A <code>CRITICAL</code> conflict</td><td>Other conflicts</td></tr>
-    <tr><td>Duplicates</td><td>An identical policy exists</td><td>Another policy already makes the same decisions (in 0.3.0, a similar policy exists)</td></tr>
-    <tr><td>Least privilege</td><td>—</td><td>The condition uses more than 10 roles or permissions</td></tr>
-    <tr><td>Dangerous patterns</td><td>—</td><td><code>permitAll</code> in an ALLOW or a DENY policy, or <code>isAuthenticated()</code> without a role check</td></tr>
-  </tbody>
+<thead><tr><th>API (under <code>/contexa/admin/api/conditions</code>)</th><th>Function</th></tr></thead>
+<tbody>
+<tr><td><code>GET /classified</code></td><td>List of templates by class</td></tr>
+<tr><td><code>GET /compatible/{resourceId}</code></td><td>Templates that can be used for the resource, with the compatibility results</td></tr>
+<tr><td><code>POST /check-compatibility</code></td><td>Compatibility check of one template and one resource</td></tr>
+<tr><td><code>PUT /{conditionId}/classification</code></td><td>Manual change of the class and the "approval required" mark</td></tr>
+<tr><td><code>POST /regenerate-fixed-templates</code></td><td>Regeneration of the generated templates. From the release after 0.3.0, the templates are replaced after all new ones are generated. If generation fails, the previous ones are kept and the response is <code>500</code>. 0.3.0 deletes the previous ones first (<code>400</code> if there is no resource).</td></tr>
+<tr><td><code>POST /generate-managed-resource-based</code>, <code>POST /generate-permission-based</code></td><td>Generation of templates. Both paths behave the same.</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h3 id="routes">Paths of Policy Center and policies</h3>
+<p>Paths that handle one policy are under <code>/contexa/admin/policies</code>. Paths for queries and batch work are under <code>/contexa/admin/policy-center</code>.</p>
+<details class="more"><summary>Paths for one policy<small>Detail, edit, delete, approve, reject</small></summary><div>
+<table>
+<thead><tr><th>Path under <code>/contexa/admin/policies</code></th><th>Function</th></tr></thead>
+<tbody>
+<tr><td><code>GET /{id}</code></td><td>Detail and edit screen</td></tr>
+<tr><td><code>POST /{id}/edit</code></td><td>Edit</td></tr>
+<tr><td><code>POST /delete/{id}</code></td><td>Delete</td></tr>
+<tr><td><code>POST /{id}/approve</code>, <code>/{id}/reject</code></td><td>Approve, reject</td></tr>
+<tr><td><code>GET /register</code></td><td>Empty form. It is saved with <code>POST /contexa/admin/policies</code>.</td></tr>
+<tr><td><code>GET /contexa/admin/policies</code></td><td>Redirect to the Policy List tab</td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>Paths of Policy Center<small>Queries, creation, validation, resources, permission cleanup</small></summary><div>
+<table>
+<thead><tr><th>Path under <code>/contexa/admin/policy-center</code></th><th>Function</th></tr></thead>
+<tbody>
+<tr><td><code>GET /api/roles</code></td><td>Search for roles (keyword, page)</td></tr>
+<tr><td><code>GET /api/available-permissions</code></td><td>Permissions found by keyword, and the permission IDs already linked to each selected role</td></tr>
+<tr><td><code>GET /api/role-gaps</code> <em class="since">After 0.3.0</em></td><td>Groups and accounts that have a selected role without the selected CRUD permissions</td></tr>
+<tr><td><code>GET /api/resources</code></td><td>List of resources (status, service owner, keyword)</td></tr>
+<tr><td><code>GET /api/conditions</code></td><td>List of condition templates (filtered only by a keyword in the name and description)</td></tr>
+<tr><td><code>GET /api/spel-permissions</code></td><td>Search for stored expression permissions (SecuritySpel)</td></tr>
+<tr><td><code>GET /api/stats</code></td><td>Number of roles, permissions, condition templates and policies, and of resources by status</td></tr>
+<tr><td><code>GET /api/policy-summaries</code></td><td>List of policy IDs, names and effects</td></tr>
+<tr><td><code>POST /api/quick-create</code></td><td>Creation in Quick Mode</td></tr>
+<tr><td><code>POST /create-policy</code></td><td>Save in Manual Mode. The Policy List opens after the form is submitted.</td></tr>
+<tr><td><code>POST /api/batch-create</code></td><td>Batch creation for several resources</td></tr>
+<tr><td><code>POST /api/validate</code>, <code>POST /api/validate-quick</code></td><td>Check before saving (Manual Mode, Quick Mode)</td></tr>
+<tr><td><code>GET /api/validation-report</code></td><td>Validation report of all policies</td></tr>
+<tr><td><code>GET /api/{policyId}/ai-validation</code></td><td>Validation before approval of an AI policy</td></tr>
+<tr><td><code>GET /api/{policyId}/deletion-impact</code> <em class="since">After 0.3.0</em></td><td>Changes caused by deleting the policy. It returns the permissions deleted and kept, and the addresses and methods left without a policy.</td></tr>
+<tr><td><code>POST /api/simulate</code>, <code>POST /api/impact-analysis</code>, <code>GET /api/matrix</code></td><td><a href="#verify">Verifying the result</a></td></tr>
+<tr><td><code>POST /refresh-resources</code></td><td>Runs the resource scan again to register new resources, writes empty policy descriptions, and aligns the resource status with the policies (<a href="resource-scanner.html#scan">Running a scan</a>).</td></tr>
+<tr><td><code>POST /api/resources/name-suggestions</code>, <code>POST /api/resources/names</code> <em class="since">After 0.3.0</em></td><td>Query and save the names that the AI model suggests for the selected resources (<a href="resource-scanner.html#naming">AI name suggestions</a>)</td></tr>
+<tr><td><code>POST /api/reset-policy-status</code></td><td>For the selected resources with the status "Awaiting Policy" (<code>PERMISSION_CREATED</code>) only, deletes the linked permission and changes the status to "Unset". It is the same as "Release Policy Link" on the screen.</td></tr>
+<tr><td><code>POST /api/migrate-to-crud</code></td><td>Converts <code>hasAuthority('URL_…')</code> and <code>hasAuthority('METHOD_…')</code> in conditions to CRUD permissions (<code>READ</code>, <code>WRITE</code>, <code>UPDATE</code>, <code>DELETE</code>). It runs only when called.</td></tr>
+<tr><td><code>POST /api/cleanup-old-permissions</code></td><td>Deletes the unused permissions among the automatically created permissions whose names start with <code>URL_</code> or <code>METHOD_</code>.</td></tr>
+</tbody>
+</table>
+<p>The three APIs that change permissions and conditions have the following restrictions and audit records.</p>
+<ul>
+<li><strong><code>reset-policy-status</code>:</strong> from the release after 0.3.0, it is refused if a role, a group or a user has the permission, or if the conditions of a policy use it. The place of use is returned. <code>RESOURCE_MANAGEMENT_CHANGED</code> (<code>RESOURCE_STATUS_RESET</code>) is recorded for each changed resource.</li>
+<li><strong><code>migrate-to-crud</code>:</strong> <code>POLICY_UPDATED</code> (<code>POLICY_MIGRATED_TO_CRUD</code>) is recorded for each changed policy.</li>
+<li><strong><code>cleanup-old-permissions</code>:</strong> permissions linked to a resource, held by a role, a group or a user, or used in the conditions of a policy are kept, and the response contains their names. 0.3.0 deletes them all. <code>PERMISSION_DELETED</code> is recorded for each deleted permission.</li>
+</ul>
+</div></details>
+
+<h3 id="extension">Service beans and previous paths</h3>
+<p>In server code, use <code>PolicyService</code> to read and change policies. The service beans below are not created if the application declares a bean of the same type (<code>@ConditionalOnMissingBean</code>).</p>
+<table>
+<thead><tr><th>Bean or path</th><th>Function</th></tr></thead>
+<tbody>
+<tr><td><code>PolicyService</code><br>(<code>io.contexa.contexaiam.security.xacml.pap.service</code>)</td><td>Reads, searches, creates, updates, deletes, approves and rejects policies, and provides the conflict check, validation, impact analysis, simulation, versions and rollback. The default implementation is <code>DefaultPolicyService</code>.</td></tr>
+<tr><td><code>io.contexa.contexaiam.service.PolicyService</code></td><td>A different class with the same name. It only reads and saves policies.</td></tr>
+<tr><td><code>BusinessPolicyService</code></td><td>Creates and updates policies from business rules, and converts policies to business rules.</td></tr>
+<tr><td><code>PolicyEnrichmentService</code></td><td>Writes the condition description with <code>PolicyTranslator</code>.</td></tr>
+<tr><td><code>PolicyBuilderService</code></td><td>An interface for templates, visual models and conflict analysis. It is registered as a bean, but nothing calls it at present.</td></tr>
+<tr><td><code>/contexa/admin/policy-builder</code></td><td>Path of the previous policy builder (including <code>from-resource</code>). The controller exists, but it cannot be used because there is no screen file. Write policies in Policy Center.</td></tr>
+</tbody>
 </table>
 
-<h2 id="verify">Checking the effect</h2>
-<table>
-  <thead><tr><th>Tool</th><th>Path</th><th>What it shows</th></tr></thead>
-  <tbody>
-    <tr><td>Simulator tab</td><td><code>POST /contexa/admin/policy-center/api/simulate</code></td><td>Enter a user and a request (URL path or method identifier, HTTP method) to see what the current policies decide. Add an unsaved candidate policy to compare before and after (allow → deny, deny → allow)</td></tr>
-    <tr><td>Impact analysis</td><td><code>POST /contexa/admin/policy-center/api/impact-analysis</code></td><td>Users who gain or lose access through this policy; the same as "Impact Analysis" on the policy detail screen</td></tr>
-    <tr><td>Access Matrix tab</td><td><code>GET /contexa/admin/policy-center/api/matrix</code></td><td>A roles × resources table, one row per HTTP method from the release after 0.3.0: access, the deciding policy, inheritance and conflicts per cell</td></tr>
-    <tr><td>Validation report</td><td><code>GET /contexa/admin/policy-center/api/validation-report</code></td><td>Check results for all policies. From the release after 0.3.0, a duplicate is a policy that can be deleted without changing a decision, the result names it (<code>redundantPolicyId</code>) and the one to keep (<code>keptPolicyId</code>), and <code>notes</code> lists the policies in force that decide nothing</td></tr>
-    <tr><td>Records of real requests</td><td><a href="admin.html#security-monitor">Security event log</a></td><td>Every URL policy decision is audited, both allow (<code>AUTHORIZATION_GRANTED</code>) and deny (<code>AUTHORIZATION_DENIED</code>)</td></tr>
-  </tbody>
-</table>
-<p>From the release after 0.3.0, the simulator, impact analysis and the access matrix use the same rules as enforcement: which policies take part, their order, how conditions are joined, the effect and the combining algorithm. Facts that exist only in a live request cannot be simulated, so <code>#ai</code> conditions count as true, and conditions that need the request or method arguments, such as <code>hasIpAddress</code> or an object-level <code>hasPermission</code>, count as false. <code>httpMethod</code> answers with the HTTP method of the test case, and agent conditions such as <code>isAgent()</code> answer as for a person's request. In 0.3.0 the impact analysis and the matrix can differ from enforcement, and <code>httpMethod</code> and agent conditions show as denied.</p>
-
-<h2 id="versions">Versions and rollback</h2>
-<p>The policy detail screen (<code>/contexa/admin/policies/{id}</code>) has "Version History", "Compare", "Rollback to this version" and "Impact Analysis". A rollback takes a change reason, restores that version's content, runs the expression and conflict checks again, and records a new version (<code>ROLLBACK</code>). From the release after 0.3.0, the content before the rollback is recorded first as a version (<code>UPDATED</code>).</p>
-<table>
-  <thead><tr><th>API (under <code>/contexa/admin/policy-center</code>)</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>GET /api/{policyId}/versions</code></td><td>List versions</td></tr>
-    <tr><td><code>GET /api/{policyId}/versions/{versionNumber}</code></td><td>One version's content</td></tr>
-    <tr><td><code>GET /api/{policyId}/versions/compare?v1=&amp;v2=</code></td><td>Differences between two versions, <code>v1</code> before and <code>v2</code> after. From the release after 0.3.0, the order of targets, rules and conditions is not compared, and the screen puts the older version before</td></tr>
-    <tr><td><code>POST /api/{policyId}/rollback/{versionNumber}</code></td><td>Roll back to that version (body <code>{"reason": "…"}</code>)</td></tr>
-  </tbody>
-</table>
-
-<h2 id="role-sync">Automatic role sync</h2>
-<p>When permissions are attached to a role or changed, CONTEXA creates or updates that role's automatic policy.</p>
-<figure class="dia">
-  <figcaption><strong>Role permissions change → automatic policy</strong>Runs apart from request handling (asynchronously).</figcaption>
-  <ol class="flow">
-    <li class="host"><small>Administrator</small><b>Creates a role or changes its permissions</b><span>Creating it with permissions, or updating it</span></li>
-    <li class="contexa"><small>Event</small><b><code>RolePermissionsChangedEvent</code></b><span>Handled by <code>PolicySynchronizationService</code></span></li>
-    <li class="contexa"><small>Policy</small><b><code>AUTO_POLICY_FOR_&lt;role name&gt;</code></b><span>Targets: the resources linked to the role's permissions. Condition: <code>hasAuthority('role') and (permission1 or permission2 …)</code>, each by the authority it gives, a permission by its name in upper case (more than 100 permissions are grouped in parentheses, 100 each). A role whose permissions guard no resource has no automatic policy. ALLOW, priority 500</span></li>
-    <li class="store"><small>Save</small><b>Update if the name exists, otherwise create</b><span>Same checks, versions and reload as any save</span></li>
-  </ol>
-</figure>
-<p>When several roles hold the same permission, each has its own automatic policy. From the release after 0.3.0 these are alternatives of one another: holding one of the roles is enough (<a href="#effect">Effect, priority and combining</a>).</p>
-<p>From the release after 0.3.0, when the automatic policy cannot be written, because it conflicts with another policy or for any other reason, the role keeps its change, the policy stays as it was, and an audit record with the action <code>AUTO_POLICY_SYNC_BLOCKED</code> holds the reason. The screen shows the reasons known at the save. 0.3.0 leaves the reason in the server log only.</p>
-<p>From the release after 0.3.0, renaming a role renames its automatic policy; in 0.3.0 the policy under the old name stays. In 0.3.0 the condition asks for a permission by its stored name and does not group them, so a permission whose name has lower-case letters lets nobody through. Save the role again after the update to rewrite its policy.</p>
-<p>Deleting a role deletes its automatic policy too. The policy service also has a method that creates an automatic policy per permission (<code>synchronizePolicyForPermission</code>), but nothing calls it today.</p>
-
-<h2 id="decision-settings">Decision settings</h2>
-<p>These decide how several matching policies are combined, and what happens when no policy applies.</p>
-<table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.policy.combining-algorithm</code></td><td><code>FIRST_APPLICABLE</code></td><td>Combining algorithm (table below)</td><td>When results should be combined by a rule such as "any deny wins" instead of priority</td></tr>
-    <tr><td><code>contexa.policy.no-matching-url-policy-decision</code></td><td><code>AUTHENTICATED</code></td><td>When no URL policy matches, or every matching one is not applicable (<code>DENY_UNLESS_PERMIT</code> denies in the latter case). <code>AUTHENTICATED</code> lets only a signed-in user through URLs without a policy (CONTEXA's own sign-in stays open); <code>PERMIT</code> keeps them open to everyone</td><td>To close the remaining URLs by default once your policies are in place (<code>DENY</code>)</td></tr>
-    <tr><td><code>contexa.policy.missing-method-policy-decision</code></td><td><code>PERMIT</code></td><td>When no method policy can run, or every one is not applicable (<code>DENY_UNLESS_PERMIT</code> denies in the latter case)</td><td>To close <code>@Protectable</code> methods that have no policy (<code>DENY</code>)</td></tr>
-  </tbody>
-</table>
-<table>
-  <thead><tr><th>Algorithm</th><th>Result</th></tr></thead>
-  <tbody>
-    <tr><td><code>FIRST_APPLICABLE</code></td><td>The first result that is not "not applicable"</td></tr>
-    <tr><td><code>DENY_OVERRIDES</code></td><td>Deny if any policy denies, otherwise allow if any allows</td></tr>
-    <tr><td><code>PERMIT_OVERRIDES</code></td><td>Allow if any policy allows, otherwise deny if any denies</td></tr>
-    <tr><td><code>DENY_UNLESS_PERMIT</code></td><td>Allow only if a matching policy allows, otherwise deny (also when all are not applicable). With no matching policy at all, the "decision when no policy applies"</td></tr>
-  </tbody>
-</table>
-<div class="note warn">
-  <strong>YAML values are overwritten by the system settings at startup.</strong> The default seed creates a <code>ctxa_system_settings</code> row (algorithm <code>FIRST_APPLICABLE</code>, <code>PERMIT</code> for methods, no value for URLs), and CONTEXA applies that row's values at startup and every time the system settings are saved; the decision for URLs is applied only once an operator has saved one, and until then the YAML value stays in effect (<code>AUTHENTICATED</code> without it). A row made by an earlier version holds <code>PERMIT</code> for URLs and keeps it. So change these three values in the admin console under "IAM → System Settings". Saving applies them to the instance at once, reloads the URL policies, and in distributed mode tells the other instances. YAML values are used only when there is no <code>ctxa_system_settings</code> row (for example with <code>contexa.iam.seed.enabled: false</code> before anyone saves the system settings).
-</div>
-<pre><code class="language-yaml">contexa:
-  datasource:
-    url: jdbc:postgresql://localhost:5432/contexa
-  iam:
-    seed:
-      enabled: false          # the values below apply only when no ctxa_system_settings row is created
-  policy:
-    combining-algorithm: DENY_OVERRIDES
-    no-matching-url-policy-decision: DENY
-    missing-method-policy-decision: PERMIT</code></pre>
-
-<h2 id="api">API reference</h2>
-<p>All of these are administrator (<code>ADMIN</code> role) paths. CONTEXA protects them in either mode (whatever the ownership); in the default SANDBOX, as in every combination but FULL + <code>CONTEXA_OWNED</code>, its administrator flow requires a CONTEXA administrator signed in to the console (<a href="admin.html#access">Protecting the admin console</a>). The paths in the table are under <code>/contexa/admin/policy-center</code>.</p>
-<table>
-  <thead><tr><th>Method · path</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>GET /api/roles</code></td><td>Search roles (keyword, page)</td></tr>
-    <tr><td><code>GET /api/available-permissions</code></td><td>Permissions found by keyword, and the permission IDs already mapped to each chosen role</td></tr>
-    <tr><td><code>GET /api/role-gaps</code></td><td>Groups and accounts that hold the chosen roles without the chosen CRUD permissions (from the release after 0.3.0)</td></tr>
-    <tr><td><code>GET /api/resources</code></td><td>Resources (status, service owner, keyword)</td></tr>
-    <tr><td><code>GET /api/conditions</code></td><td>Condition templates (filtered by a name or description keyword only)</td></tr>
-    <tr><td><code>GET /api/spel-permissions</code></td><td>Search stored expression permissions (SecuritySpel)</td></tr>
-    <tr><td><code>GET /api/stats</code></td><td>Counts of roles, permissions, condition templates, policies, and resources per status</td></tr>
-    <tr><td><code>GET /api/policy-summaries</code></td><td>Policy ID, name and effect</td></tr>
-    <tr><td><code>POST /api/quick-create</code></td><td>Quick Mode creation</td></tr>
-    <tr><td><code>POST /create-policy</code></td><td>Manual Mode save (form post, then the Policy List opens)</td></tr>
-    <tr><td><code>POST /api/batch-create</code></td><td>Batch creation for several resources</td></tr>
-    <tr><td><code>POST /api/validate</code> · <code>POST /api/validate-quick</code></td><td>Checks before saving (manual, quick)</td></tr>
-    <tr><td><code>GET /api/validation-report</code></td><td>Validation report for all policies</td></tr>
-    <tr><td><code>GET /api/{policyId}/ai-validation</code></td><td>Validation before approving an AI policy</td></tr>
-    <tr><td><code>GET /api/{policyId}/deletion-impact</code></td><td>What deleting the policy takes with it: permissions deleted and kept, addresses and methods left without a policy (from the release after 0.3.0)</td></tr>
-    <tr><td><code>POST /api/simulate</code> · <code>POST /api/impact-analysis</code> · <code>GET /api/matrix</code></td><td><a href="#verify">Checking the effect</a></td></tr>
-    <tr><td><code>POST /refresh-resources</code></td><td>Run the resource scan again to register new resources, fill empty policy descriptions, and align resource status with the policies (<a href="resource-scanner.html#scan">Running a scan</a>)</td></tr>
-    <tr><td><code>POST /api/resources/name-suggestions</code> · <code>POST /api/resources/names</code></td><td>Names suggested by the AI model for the chosen resources, and saving them (<a href="resource-scanner.html#naming">Naming</a>, from the release after 0.3.0)</td></tr>
-    <tr><td><code>POST /api/reset-policy-status</code></td><td>For the chosen resources that are "Awaiting Policy" (<code>PERMISSION_CREATED</code>) only, delete the linked permission and go back to "Unset". The "Release Policy Link" button. From the release after 0.3.0, refused, with where it is used, when a role holds the permission, when it was chosen for a group or a user, or when a policy names it in its conditions. Each resource set back is written to the audit log (<code>RESOURCE_MANAGEMENT_CHANGED</code>, <code>RESOURCE_STATUS_RESET</code>)</td></tr>
-    <tr><td><code>POST /api/migrate-to-crud</code></td><td>Rewrite <code>hasAuthority('URL_…')</code> · <code>hasAuthority('METHOD_…')</code> in conditions to CRUD permissions (READ · WRITE · UPDATE · DELETE). Runs only when called, and each policy rewritten is written to the audit log (<code>POLICY_UPDATED</code>, <code>POLICY_MIGRATED_TO_CRUD</code>)</td></tr>
-    <tr><td><code>POST /api/cleanup-old-permissions</code></td><td>Delete the automatically created permissions whose name starts with <code>URL_</code> or <code>METHOD_</code> and that nothing uses. One that is linked to a resource, held by a role, a group or a user, or named in the conditions of a policy is kept, and the answer names it (0.3.0 deletes them all). Each permission deleted is written to the audit log (<code>PERMISSION_DELETED</code>)</td></tr>
-  </tbody>
-</table>
-<p>Paths for one policy are under <code>/contexa/admin/policies</code>: detail and edit screen <code>GET /{id}</code>, update <code>POST /{id}/edit</code>, delete <code>POST /delete/{id}</code>, approve and reject <code>POST /{id}/approve</code> · <code>/{id}/reject</code>. An empty form (<code>GET /register</code>) saves with <code>POST /contexa/admin/policies</code>. <code>GET /contexa/admin/policies</code> redirects to the Policy List tab.</p>
-
-<h2 id="extension">Using it from code, and old paths</h2>
-<table>
-  <thead><tr><th>Bean · path</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>PolicyService</code> (<code>io.contexa.contexaiam.security.xacml.pap.service</code>)</td><td>Find and search, create, update, delete, approve and reject, conflicts, validation, impact analysis, simulation, versions and rollback. The default implementation is <code>DefaultPolicyService</code>. The class of the same name <code>io.contexa.contexaiam.service.PolicyService</code> is a different class that only finds and saves</td></tr>
-    <tr><td><code>BusinessPolicyService</code></td><td>Create and update from a business rule, read a policy back as a business rule</td></tr>
-    <tr><td><code>PolicyEnrichmentService</code></td><td>Fills the readable description through <code>PolicyTranslator</code></td></tr>
-    <tr><td><code>PolicyBuilderService</code></td><td>An interface for templates, visual models and conflict analysis. It is registered as a bean, but nothing calls it today</td></tr>
-    <tr><td><code>/contexa/admin/policy-builder</code></td><td>The old policy builder path (including <code>from-resource</code>). The controller remains, but its screen file does not exist, so it cannot be used. Author policies in Policy Center</td></tr>
-  </tbody>
-</table>
-<p>Each of these service beans is not created when the application declares a bean of the same type (<code>@ConditionalOnMissingBean</code>).</p>
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="xacml.html">Authorization Overview</a><span>Structure of a policy, decision rules, combining algorithms and default decisions</span></li>
+<li><a href="end-to-end-workflow.html">Dynamic Authorization End to End</a><span>Four scenarios: URLs, methods, AI drafts and moving static rules</span></li>
+<li><a href="resource-scanner.html">Resource Scanner</a><span>Registration of the URLs and methods that policies protect</span></li>
+<li><a href="ai-security-expressions.html">AI Security Expressions</a><span>Expressions that look up the stored AI decision in conditions</span></li>
+</ul>

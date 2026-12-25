@@ -1,106 +1,122 @@
-<h1>Permission Evaluators: hasPermission</h1>
-  <p class="lead">What <code>hasPermission(...)</code> in a method policy condition looks at to answer true or false. Covers creating permissions and attaching them to roles, the five built-in domains, the synonyms of action names, and building an evaluator for a new domain.</p>
+<h1>Permission Evaluators</h1>
+<p class="lead">This page describes when <code>hasPermission(...)</code> in the condition of a method policy is true. You can add evaluators for the business objects of your application.</p>
 
-<div class="note">
-  <strong>Terms on this page.</strong> A <strong>permission</strong> is a name for "what may be done", and a <strong>role</strong> is a unit that bundles permissions and is given to a user. A <strong>domain</strong> is the kind of business object a permission is set on (<code>USER</code>, <code>ROLE</code>, <code>GROUP</code> and so on). An <strong>evaluator</strong> is the code that computes the true or false of <code>hasPermission(...)</code>, one for each domain. <strong><code>PermissionAuthority</code></strong> is the CONTEXA permission entry carried in the login information. A <strong>protected method</strong> is a method with <code>@Protectable</code>, and the policy set on it is a <strong>method policy</strong> (<a href="xacml.html">Authorization Overview</a>).
-</div>
-
-<h2 id="what-it-checks">What hasPermission actually checks</h2>
-<p><code>hasPermission(...)</code> is Spring Security's object permission expression. CONTEXA's <code>CompositePermissionEvaluator</code> (a Spring <code>PermissionEvaluator</code>) picks one domain evaluator and hands it over. The built-in evaluators do not look at the target object or ID; they only check <strong>whether one of the signed-in user's permission names contains both the domain word and an action word</strong>.</p>
-<ol>
-  <li>Only the user's <code>PermissionAuthority</code> entries, which come from CONTEXA permission records, count. Other authorities such as roles (<code>ROLE_...</code>) are ignored.</li>
-  <li>That permission's target type must be <code>METHOD</code>.</li>
-  <li>It is true when the permission name (upper case) contains the domain word (for example <code>USER</code>) and one of the action's synonyms (<a href="#synonyms">below</a>) <strong>as substrings</strong>.</li>
-  <li>The target object or ID takes no part in the decision. The only per-object check is the owner check of <code>@Protectable(ownerField)</code> (<a href="#ownership">With the owner check</a>).</li>
+<h2 id="what-it-checks">What hasPermission checks</h2>
+<p>A built-in evaluator checks <strong>whether the name of a permission of the signed-in user contains both the domain word and the action word</strong>. It does not check the target object or ID. A domain is the type of business object for which a permission is given, such as <code>USER</code> or <code>GROUP</code>.</p>
+<figure class="dia">
+<figcaption><strong>Evaluation order of <code>hasPermission(#id, 'USER', 'READ')</code></strong>The result is false if any step does not pass.</figcaption>
+<ol class="flow num">
+<li class="contexa"><b>Select the evaluator</b><span>The one evaluator for the <code>USER</code> domain is selected.</span></li>
+<li class="contexa"><b>Check the permission type</b><span>Only the CONTEXA permissions of the user (<code>PermissionAuthority</code>) with the target type <code>METHOD</code> are checked. Roles (<code>ROLE_...</code>) and other authorities are excluded.</span></li>
+<li class="contexa"><b>Check the permission name</b><span>The upper-case name must contain <code>USER</code>, and <code>READ</code> or one of its <a href="#synonyms">synonyms</a>, as substrings.</span></li>
+<li class="contexa"><b>Check the owner (optional)</b><span>The owner of the target object is checked only if the method has <code>@Protectable(ownerField)</code>.</span></li>
 </ol>
+</figure>
 <table>
-  <thead><tr><th>Permission the user holds</th><th>Expression</th><th>Result</th></tr></thead>
-  <tbody>
-    <tr><td><code>METHOD_USERSERVICE_GETUSER</code> (target type METHOD)</td><td><code>hasPermission(#id, 'USER', 'READ')</code></td><td>True: it contains USER and GET (a READ synonym)</td></tr>
-    <tr><td><code>METHOD_REPORTSERVICE_EXPORTREPORT</code> (METHOD)</td><td>Same</td><td>False: no USER</td></tr>
-    <tr><td><code>USER_READ</code> (target type URL)</td><td>Same</td><td>False: the target type is not METHOD</td></tr>
-  </tbody>
+<thead><tr><th>Permission of the user</th><th>Target type</th><th>Result of <code>hasPermission(#id, 'USER', 'READ')</code></th></tr></thead>
+<tbody>
+<tr><td><code>METHOD_USERSERVICE_GETUSER</code></td><td><code>METHOD</code></td><td>True. The name contains <code>USER</code> and <code>GET</code>, a synonym of <code>READ</code>.</td></tr>
+<tr><td><code>METHOD_REPORTSERVICE_EXPORTREPORT</code></td><td><code>METHOD</code></td><td>False. The name does not contain <code>USER</code>.</td></tr>
+<tr><td><code>USER_READ</code></td><td><code>URL</code></td><td>False. The target type is not <code>METHOD</code>.</td></tr>
+</tbody>
 </table>
-<div class="note warn">
-  <strong>For your application's users who are not CONTEXA accounts it is usually false.</strong> <code>PermissionAuthority</code> entries are put by CONTEXA's user store into the sign-in of users who sign in with a CONTEXA account (your application's users under FULL + <code>CONTEXA_OWNED</code>, and the console's administrators). In the default SANDBOX, where your application keeps its sign-in, and under FULL + <code>HOST_OWNED</code>, where CONTEXA's main chain signs your users in from your application's user store, your sign-in carries none, so the built-in evaluators answer false. To decide by your application's own authorities, change the decision rule in a <a href="#custom">custom evaluator</a>.
-</div>
+<div class="note warn"><b>For users without a CONTEXA account, the result is usually false</b><p><code>PermissionAuthority</code> is granted only to users who sign in with a CONTEXA account. These are the administrators of the admin console, and the users of an application with <code>FULL</code> (CONTEXA handles sign-in) and <code>CONTEXA_OWNED</code>.</p><p>Users who sign in from the user store of the application (<code>SANDBOX</code>, the default, or <code>FULL</code> with <code>HOST_OWNED</code>) do not have it. To evaluate the application's own authorities, change the evaluation rule in a <a href="#custom">domain evaluator</a>.</p></div>
 
-<h2 id="prepare">Preparation: create permissions and attach them to roles</h2>
+<h2 id="prepare">Creating permissions and attaching them to roles</h2>
+<p>An evaluator checks the <strong>name</strong> of a permission, so the name must contain the domain word and the action word. The action type field is not used in the evaluation.</p>
 <ol>
-  <li>Create permissions in the admin screen IAM &gt; Permission Management (<code>/contexa/admin/permissions</code>). The fields are name, friendly name, description, target type (<code>URL</code>, <code>METHOD</code>) and action type (<code>READ</code>, <code>WRITE</code>, <code>EXECUTE</code>, <code>DELETE</code>, <code>ALL</code>).</li>
-  <li>The evaluators look at the <strong>name</strong>, not the action type field. Put the domain and action words in the name (by convention <code>DOMAIN_ACTION</code>, for example <code>USER_READ</code>) and set the target type to <code>METHOD</code>. From the release after 0.3.0 a new name that starts with <code>ROLE_</code>, or that differs from another only in upper and lower case, is refused; for the ROLE and ROLE_HIERARCHY domains put the words in another order, such as <code>READ_ROLE</code>. The substring rule matches it all the same, and permissions that have such a name already keep it.</li>
-  <li>Permissions created from resources in Policy Center get automatic names: <code>METHOD_{CLASS}_{METHOD}</code> for METHOD resources and <code>URL_{address}</code> for URL resources (characters other than letters and digits become <code>_</code>), all upper case. Automatic names can match through the substring rule too: <code>METHOD_ORDERSERVICE_UPDATEORDER</code> matches ORDER and UPDATE. When another resource has the automatic name already, the resource's number is added to its end from the release after 0.3.0; in 0.3.0 the permission moves to the later resource.</li>
-  <li>Attach permissions to a role in IAM &gt; Role Management (<code>/contexa/admin/roles</code>) and give the role to users or groups. At sign-in the permissions chosen when the role was given are carried as <code>PermissionAuthority</code>, or all of the role's permissions when none was chosen. The value is the permission name in upper case. A role hierarchy adds the roles below, not their permissions. From the release after 0.3.0 a group that is switched off gives nothing.</li>
+<li><strong>Create a permission:</strong> in the admin console, open IAM &gt; Permission Management (<code>/contexa/admin/permissions</code>). The recommended format of the name is <code>DOMAIN_ACTION</code> (example: <code>USER_READ</code>). Set the target type to <code>METHOD</code>.</li>
+<li><strong>Attach it to a role:</strong> attach the permission to the role in IAM &gt; Role Management (<code>/contexa/admin/roles</code>).</li>
+<li><strong>Give the role to users:</strong> give the role to users or groups. At the next sign-in, the upper-case name of the permission is added to the sign-in information.</li>
 </ol>
+<details class="more"><summary>Permissions granted at sign-in, and limits of names<small>Role hierarchy, inactive groups, names that start with <code>ROLE_</code>, permissions created from resources</small></summary><div>
+<ul>
+<li><strong>Scope of the granted permissions:</strong> only the permissions selected when the role was given are added. If none was selected, all permissions of the role are added.</li>
+<li><strong>Role hierarchy:</strong> lower roles are added, but not their permissions.</li>
+<li><strong>Inactive groups:</strong> from the release after 0.3.0, an inactive group does not grant roles or permissions.</li>
+<li><strong>Input fields:</strong> name, friendly name, description, target type (<code>URL</code>, <code>METHOD</code>) and action type (<code>READ</code>, <code>WRITE</code>, <code>EXECUTE</code>, <code>DELETE</code>, <code>ALL</code>).</li>
+<li><strong>Names that cannot be used</strong> <em class="since">After 0.3.0</em><strong>:</strong> a new name that starts with <code>ROLE_</code>, or that differs from another permission only in upper and lower case, is refused. Names that are already stored are kept.</li>
+<li><strong>Permissions of the <code>ROLE</code> and <code>ROLE_HIERARCHY</code> domains:</strong> change the order of the words, for example <code>READ_ROLE</code>. The result is the same because substrings are checked.</li>
+<li><strong>Permissions created from resources:</strong> Policy Center assigns the name automatically. It is <code>METHOD_{CLASS}_{METHOD}</code> for a METHOD resource and <code>URL_{address}</code> for a URL resource, all in upper case. Characters of the address other than letters and digits are converted to <code>_</code>.</li>
+<li><strong>Evaluation of automatic names:</strong> the same rule applies. For example, <code>METHOD_ORDERSERVICE_UPDATEORDER</code> matches <code>ORDER</code> and <code>UPDATE</code>.</li>
+<li><strong>Duplicate automatic names:</strong> if another resource already uses the name, the resource number is added to the end from the release after 0.3.0. In 0.3.0 the permission is linked to the resource created later.</li>
+</ul>
+</div></details>
 
-<h2 id="where">Where it is used</h2>
+<h2 id="where">Where it can be used</h2>
+<p>Use it only in the conditions of <code>@Protectable</code> method policies. It works regardless of the security mode and authentication ownership.</p>
 <table>
-  <thead><tr><th>Where</th><th>Works?</th></tr></thead>
-  <tbody>
-    <tr><td>Conditions of <code>@Protectable</code> method policies</td><td>Yes (in either mode, whatever the ownership)</td></tr>
-    <tr><td><code>@PreAuthorize</code> and other Spring method security</td><td>CONTEXA registers no handler that uses this evaluator for the application's method security (it is used only for the <code>@PreAuthorize</code> of CONTEXA's own classes, and when the application turns method security on itself, the application's method security evaluates those classes too)</td></tr>
-    <tr><td>Conditions of URL policies</td><td>No. It is removed at load time. An <code>ALLOW</code> policy that had only <code>hasPermission</code> always denies; a <code>DENY</code> policy always applies</td></tr>
-  </tbody>
+<thead><tr><th>Location</th><th>Availability</th></tr></thead>
+<tbody>
+<tr><td>Conditions of <code>@Protectable</code> method policies</td><td>Available</td></tr>
+<tr><td>Conditions of URL policies</td><td>Not available. It is removed at load time. An <code>ALLOW</code> policy with only <code>hasPermission</code> always denies, and a <code>DENY</code> policy always applies.</td></tr>
+<tr><td>Spring method security of the application, such as <code>@PreAuthorize</code></td><td>The CONTEXA evaluators are not used.</td></tr>
+</tbody>
 </table>
-<p>A check over the whole role is <code>hasRole(...)</code>, and protecting each method with database policies is <a href="protectable.html"><code>@Protectable</code></a>; <code>hasPermission</code> is for checking permission names inside such a policy's condition. A <code>#name</code> in a condition is a method parameter name. <code>#targetId</code> has a value only when a parameter has that name. Method policies join conditions with <code>and</code>, so it can sit alongside other conditions.</p>
+<details class="more"><summary>Variables in conditions, and Spring method security<small>Parameter names, use with other conditions, scope of the expression handler</small></summary><div>
+<ul>
+<li><strong>Variables in conditions:</strong> <code>#name</code> is the name of a method parameter. <code>#targetId</code> has a value only if there is a parameter with this name.</li>
+<li><strong>Use with other conditions:</strong> method policies join conditions with <code>and</code>, so it can be added as a separate condition. Use <code>hasRole(...)</code> to check a whole role.</li>
+<li><strong>Spring method security:</strong> CONTEXA does not register an expression handler with this evaluator in the application's method security. It is used only for <code>@PreAuthorize</code> of CONTEXA's own classes. If the application enables method security itself, that method security also evaluates the CONTEXA classes.</li>
+</ul>
+</div></details>
 
-<h2 id="domains">Built-in domains and examples</h2>
+<h2 id="domains">Built-in domains</h2>
+<p>There are five built-in evaluators with the same evaluation rule. They differ only in the names of the domain and the repository bean.</p>
 <table>
-  <thead><tr><th>Domain</th><th>Target type with three arguments</th><th>Permission prefix with two arguments</th><th>Repository bean (for the owner check)</th></tr></thead>
-  <tbody>
-    <tr><td>USER</td><td><code>'USER'</code></td><td><code>USER_</code></td><td><code>userRepository</code></td></tr>
-    <tr><td>ROLE</td><td><code>'ROLE'</code></td><td><code>ROLE_</code></td><td><code>roleRepository</code></td></tr>
-    <tr><td>ROLE_HIERARCHY</td><td><code>'ROLE_HIERARCHY'</code></td><td><code>ROLE_HIERARCHY_</code></td><td><code>roleHierarchyRepository</code></td></tr>
-    <tr><td>GROUP</td><td><code>'GROUP'</code></td><td><code>GROUP_</code></td><td><code>groupRepository</code></td></tr>
-    <tr><td>PERMISSION</td><td><code>'PERMISSION'</code></td><td><code>PERMISSION_</code></td><td><code>permissionRepository</code></td></tr>
-  </tbody>
+<thead><tr><th>Domain</th><th>Target type with three arguments</th><th>Permission prefix with two arguments</th><th>Repository bean for the owner check</th></tr></thead>
+<tbody>
+<tr><td>USER</td><td><code>'USER'</code></td><td><code>USER_</code></td><td><code>userRepository</code></td></tr>
+<tr><td>ROLE</td><td><code>'ROLE'</code></td><td><code>ROLE_</code></td><td><code>roleRepository</code></td></tr>
+<tr><td>ROLE_HIERARCHY</td><td><code>'ROLE_HIERARCHY'</code></td><td><code>ROLE_HIERARCHY_</code></td><td><code>roleHierarchyRepository</code></td></tr>
+<tr><td>GROUP</td><td><code>'GROUP'</code></td><td><code>GROUP_</code></td><td><code>groupRepository</code></td></tr>
+<tr><td>PERMISSION</td><td><code>'PERMISSION'</code></td><td><code>PERMISSION_</code></td><td><code>permissionRepository</code></td></tr>
+</tbody>
 </table>
-<p>Target types ignore case. The five built-in evaluators differ only in domain and repository bean name; their decision rule is the same.</p>
 <pre><code class="language-text">hasPermission(#id, 'USER', 'READ')
 hasPermission(#id, 'ROLE', 'EDIT')
 hasPermission(#groupId, 'GROUP', 'DELETE')
 hasPermission(null, 'USER_READ')
 hasPermission(#userId, 'USER', 'UPDATE') and T(java.time.LocalTime).now().getHour() &lt; 18</code></pre>
 <ul>
-  <li>Domains such as ORDER, DOCUMENT, REPORT or PAYMENT have no evaluator. To use them, <a href="#custom">build one</a>; without it a three-argument expression ends in an exception.</li>
-  <li>Write time conditions with <code>T(java.time.LocalTime)</code> and the like. There is no <code>#time</code> variable.</li>
+<li><strong>Other domains:</strong> domains such as ORDER, DOCUMENT, REPORT and PAYMENT require <a href="#custom">an evaluator of your own</a>. Without one, an expression with three arguments ends with an exception.</li>
+<li><strong>Time conditions:</strong> write them with <code>T(java.time.LocalTime)</code> and similar types. Variables such as <code>#time</code> are not provided.</li>
 </ul>
-
-<h2 id="synonyms">Action names and synonyms</h2>
+<h3 id="synonyms">Action names and synonyms</h3>
+<p>If the action in the expression belongs to one of the groups below, any word of the group in the permission name matches. For an action outside the groups, such as <code>EXPORT</code>, only the same word matches.</p>
 <table>
-  <thead><tr><th>Action</th><th>Words treated as the same</th></tr></thead>
-  <tbody>
-    <tr><td>Read</td><td><code>GET</code>, <code>FIND</code>, <code>READ</code>, <code>FETCH</code>, <code>VIEW</code>, <code>RETRIEVE</code>, <code>LIST</code>, <code>SEARCH</code></td></tr>
-    <tr><td>Create</td><td><code>CREATE</code>, <code>SAVE</code>, <code>ADD</code>, <code>INSERT</code>, <code>REGISTER</code>, <code>POST</code></td></tr>
-    <tr><td>Update</td><td><code>UPDATE</code>, <code>EDIT</code>, <code>MODIFY</code>, <code>CHANGE</code>, <code>PATCH</code>, <code>PUT</code></td></tr>
-    <tr><td>Delete</td><td><code>DELETE</code>, <code>REMOVE</code>, <code>DESTROY</code>, <code>DROP</code>, <code>ERASE</code>, <code>PURGE</code>, <code>CLEAR</code>, <code>TRUNCATE</code></td></tr>
-  </tbody>
+<thead><tr><th>Action</th><th>Words treated as the same</th></tr></thead>
+<tbody>
+<tr><td>Read</td><td><code>GET</code>, <code>FIND</code>, <code>READ</code>, <code>FETCH</code>, <code>VIEW</code>, <code>RETRIEVE</code>, <code>LIST</code>, <code>SEARCH</code></td></tr>
+<tr><td>Create</td><td><code>CREATE</code>, <code>SAVE</code>, <code>ADD</code>, <code>INSERT</code>, <code>REGISTER</code>, <code>POST</code></td></tr>
+<tr><td>Update</td><td><code>UPDATE</code>, <code>EDIT</code>, <code>MODIFY</code>, <code>CHANGE</code>, <code>PATCH</code>, <code>PUT</code></td></tr>
+<tr><td>Delete</td><td><code>DELETE</code>, <code>REMOVE</code>, <code>DESTROY</code>, <code>DROP</code>, <code>ERASE</code>, <code>PURGE</code>, <code>CLEAR</code>, <code>TRUNCATE</code></td></tr>
+</tbody>
 </table>
-<ul>
-  <li>When the action in the expression belongs to a group, any word of that group in the permission name is enough. An action outside the groups (for example <code>EXPORT</code>) is looked for as that word alone.</li>
-  <li>With two arguments, the action is what remains after removing the domain prefix from the permission string. <code>hasPermission(#user, 'USER_FETCH')</code> is FETCH, in the read group, so it is true when a METHOD permission's name contains USER and GET, READ or another read word.</li>
-</ul>
-
-<h2 id="routing">How the evaluator is chosen</h2>
+<h3 id="routing">Selection of the evaluator</h3>
+<p>Each expression uses one evaluator. If its result is false, no other evaluator is tried.</p>
 <figure class="dia">
-  <figcaption><strong>The way of choosing depends on the number of arguments</strong>Only the chosen evaluator decides; it never falls through to the next one.</figcaption>
-  <div class="compare">
-    <div><b>Two arguments: <code>hasPermission(target, 'USER_READ')</code></b><ul><li>Picks the evaluator whose <code>DOMAIN_</code> starts the permission string</li><li>No matching evaluator: false</li><li>A <code>null</code> permission: true when there is a target</li></ul></div>
-    <div><b>Three arguments: <code>hasPermission(ID, 'USER', 'READ')</code></b><ul><li>Picks the evaluator whose domain equals the target type (case ignored)</li><li>No matching evaluator: an exception (<code>IllegalArgumentException</code>), and the call fails</li><li>A <code>null</code> action: true</li></ul></div>
-  </div>
+<figcaption><strong>Difference by number of arguments</strong>The result without a matching evaluator is different.</figcaption>
+<div class="compare">
+<div><b>Two arguments<br><code>hasPermission(target, 'USER_READ')</code></b><ul><li>Selects the evaluator for which the permission string starts with <code>DOMAIN_</code></li><li>The rest after the prefix is the action</li><li>Without an evaluator, the result is false</li><li>If the permission is <code>null</code>, the result is true when there is a target</li></ul></div>
+<div><b>Three arguments<br><code>hasPermission(ID, 'USER', 'READ')</code></b><ul><li>Selects the evaluator whose domain equals the target type (not case-sensitive)</li><li>The third argument is the action</li><li>Without an evaluator, the call fails with an exception (<code>IllegalArgumentException</code>)</li><li>If the action is <code>null</code>, the result is true</li></ul></div>
+</div>
 </figure>
+<details class="more"><summary>Example with two arguments, and domains with overlapping names<small><code>USER_FETCH</code>, <code>ROLE_HIERARCHY_READ</code>, calls without sign-in</small></summary><div>
 <ul>
-  <li>The evaluators are collected at startup and checked <strong>longest domain name first</strong>. So <code>ROLE_HIERARCHY_READ</code> goes to the <code>ROLE_HIERARCHY</code> evaluator, not the <code>ROLE</code> one. USER and ROLE have the same length, but their prefixes never overlap, so their order does not matter.</li>
-  <li>Without sign-in it is always false.</li>
-  <li><code>DomainPermissionEvaluator</code> is the evaluator interface; the decision rule above lives in the base class <code>AbstractDomainPermissionEvaluator</code>.</li>
+<li><strong>Example with two arguments:</strong> the action of <code>hasPermission(#user, 'USER_FETCH')</code> is <code>FETCH</code>, which belongs to the read group. The result is true if the user has a METHOD permission whose name contains <code>USER</code> and <code>GET</code>, <code>READ</code> or another read word.</li>
+<li><strong>Overlapping domain names:</strong> evaluators with longer domain names are checked first. The <code>ROLE_HIERARCHY</code> evaluator, not the <code>ROLE</code> evaluator, handles <code>ROLE_HIERARCHY_READ</code>. <code>USER</code> and <code>ROLE</code> have the same length, but their prefixes do not overlap, so their order has no effect.</li>
+<li><strong>Calls without sign-in:</strong> the result is always false.</li>
 </ul>
+</div></details>
 
-<h2 id="ownership">With the owner check</h2>
-<p>In a method policy, when <code>hasPermission</code> is true and the method carries <code>@Protectable(ownerField = "...")</code>, the target's owner is checked next. With two arguments the field is read from the object passed; with three, from the entity the chosen evaluator reads through <code>findById</code> on its repository bean. It is compared with the signed-in user's name. The rules are in <a href="protectable.html#owner-field">@Protectable &gt; Owner check</a>.</p>
+<h2 id="ownership">Relation to the owner check</h2>
+<p>Only <code>@Protectable(ownerField = "...")</code> provides a check for each object. If <code>hasPermission</code> is true, the value of the specified field is then compared with the name of the signed-in user.</p>
+<p>With two arguments, the field is read from the object passed. With three arguments, it is read from the entity that the selected evaluator loads with <code>findById</code> of its repository bean. <a href="protectable.html#owner-field">Owner check</a> describes all the rules.</p>
 
-<h2 id="custom">Custom domain evaluators</h2>
-<p>To use a new domain (for example DOCUMENT), register a bean that <strong>extends</strong> <code>AbstractDomainPermissionEvaluator</code>. Implementing only the <code>DomainPermissionEvaluator</code> interface fails at startup with <code>ClassCastException</code>, because the collector casts every evaluator to the base class.</p>
-<pre><code class="language-java">import io.contexa.contexaiam.security.xacml.pdp.evaluation.method.AbstractDomainPermissionEvaluator;
+<h2 id="custom">Adding a domain evaluator</h2>
+<p>To use a new domain (example: DOCUMENT), register a bean that <strong>extends</strong> <code>AbstractDomainPermissionEvaluator</code>. Auto-configuration collects all registered evaluators, so no other setting is required.</p>
+<pre data-title="DocumentPermissionEvaluator.java"><code class="language-java">import io.contexa.contexaiam.security.xacml.pdp.evaluation.method.AbstractDomainPermissionEvaluator;
 import org.springframework.context.ApplicationContext;
 import org.springframework.stereotype.Component;
 
@@ -128,10 +144,23 @@ public class DocumentPermissionEvaluator extends AbstractDomainPermissionEvaluat
         return applicationContext;
     }
 }</code></pre>
-<ul>
-  <li>Write <code>domain()</code> in upper case. The permission string is upper-cased before comparison, but the domain name is not.</li>
-  <li><code>repositoryBeanName()</code> is the repository bean used to read the entity through <code>findById</code> for the three-argument owner check (a Spring Data repository works). Without the bean the owner check denies.</li>
-  <li>Once it is a bean, auto-configuration collects every evaluator and sorts them by length; nothing else is needed. To replace the <code>CompositePermissionEvaluator</code> itself, declare a bean of that type named <code>contexaCompositePermissionEvaluator</code>; one with another name does not change what CONTEXA uses.</li>
-  <li>To change the decision rule, override <code>checkPermission(Authentication, Object)</code> (protected), for example to decide by your application's own authorities for your application's users who are not CONTEXA accounts (SANDBOX, FULL + <code>HOST_OWNED</code>).</li>
-  <li>You can now write <code>hasPermission(#docId, 'DOCUMENT', 'READ')</code> and <code>hasPermission(#document, 'DOCUMENT_UPDATE')</code>.</li>
+<p>After registration, <code>hasPermission(#docId, 'DOCUMENT', 'READ')</code> and <code>hasPermission(#document, 'DOCUMENT_UPDATE')</code> can be used in policy conditions.</p>
+<table>
+<thead><tr><th>Method</th><th>Return value or implementation</th></tr></thead>
+<tbody>
+<tr><td><code>domain()</code></td><td>Name of the domain. <strong>It must be in upper case.</strong> The permission string is converted to upper case for the comparison, but the domain name is not.</td></tr>
+<tr><td><code>repositoryBeanName()</code></td><td>Name of the repository bean for the entity whose owner is checked with three arguments. A Spring Data repository with <code>findById</code> can be used. Without the bean, the owner check denies the call.</td></tr>
+<tr><td><code>checkPermission(Authentication, Object)</code></td><td>Evaluation rule (<code>protected</code>, overriding is optional). Override it to evaluate users without a CONTEXA account (<code>SANDBOX</code>, or <code>FULL</code> with <code>HOST_OWNED</code>) by the application's own authorities.</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>With only the interface, the application cannot start</b><p>A bean that implements only the <code>DomainPermissionEvaluator</code> interface causes a <code>ClassCastException</code> at startup. When the evaluators are collected, each one is cast to the base class <code>AbstractDomainPermissionEvaluator</code>.</p></div>
+<details class="more"><summary>Replacing the component that selects the evaluator<small><code>CompositePermissionEvaluator</code>, bean name</small></summary><div>
+<p><code>hasPermission(...)</code> is the object permission expression of Spring Security. In CONTEXA, <code>CompositePermissionEvaluator</code> (an implementation of the Spring <code>PermissionEvaluator</code>) selects the domain evaluator. To replace it, register a bean of the same type with the name <code>contexaCompositePermissionEvaluator</code>. A bean with another name does not change the evaluator that CONTEXA uses.</p>
+</div></details>
+
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="protectable.html">@Protectable</a><span>Connecting method policies and the owner check</span></li>
+<li><a href="policy.html#conditions">Writing conditions</a><span>Examples of conditions by goal, and the checks on conditions</span></li>
+<li><a href="xacml.html">Authorization Overview</a><span>How policies, roles and permissions apply to a request</span></li>
 </ul>
