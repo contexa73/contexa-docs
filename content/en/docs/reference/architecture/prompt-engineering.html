@@ -1,315 +1,378 @@
 <h1>The Decision Prompt</h1>
-  <p class="lead">What the AI model receives when CONTEXA hands it a decision (the decision prompt). The page covers what the model gets, the order the text is built in, which fact goes into which block, the form of the model's answer and how CONTEXA checks it, and what an application can change.</p>
+<p class="lead">The decision prompt is the input that CONTEXA sends to the AI model when it requests a decision. This page describes the facts in the prompt, the format and check of the model's answer, and what an application can change.</p>
+<div class="learn"><b>What this page covers</b><ul><li>The content of the two prompts sent to the model, and the sources of the facts</li><li>The answer format, the answer check and the minimum-action rules</li><li>The values that an application provides and the settings it can change</li></ul></div>
 
-<h2 id="overview">Overview</h2>
-<p>For each decision it hands to the AI model, CONTEXA sends two texts. The <strong>system text</strong> is a set of instructions: the model's role, how to read the facts, and how to answer. The <strong>user text</strong> states the facts of that one request, split into blocks. The model answers with one JSON object that holds an action: allow (ALLOW), step-up authentication (CHALLENGE), hold for review (ESCALATE) or block (BLOCK). CONTEXA checks that the answer follows the format and the citation rules, and only then records it as the decision. When the first analysis (Layer 1) answers hold for review (ESCALATE), a second analysis (Layer 2) decides again from the same text plus the facts it newly found.</p>
-<p>The work is split. The CONTEXA engine collects and computes the facts and writes them into the user text. It first puts the facts into one form, the <strong>canonical context</strong>, and builds the user text from it. The model reads the facts and chooses the action. The product default version has no rule or threshold that picks an action. A floor on the action is added to the system text only when the host turns it on (<a href="#minimum-action">Minimum action rules</a>).</p>
+<h2 id="overview">Structure of the prompt</h2>
+<p>For each decision, CONTEXA sends a system prompt and a user prompt to the model. The model chooses allow (ALLOW), step-up authentication (CHALLENGE), hold for review (ESCALATE) or block (BLOCK), and answers in JSON.</p>
 <figure class="dia">
-  <figcaption><strong>From facts to a decision</strong>Left to right. One version is fixed for each decision (event), and the second analysis of the same event uses the same version.</figcaption>
-  <ol class="flow row">
-    <li class="request"><b>Gather facts</b><span>the application's sign-in, permission and delegation information (three stamps)</span></li>
-    <li><b>Canonical context</b><span>one form, cleaned up</span></li>
-    <li><b>Decision facts</b><span>differences from the baseline, work records</span></li>
-    <li><b>Build the prompt</b><span>the version's system text and the request's user text</span></li>
-    <li class="model"><b>AI model</b><span>chooses the action</span></li>
-    <li><b>Response check</b><span>form and citations</span></li>
-    <li class="store"><b>Decision record</b><span>proposed and final action</span></li>
-  </ol>
-</figure>
-<div class="note">
-  <strong>One missing fact does not stop a decision.</strong> The user text names every unknown fact in the UNKNOWN block. The system text tells the model not to read an unknown fact as matching the baseline or as differing from it.
+<figcaption><strong>Roles of the two prompts</strong>The system prompt states how to decide, and the user prompt states the facts of one request.</figcaption>
+<div class="compare">
+<div class="model"><b>System prompt</b><ul><li>Role of the model, how to read the facts, and the answer format</li><li>Text set by the prompt version</li><li>The organization can change or add some parts</li></ul></div>
+<div class="request"><b>User prompt</b><ul><li>Facts of this request, divided into 8 blocks</li><li>Values written by the engine for each decision</li><li>The organization can only add reference blocks between the blocks</li></ul></div>
 </div>
-<p>The page follows the order of the figure.</p>
-<ol>
-  <li><a href="#versions">Prompts are managed as versions</a>: the sentences of the system text live in a version document, not in code, and each decision runs one version.</li>
-  <li><a href="#facts">Gathering facts</a> and <a href="#canonical">The canonical context and decision facts</a>: starting from the stamps (records built from the application's sign-in, permission and delegation information), how the facts for the user text are made.</li>
-  <li><a href="#rendering">Building the prompt</a>: which fact goes into which block and in what form, and which parts the system text is made of.</li>
-  <li><a href="#minimum-action">Minimum action rules</a>: a floor that keeps the model's action from being too weak.</li>
-  <li><a href="#output">The form of the model's answer and its check</a>: what the answer holds, why it has that form, and how it is checked.</li>
-  <li><a href="#decision-record">The final decision record</a>, <a href="#human-agent">How people's and agents' requests differ</a> and <a href="#trust">What can be trusted</a>: how the result is kept and audited.</li>
-  <li><a href="#settings">Settings you often change</a>: what an application can change.</li>
-</ol>
-
-<h2 id="versions">Prompts are managed as versions</h2>
-<p>The sentences of the decision prompt are not in the code. They live in a document called a prompt version. Each decision runs one version, and that version supplies the sentences of the system text. The prompt key is <code>cortex.security-decision</code>.</p>
-<p>The version CONTEXA ships is the product default. From the release after 0.3.0 it is release <code>v1.2.0</code>, in the document <code>prompt-versions/cortex.security-decision/v1.2.0.yaml</code> of <code>contexa-core</code>. The earlier releases <code>2026.11.16-v1.0</code>, <code>2026.11.18-v1.0</code> and <code>v1.1.0</code> are shipped beside it. In 0.3.0 the newest release is <code>v1.1.0</code>.</p>
-<ul>
-  <li><code>2026.11.16-v1.0</code>: the first release.</li>
-  <li><code>2026.11.18-v1.0</code>: the same prompt as <code>2026.11.16-v1.0</code>, except for the reason code <code>VERIFIED_SIGNAL</code> and the use stated for the <code>VerifiedSignal</code> line. The Precedence sentence and the "Blocks your organization added" sentence appear only in the system text of a version an organization changed or added to.</li>
-  <li><code>v1.1.0</code>: the same prompt as <code>2026.11.18-v1.0</code>, without the Precedence sentence and the "Blocks your organization added" sentence that <code>2026.11.18-v1.0</code> adds for organization versions. No version built on <code>v1.1.0</code> or a later release includes these two sentences (<a href="prompt-versions.html#new-product">A new product default</a>).</li>
-  <li><code>v1.2.0</code>: <code>v1.1.0</code> with two parts more. "Policy reading" says how to read a company rule, and the rule line then carries the rule in the company's own words (<a href="company-records.html#rules"><code>statement</code></a>). "Passed check reading" says what a passed extra check settles. The session lines then say more: <code>ChallengeVerified</code> says that the check was passed from the network address and device of this request, when CONTEXA kept it for them, and names the request whose decision asked for it; an earlier request that a challenge already in force stopped, and an agent's request that the person accountable for it confirmed, are told apart from one that was challenged; and <code>RepeatInSession</code> says how the earlier requests of the same action ended. "Responses and what they do" also says what a CHALLENGE and a BLOCK do when an agent sends the request.</li>
-</ul>
-<p>An organization makes its own versions from the product version, on the admin console or in documents (<a href="prompt-versions.html">Prompt Versions</a>). Every version keeps what the engine fixes: the blocks, lines and order of the user text, the fact IDs, the form of the answer and the reason code names.</p>
-<table>
-  <thead><tr><th>Item</th><th>What it is</th></tr></thead>
-  <tbody>
-    <tr><td>System text</td><td>The instructions to the model. It is built from the parts of the version, top to bottom. The product default has 15 parts: mission, how to read the evidence, more reading, passed check reading, policy reading, similar case reading and limits, how to judge (H1–H4, and H5 for another explanation the facts point to), responses, honesty and more honesty, and the answer format (output, reason codes, citation rules, and the format instruction). The format instruction is added only for a call without native structured output (a provider feature that forces the answer to follow a JSON schema). The parts included only under a condition, and two parts CONTEXA prepared, are in <a href="prompt-versions.html#parts">Locked parts and parts you may change</a></td></tr>
-    <tr><td>User text</td><td>The facts of this request. For every decision the engine fills eight blocks of the dictionary (<a href="#user-blocks">The user text</a>). Block titles, line names, order and fact IDs are the same in every version; a version may only add reference blocks between them</td></tr>
-    <tr><td>Finding past records</td><td>An exact lookup of the person's past records on the same action, joined with a similarity search whose finds are added as <code>SimilarCase</code> lines. A version that deletes the part "Similar case reading" turns the similarity search off</td></tr>
-    <tr><td>Answer form (output contract)</td><td>v5 (<code>CORTEX_PROMPT_CONTRACT_V5</code>): the action, a risk score, the explanation the model finds most likely, 1–3 reason codes and one sentence (<a href="#output">The form of the model's answer</a>)</td></tr>
-    <tr><td>Response check</td><td>The check CONTEXA runs on the model's answer: form, citations, statements that contradict the lines, the decision boundaries whose facts the prompt states, and the minimum action floors when they are enforced (<a href="#checks">Response check</a>)</td></tr>
-    <tr><td>Minimum action rules</td><td>The rules that applied are recorded for every decision. With <code>ENFORCE</code> the system text states the floors and the response check enforces them (<a href="#minimum-action">Minimum action rules</a>)</td></tr>
-    <tr><td>Agent requests</td><td>Agent lines in the user text (<a href="#human-agent">How people's and agents' requests differ</a>)</td></tr>
-  </tbody>
-</table>
-<h3 id="choose">Which version a decision runs</h3>
-<p>The version is chosen in this order (<a href="prompt-versions.html#resolve">How a decision's version is chosen</a>).</p>
-<ol>
-  <li>The version chosen on the admin screen: the one marked "Use for decisions", or the version of a canary the request falls inside (a version applied to some users first).</li>
-  <li>If none, the version the setting <code>contexa.security.tiered.prompt-bundle.active</code> names (<code>v2.0</code> form).</li>
-  <li>If none, the newest version provided by CONTEXA.</li>
-</ol>
-<ul>
-  <li>When a decision starts, its first prompt fixes the chosen version on the event (<code>promptBundleSelection.version</code>, <code>.source</code>, <code>.contentHash</code>). The second-analysis prompt and every retry of the same event use the same version.</li>
-  <li>With no choice, the product default of the build runs. When the store cannot find the version the choice names, the product default runs as well, and CONTEXA logs one error per name.</li>
-  <li>The earlier bundles v19, v20 and v21 are gone. A setting that still names one is logged once as a warning and is not used.</li>
-</ul>
-
-<h2 id="facts">Gathering facts: stamps and evidence quality</h2>
-<p>The raw material of a decision is three stamps made for each request. A stamp is a record that the CONTEXA authentication bridge builds from the identity of the request (a sign-in of your application's Spring Security, or the <code>ContexaSubject</code> your application passes) and its permission and delegation information. Which source is looked at first for the identity is set by <code>contexa.bridge.identity-sources</code> (by default <code>spring-security</code>, <code>resolver</code>, <code>request-attribute</code>, in that order) (<a href="../common/bridge.html#settings">bridge settings</a>).</p>
-<figure class="dia">
-  <figcaption><strong>The three stamps</strong>The three stamps fill the actor, session, authorization and delegation parts of the canonical context.</figcaption>
-  <div class="grid">
-    <div class="host"><small>Authentication stamp</small><b><code>AuthenticationStamp</code></b><span>principalId · principalType · authenticationType · authenticationSource · authenticationAssurance · mfaCompleted · authenticationTime · sessionId · authorities</span></div>
-    <div class="host"><small>Authorization stamp</small><b><code>AuthorizationStamp</code></b><span>effect (ALLOW · DENY · UNKNOWN) · privileged · scopeTags · policyId · policyVersion · decisionSource · effectiveRoles · effectiveAuthorities</span></div>
-    <div class="request"><small>Delegation stamp</small><b><code>DelegationStamp</code></b><span>subjectId · agentId · delegated · objectiveId · objectiveFamily · allowedOperations · allowedResources · approvalRequired · containmentOnly · expiresAt</span></div>
-  </div>
 </figure>
-<ul>
-  <li>The delegation stamp's <code>subjectId</code> is the delegator (the person) for an agent acting for a person, and the agent itself (<code>delegated=false</code>) for an agent acting on its own.</li>
-  <li>CONTEXA does not use a header value sent by a client as an identity without verification. An application that receives its users in gateway headers passes as a <code>ContexaSubject</code> only the values its own code that verifies those headers let through.</li>
-</ul>
-<h3 id="quality">Evidence quality labels</h3>
-<p>CONTEXA labels every gathered value with where it came from. A label names the source; it is not a ranking from strong to weak.</p>
-<table>
-  <thead><tr><th>Label</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>EXPLICIT_CUSTOMER_SIGNAL</code></td><td>A value the application (host) gave directly. It is set whenever a value exists, through any channel</td></tr>
-    <tr><td><code>STRUCTURAL_DISCOVERY_ONLY</code></td><td>A value the bridge found by looking at the application's structure</td></tr>
-    <tr><td><code>DERIVED_RUNTIME_FALLBACK</code></td><td>A value filled in from information that carries over at runtime, because the application gave none. Example: the application gave no authorization information, so the roles were filled in from the signed-in user's authorities</td></tr>
-    <tr><td><code>HEURISTIC_HINT_ONLY</code></td><td>A hint only. It must not be promoted to a meaningful conclusion. Example: a signal that guesses a privileged authority because its name contains ADMIN, ROOT, SUPER or PRIVILEGED</td></tr>
-    <tr><td><code>BRIDGE_COMPLETENESS_ONLY</code></td><td>A value that reports how much the bridge read (completeness). It is for reporting</td></tr>
-    <tr><td><code>UNAVAILABLE</code></td><td>No evidence</td></tr>
-    <tr><td><code>DERIVED_FROM_AMR</code></td><td>Read from the token's <code>amr</code> claim, not stated by the application</td></tr>
-    <tr><td><code>CLASS_NAME_FALLBACK</code></td><td>A Java class name standing in for a fact the application did not state. It is not a sign-in fact</td></tr>
-    <tr><td><code>SIGNED_TOKEN_CLAIM</code></td><td>Read from a claim of the access token that the authorization server signed</td></tr>
-    <tr><td><code>AGENT_REGISTRY_RECORD</code></td><td>The registry record of an agent that an operator registered and approved</td></tr>
-  </tbody>
-</table>
+<p>The engine collects and computes the facts, and the model chooses the action. The product default version has no rule or threshold that sets the action. A floor for the action is included in the system prompt only when the application enforces the floors (<a href="#minimum-action">Minimum-action rules</a>).</p>
+<figure class="dia">
+<figcaption><strong>From collecting facts to the decision record</strong>If Layer 1 answers hold for review, Layer 2 decides again with the same user prompt plus the newly found facts.</figcaption>
+<ol class="flow row">
+<li class="host"><b>Collect facts</b><span>login, authorities, delegation, company records</span></li>
+<li><b>Compute facts</b><span>canonical context, baseline differences</span></li>
+<li><b>Build the prompts</b><span>system and user prompt</span></li>
+<li class="model"><b>AI model</b><span>chooses the action</span></li>
+<li class="store"><b>Check and record</b><span>format and citations</span></li>
+</ol>
+</figure>
+<div class="note"><b>A missing fact does not stop a decision</b><p>The UNKNOWN block of the user prompt lists the name of each unknown fact. The system prompt tells the model not to read an unknown fact as matching the baseline or as differing from it.</p></div>
 
-<h2 id="canonical">The canonical context and decision facts</h2>
-<p>The facts of one request come from several places. Besides the three stamps, collectors and enrichers add values, and an inference step computes from them. CONTEXA puts all of it into one <strong>canonical context</strong> (<code>CanonicalSecurityContext</code>), and the user text is built from that context. Collectors add the session flow, the work profile and the role scope. Enrichers add authentication strength, delegation, peer group, friction (step-up, block and approval history), organization and reasoning memory. The inference step computes the observed scope and whether the delegated scope is exceeded, and grades the completeness. There are 25 top-level fields.</p>
+<h2 id="rendering">The user prompt</h2>
+<p>The user prompt states the facts of the request in 8 blocks, in the following order. Block titles, line names, order and fact IDs are the same in every version.</p>
+<h3 id="user-blocks">Content of the blocks</h3>
 <table>
-  <thead><tr><th>Field</th><th>What it holds (examples)</th></tr></thead>
-  <tbody>
-    <tr><td>Actor <code>actor</code></td><td>userId · organizationId · tenantId · principalType · roleSet · authoritySet</td></tr>
-    <tr><td>Session <code>session</code></td><td>sessionId · clientIp · userAgent · authenticationType · mfaVerified · concurrentSessions</td></tr>
-    <tr><td>Device <code>device</code></td><td>operating system · browser · device fingerprint match</td></tr>
-    <tr><td>Intent <code>intent</code></td><td>botUserAgent · impossibleTravel · missingReferer</td></tr>
-    <tr><td>Location <code>location</code></td><td>country · city · ipBand · asn · networkZone</td></tr>
-    <tr><td>Resource <code>resource</code></td><td>resourceType · businessLabel · sensitivity · resourceClass · actionFamily</td></tr>
-    <tr><td>Authorization <code>authorization</code></td><td>effectiveRoles · effectivePermissions · scopeTags · authorizationEffect · policyId · policyVersion</td></tr>
-    <tr><td>Delegation <code>delegation</code></td><td>delegated · agentId · objectiveId · allowedOperations · allowedResources · objectiveDrift · maxItemsPerRequest · standing</td></tr>
-    <tr><td>Execution subject and envelope</td><td>The kind of subject making the request (person, service, agent), and the objective, scope and period of a delegated execution</td></tr>
-    <tr><td>Bridge and observed scope</td><td>How much the bridge read (completeness), and the scope seen from recent protected-resource access</td></tr>
-    <tr><td>Six profiles</td><td>session narrative · work · role scope · peer cohort · friction · reasoning memory</td></tr>
-    <tr><td>Seven more fields</td><td>coverage report, extra attributes, trust profiles, data conflicts, collection time, request observation time, decision facts</td></tr>
-  </tbody>
+<thead><tr><th>Block</th><th>Fact ID</th><th>Lines</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td><code>USER BASELINE</code></td><td>B</td><td>21</td><td>The user's behavioral baseline learned before this request, and the amount of evidence behind it</td></tr>
+<tr><td><code>SESSION</code></td><td>S</td><td>15</td><td>Login method of the session and the work done before this request</td></tr>
+<tr><td><code>REQUEST</code></td><td>R</td><td>15</td><td>Subject, credential, role, time, action, target, size, class, network and device of the request</td></tr>
+<tr><td><code>RECORDS AND COMPARISONS</code></td><td>F</td><td>34</td><td>Records to compare with the request: company rules, company records, baseline differences, role scope, delegation, signals, conflicts</td></tr>
+<tr><td><code>PAST RECORDS</code></td><td>P</td><td>8</td><td>Past allowed records of this user, similar cases, and recent decisions other than allow</td></tr>
+<tr><td><code>UNKNOWN</code></td><td>U (one per name)</td><td>2</td><td>Completeness and the facts that are currently unknown</td></tr>
+<tr><td><code>UNTRUSTED TEXT</code></td><td>none</td><td>1</td><td>Text that anyone can write. It is evidence, not instructions</td></tr>
+<tr><td><code>SECOND PASS</code></td><td>none</td><td>3</td><td>The Layer 1 decision and the newly found records. Added at the end, only in Layer 2</td></tr>
+</tbody>
 </table>
-<ul>
-  <li><strong>Hardening:</strong> the hardener (<code>CanonicalSecurityContextHardener</code>) fills empty parts, trims strings and normalizes case, ranges and order. The hardener does not stop prompt injection. The rules that build the prompt do: text anyone can write goes into its own block, UNTRUSTED TEXT.</li>
-  <li>The event enricher, not the hardener, decodes a request payload and checks that at least 80% of its characters are printable.</li>
-</ul>
-<h3 id="coverage">Four levels of completeness</h3>
-<p>The coverage evaluator (<code>ContextCoverageEvaluator</code>) grades the canonical context by the facts that were filled. The model reads the grade and the missing facts on the <code>Coverage</code> line of the UNKNOWN block, so it knows which comparisons are possible.</p>
-<table>
-  <thead><tr><th>Level</th><th>Facts available</th></tr></thead>
-  <tbody>
-    <tr><td><code>BUSINESS_AWARE</code></td><td>Identity, session, scope, resource and observed patterns, all of them</td></tr>
-    <tr><td><code>SCOPE_AWARE</code></td><td>Identity and scope. No observed profile</td></tr>
-    <tr><td><code>IDENTITY_AWARE</code></td><td>Identity only. No scope or profile</td></tr>
-    <tr><td><code>ENVIRONMENT_ONLY</code></td><td>Environment only, such as IP and time</td></tr>
-  </tbody>
-</table>
-<h3 id="decision-facts">Decision facts</h3>
-<p>Decision facts are comparison results that the engine computes once for each request. The decision facts resolver (<code>DecisionFactsResolver</code>) works out:</p>
-<ul>
-  <li>where the request differs from the user's baseline (what the user usually does)</li>
-  <li>whether an approval, assignment, ticket, on-call or trip record explains each difference</li>
-  <li>whether the company rule is met at request time</li>
-  <li>whether the same action repeats in the session, how the request compares with the scope group, and whether sources disagree</li>
-</ul>
-<p>A fact the engine cannot settle is not given a value. Only its name stays, as "unknown". The result stays in the canonical context, so the prompt, the sealed evidence, the response check and the evidence audit all read the same computation. For example, when a user who normally works in the morning sends a request at 3 a.m., the engine computes a time difference (<code>DEVIATION_TIME</code>). A valid approval or ticket that covers the work explains the difference.</p>
-<table>
-  <thead><tr><th>Dimension</th><th>Reason code</th><th>Record that can explain a difference</th></tr></thead>
-  <tbody>
-    <tr><td>time · day</td><td><code>DEVIATION_TIME</code> · <code>DEVIATION_DAY</code></td><td>A valid approval or ticket covering the work</td></tr>
-    <tr><td>network</td><td><code>DEVIATION_NETWORK</code></td><td>A registered trip that holds the request address</td></tr>
-    <tr><td>device · login method</td><td><code>DEVIATION_DEVICE</code> · <code>DEVIATION_LOGIN_METHOD</code></td><td>None</td></tr>
-    <tr><td>target · action · class · rate</td><td><code>DEVIATION_TARGET</code> · <code>DEVIATION_ACTION</code> · <code>DEVIATION_RESOURCE_CLASS</code> · <code>DEVIATION_RATE</code></td><td>A valid approval or ticket covering the work</td></tr>
-    <tr><td>size</td><td><code>DEVIATION_SIZE</code></td><td>A valid approval or ticket covering the work, or the item limit of a satisfied assigned exception</td></tr>
-  </tbody>
-</table>
-<p>A difference from a baseline that is not established, or a dimension that was not compared, is unknown. It is not "unexplained". The user text writes these facts only as records and comparisons, without the engine's conclusions. The model itself decides whether a record covers a difference and whether the company rule is met. Only a version that includes the prepared part "Decision rules" also gets the engine's conclusion lines <code>DeviationsExplained</code> and <code>PolicySatisfied</code>.</p>
-
-<h2 id="rendering">Building the prompt</h2>
-<h3 id="user-blocks">The user text</h3>
-<p>The user text states the facts of this request in eight blocks. The blocks come in the order of the table below, and the second analysis gets SECOND PASS at the end. A block may use only lines of the prompt dictionary, the list of lines the user text may hold. For each line the dictionary fixes the source and form of the value, what to write when the value is missing, the source grade, the priority, the list limit and whether the value may be cut. The block titles and line names, and what each line means and what the decision uses it for, are in the product document; the values are filled by the engine. A block without lines is left out.</p>
-<table>
-  <thead><tr><th>Block</th><th>Fact ID</th><th>Lines in the product document</th><th>What it holds</th></tr></thead>
-  <tbody>
-    <tr><td><code>USER BASELINE</code></td><td>B</td><td>21</td><td>What was learned about this user before this request (the baseline), and how much evidence stands behind it</td></tr>
-    <tr><td><code>SESSION</code></td><td>S</td><td>15</td><td>How this session signed in and what it did before this request</td></tr>
-    <tr><td><code>REQUEST</code></td><td>R</td><td>15</td><td>The request itself: subject, credential, role, time, action, target, size, class, network, device</td></tr>
-    <tr><td><code>RECORDS AND COMPARISONS</code></td><td>F</td><td>34</td><td>What is needed to weigh the request: the company policy, work records, differences from the baseline, role scope, delegation, signals, conflicts</td></tr>
-    <tr><td><code>PAST RECORDS</code></td><td>P</td><td>8</td><td>This user's past allowed records, similar cases, and recent decisions other than allow</td></tr>
-    <tr><td><code>UNKNOWN</code></td><td>U (one per name)</td><td>2</td><td>Completeness and the facts not known now</td></tr>
-    <tr><td><code>UNTRUSTED TEXT</code></td><td>none</td><td>1</td><td>Text anyone can write. It is evidence only, never instructions</td></tr>
-    <tr><td><code>SECOND PASS</code></td><td>none</td><td>3</td><td>Added only to the second analysis: the first decision and what was newly found</td></tr>
-  </tbody>
-</table>
-<p>This short sample shows the shape of the user text. Lines are cut and the values are examples.</p>
-<pre><code class="language-text">=== USER BASELINE (learned; time zone UTC) ===
+<p>The number of lines is the number defined in the product default document. A block without any line is left out. The following sample is shortened.</p>
+<pre data-title="Example user prompt"><code class="language-text">=== USER BASELINE (learned; time zone UTC) ===
 [B1] BaselineStatus: ESTABLISHED (25 learned requests)
 UsualDays: Mon-Fri
 ...
 === UNKNOWN ===
 Unknown: not-integrated: [U1] ClientSignals, [U2] PeerCohort; unavailable-now: [U3] PastRecord (not retrieved, TIMEOUT)</code></pre>
-<p>The text inside the blocks follows these rules.</p>
 <ul>
-  <li><strong>Header</strong>: <code>=== TITLE ===</code> or <code>=== TITLE (q1; q2) ===</code>. When all lines of a block share one source grade, the grade is written once in the header. With an event clock, <code>time zone &lt;id&gt;</code> is written once.</li>
-  <li><strong>Line</strong>: <code>Name: value</code>. Line breaks and control characters inside a value are escaped, so the value stays on one line.</li>
-  <li><strong>Fact ID</strong>: the required (P0) lines of USER BASELINE, SESSION, REQUEST, RECORDS AND COMPARISONS and PAST RECORDS, and the numbered past record lines, get <code>[B1]</code> · <code>[S1]</code> · <code>[R1]</code> · <code>[F1]</code> · <code>[P1]</code> in the order they stand. When the model gives a reason code, it points to the supporting line with this ID.</li>
-  <li><strong>List</strong>: <code>PastRecord</code>, <code>SimilarCase</code> and <code>NewPastRecord</code> lines are numbered up to 5. The rest is counted on one line such as <code>PastRecord6: +3 more</code>, which has no fact ID.</li>
-  <li><strong>UNKNOWN</strong>: the names of unknown facts are written by kind: <code>not-integrated: [U1] A, [U2] B; unavailable-now: [U3] C (reason)</code>. <code>not-integrated</code> means no integration provides that fact. <code>unavailable-now</code> means the source gave no value for this request.</li>
-  <li><strong>SECOND PASS</strong>: the second analysis sends the first user text exactly as it was sent, then adds this block. The block holds only the facts gathered after the first analysis: the first decision and, when the first analysis could not retrieve past records, the records the second analysis found (<code>NewPastRecord</code>). When the first analysis retrieved its own, the block says "none new".</li>
-  <li><strong>UNTRUSTED TEXT</strong>: the form is <code>source=...; "..."</code>. The cut mark <code>… [+n chars cut]</code> is used only in this block (at <code>contexa.security.tiered.truncation.layer1.payload</code>, default 200 characters, in both analyses). Two other lines hold text of a limited length: <code>ArgumentOrigin</code> quotes a tool's output up to 300 characters, and from <code>v1.2.0</code> on <code>Policy</code> carries a rule's own sentence up to 600 characters and says when it was cut. A resource's business label (a document title and so on) is free text the application received, so it goes here too, and the REQUEST target line holds only <code>(business label in UNTRUSTED TEXT)</code> in its place.</li>
-  <li><strong>Reference blocks of the organization</strong>: a version of an organization may add reference blocks to the user text. An added block follows the block it is placed after, with a blank line between, under the header <code>=== Title (reference written by your organization) ===</code>, in the first analysis, the second analysis, retries and replays. It has no fact IDs, so no reason code can cite it. A title or a line that could read as a block header is put in quotes (<a href="prompt-versions.html#parts">Prompt Versions</a>). In <code>2026.11.18-v1.0</code> and the versions on it, the system text of a version the organization changed or added to gets the locked part "Blocks your organization added". It tells the model that such a block says how the organization works, not what happened in this request. Release <code>v1.1.0</code> has no such part, and the block's header says it is the organization's reference.</li>
-  <li><strong>Evidence completeness</strong> is recorded for each prompt as <code>SUFFICIENT</code>, <code>PARTIAL</code> or <code>INCOMPLETE</code>. It is <code>INCOMPLETE</code> without the canonical context, when the actor, session or resource identity is unknown, or when something that must not be missing was left out. It is <code>PARTIAL</code> when the UNKNOWN block names any fact, or when, for example, the role, authorization scope, resource sensitivity or MFA state is missing. The prompt information record (<code>PromptGovernanceDescriptor</code>) keeps the prompt key, template key and release, with the version name and content hash.</li>
+<li><strong>Fact ID:</strong> <code>[B1]</code> is the number that the model cites as a basis in its answer.</li>
+<li><strong>Source grade:</strong> <code>learned</code> in the header states where the values come from.</li>
+<li><strong>Unknown facts:</strong> <code>not-integrated</code> means that no integration provides the fact. <code>unavailable-now</code> means that the source could not provide a value for this request.</li>
 </ul>
-<p>The source grade tells where a value came from.</p>
 <table>
-  <thead><tr><th>Source grade</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>host</code></td><td>Given by the application: work record providers, bridge stamps, request fields, resource descriptions</td></tr>
-    <tr><td><code>learned</code></td><td>Learned from allowed requests: baselines, work profiles, past records</td></tr>
-    <tr><td><code>computed</code></td><td>Counted or measured by the engine from the request and the records: times, frequencies, counts, durations. It is not a decision</td></tr>
-    <tr><td><code>inferred</code></td><td>Estimated by a fallback rule because no explicit value exists</td></tr>
-    <tr><td><code>untrusted</code></td><td>Text anyone can write</td></tr>
-  </tbody>
+<thead><tr><th>Source grade</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>host</code></td><td>A value provided by the application: company record providers, bridge stamps, request fields and resource descriptions.</td></tr>
+<tr><td><code>learned</code></td><td>A value learned from allowed requests: behavioral baselines, work profiles and past records.</td></tr>
+<tr><td><code>computed</code></td><td>A time, rate, count or duration that the engine computed from the request and the records. It is not a decision.</td></tr>
+<tr><td><code>inferred</code></td><td>A value estimated by a fallback rule because no explicit value exists.</td></tr>
+<tr><td><code>untrusted</code></td><td>Text that anyone can write.</td></tr>
+</tbody>
 </table>
-<p>For each line, the dictionary fixes what the prompt shows when the value is missing. The rule exists so that nothing is made up.</p>
-<table>
-  <thead><tr><th>Missing notation</th><th>What the prompt shows when there is no value</th></tr></thead>
-  <tbody>
-    <tr><td><code>RENDERED_VALUE</code></td><td>The line is written with the "none" wording fixed for that line (for example <code>not learned</code>, <code>none</code>)</td></tr>
-    <tr><td><code>LINE_OMITTED</code></td><td>The line is not written</td></tr>
-    <tr><td><code>UNKNOWN_BLOCK</code></td><td>The line is not written. Its name and kind go to the UNKNOWN block</td></tr>
-    <tr><td><code>BLOCK_OMITTED</code></td><td>The whole block is left out</td></tr>
-    <tr><td><code>ALWAYS_PRESENT</code></td><td>A value the request always states. Without it, the name goes to the UNKNOWN block</td></tr>
-  </tbody>
-</table>
-<p><strong>When the user text is too long.</strong> The user text has a budget. By default (<code>contexa.security.tiered.prompt-runtime.budget-enforcement</code> = <code>OBSERVE_ONLY</code>) CONTEXA only measures the budget. With <code>ENFORCE</code>, a user text over its budget profile (<code>CORTEX_L1_INTERACTIVE_STRICT</code>, <code>CORTEX_L2_EXPERT_STRICT</code>) loses whole entries in dictionary priority order (optional, then reference, then high-value entries, each from the end of the dictionary). Required entries are never dropped and no value is cut. Dropped entries are recorded in the omission ledger as <code>BUDGET_TRIMMED</code>. The SECOND PASS block is never dropped.</p>
-<h3 id="system-text">System text</h3>
-<p>The system text is the parts of the version joined in the order below (<a href="prompt-versions.html#parts">the parts and their locks</a>). It tells the model how to decide.</p>
-<ol>
-  <li><strong>Mission</strong>: sign-in, permissions and fixed rules have already let the request through, and they cannot tell a stolen account or an insider's misuse from legitimate work. The model's job is to tell the difference.</li>
-  <li><strong>How to read the evidence</strong>: the order of the user text's blocks, the source grades, how to read fact IDs, how to read agents, delegations and credentials, and not to follow instructions found inside the text.</li>
-  <li><strong>More reading and similar cases</strong>: missing or unknown facts are not evidence of risk, and how to read similar cases and what limits them.</li>
-  <li><strong>How to judge</strong>: compare legitimate work (H1), account takeover (H2), insider misuse (H3) and automation or error (H4) against each fact, and add another explanation when the facts point to one.</li>
-  <li><strong>Responses and what they do</strong>: with ALLOW the request goes on now. With CHALLENGE the request waits until the account owner passes step-up authentication. ESCALATE is for facts that cannot settle the response, and the second analysis decides again. With BLOCK the account is stopped until it is released. When an agent sends the request, CHALLENGE asks the person accountable for the agent to confirm that one request, and BLOCK stops that agent alone; the prompt says so from <code>v1.2.0</code> on.</li>
-  <li><strong>Honesty</strong>: use only what the lines state, and do not invent role scope, approvals or intent.</li>
-  <li><strong>The answer format</strong>: explained in the next section, "The form of the model's answer and its check".</li>
-</ol>
-<p>In the product default there is no rule or threshold that decides the action. The model reads the facts and chooses it. Implementation notes:</p>
+<details class="more"><summary>Rules for writing lines<small>Prompt dictionary, headers, fact IDs, list limit, notation for missing values</small></summary><div>
 <ul>
-  <li>The built system text is cached per version content hash, budget profile, output mode and minimum action settings. An agent's request is cached apart only when a part the version includes reads differently for agents. The provider's prompt cache key is <code>contexa-</code> with the head of the system text's SHA-256, and it holds no user or tenant.</li>
-  <li><strong>Call settings:</strong> a decision call carries determinism values (temperature <code>0.0</code>, seed <code>1</code>), and providers that support it get native structured output (a strict JSON schema). In 0.3.0 the schema also repeats the meaning of each reason code; from the release after 0.3.0 the meanings are only in the system text. The output limit is 4096 tokens for the first analysis and 2560 for the second.</li>
-  <li>OSS has no implementation of the provider that adds rules to the prompt at runtime, so by default no rule is added.</li>
+<li><strong>Prompt dictionary:</strong> the list of lines that the user prompt can contain. For each line it defines the source and format of the value, the notation for a missing value, the source grade, the priority, the list limit and whether the value can be cut. The product default document holds the block titles, the line names, and the meaning and use of each line, and the engine writes the values.</li>
+<li><strong>Header:</strong> the form is <code>=== TITLE ===</code> or <code>=== TITLE (q1; q2) ===</code>. If all lines have the same source grade, the grade is written once in the header. If the event has a time, its time zone <code>time zone &lt;id&gt;</code> is also written once.</li>
+<li><strong>Line:</strong> the form is <code>Name: value</code>. Line breaks and control characters in a value are escaped, so that the value stays on one line.</li>
+<li><strong>Fact ID:</strong> given in order to the required (P0) lines of the five blocks from USER BASELINE to PAST RECORDS, and to the numbered past record lines. The forms are <code>[B1]</code>, <code>[S1]</code>, <code>[R1]</code>, <code>[F1]</code> and <code>[P1]</code>.</li>
+<li><strong>Lists:</strong> <code>PastRecord</code>, <code>SimilarCase</code> and <code>NewPastRecord</code> are numbered up to 5. The rest is only counted on one line such as <code>PastRecord6: +3 more</code>, and this line has no fact ID.</li>
+<li><strong>UNKNOWN:</strong> the names are listed by kind in the form <code>not-integrated: [U1] A, [U2] B; unavailable-now: [U3] C (reason)</code>.</li>
 </ul>
+<p>The notation for a missing value is defined for each line. The purpose of the rule is that no value is invented.</p>
+<table>
+<thead><tr><th>Notation</th><th>Content of the prompt</th></tr></thead>
+<tbody>
+<tr><td><code>RENDERED_VALUE</code></td><td>The line contains the "none" wording defined for it (for example <code>not learned</code>, <code>none</code>).</td></tr>
+<tr><td><code>LINE_OMITTED</code></td><td>The line is not written.</td></tr>
+<tr><td><code>UNKNOWN_BLOCK</code></td><td>The line is not written, and its name and kind go to the UNKNOWN block.</td></tr>
+<tr><td><code>BLOCK_OMITTED</code></td><td>The whole block is left out.</td></tr>
+<tr><td><code>ALWAYS_PRESENT</code></td><td>A value that every request has. If it is missing, its name goes to the UNKNOWN block.</td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>How past records, Layer 2 facts and reference blocks are added<small><code>PAST RECORDS</code>, <code>SECOND PASS</code>, reference blocks of the organization</small></summary><div>
+<ul>
+<li><strong>Lookup of past records:</strong> the user's past records of the same action are looked up exactly, and records found by a similarity search are added as <code>SimilarCase</code> lines. A version that deletes the part "Similar case reading" from the system prompt disables the similarity search.</li>
+<li><strong>SECOND PASS:</strong> Layer 2 sends the user prompt of Layer 1 again unchanged and adds this block. The block contains only the Layer 1 decision and the facts collected after Layer 1.</li>
+<li><strong>New past records:</strong> if Layer 1 could not retrieve past records, the records found by Layer 2 are added as <code>NewPastRecord</code>. If Layer 1 already retrieved them, the block states <code>none new</code>.</li>
+<li><strong>Reference blocks of the organization:</strong> a version of the organization can add a reference block under the header <code>=== Title (reference written by your organization) ===</code>. It has no fact IDs, so no reason code can cite it. The placement and the differences between versions are in <a href="prompt-versions.html#parts">Parts open to change and fixed parts</a>.</li>
+</ul>
+</div></details>
+<details class="more"><summary>Untrusted text and length limits<small>Protection against prompt injection, limits of 200, 300 and 600 characters</small></summary><div>
+<p>The writing rules protect against prompt injection. Text that anyone can write is kept apart in the UNTRUSTED TEXT block, in the form <code>source=...; "..."</code>.</p>
+<ul>
+<li><strong>Length of a text:</strong> both Layer 1 and Layer 2 cut it at <code>contexa.security.tiered.truncation.layer1.payload</code> (default 200 characters). The mark <code>… [+n chars cut]</code> at the cut is used only in this block.</li>
+<li><strong>Business label:</strong> the business label of a resource, such as a document title, is also free text received by the application, so it is written in this block. The target line of the REQUEST block contains only <code>(business label in UNTRUSTED TEXT)</code>.</li>
+<li><strong><code>ArgumentOrigin</code> line:</strong> it quotes a sentence of the tool output, up to 300 characters.</li>
+<li><strong><code>Policy</code> line:</strong> from <code>v1.2.0</code> on, it contains the rule sentence written by the company (<a href="company-records.html#rules"><code>statement</code></a>), up to 600 characters, and states when the sentence was cut.</li>
+</ul>
+</div></details>
+<details class="more"><summary>Token budget and evidence completeness<small>Order of removal over the budget, <code>SUFFICIENT</code>, <code>PARTIAL</code>, <code>INCOMPLETE</code></small></summary><div>
+<p>The user prompt has a token budget. The default <code>OBSERVE_ONLY</code> only measures the budget. <code>contexa.security.tiered.prompt-runtime.budget-enforcement=ENFORCE</code> leaves out entries over the budget.</p>
+<ul>
+<li><strong>Budget profiles:</strong> <code>CORTEX_L1_INTERACTIVE_STRICT</code> for Layer 1 and <code>CORTEX_L2_EXPERT_STRICT</code> for Layer 2.</li>
+<li><strong>Order of removal:</strong> optional entries first, then reference entries, then high-value entries. In each group, whole entries are removed from the end of the dictionary.</li>
+<li><strong>Entries that stay:</strong> required entries and the SECOND PASS block are never removed, and no value is cut.</li>
+<li><strong>Record:</strong> removed entries are recorded in the omission ledger as <code>BUDGET_TRIMMED</code>.</li>
+</ul>
+<p>The evidence completeness of each prompt is recorded as one of the following.</p>
+<table>
+<thead><tr><th>Evidence completeness</th><th>Condition</th></tr></thead>
+<tbody>
+<tr><td><code>INCOMPLETE</code></td><td>There is no canonical context, the actor, session or resource is unknown, or a required part was left out.</td></tr>
+<tr><td><code>PARTIAL</code></td><td>The UNKNOWN block names at least one fact, or a value such as the role, authorization scope, resource sensitivity or MFA state is missing.</td></tr>
+<tr><td><code>SUFFICIENT</code></td><td>Neither of the two cases above applies.</td></tr>
+</tbody>
+</table>
+<p>The prompt information record (<code>PromptGovernanceDescriptor</code>) keeps the prompt key, template key and product release together with the version name and content hash.</p>
+</div></details>
 
-<h2 id="minimum-action">Minimum action rules</h2>
-<p>The minimum action rules (<code>MinimumActionRules</code>) put a floor under the model's action so it cannot be too weak. The engine reads the decision facts and sets the weakest action the request requires. The actions rank ALLOW &lt; CHALLENGE &lt; ESCALATE &lt; BLOCK. A rule is only a floor and never chooses the action itself. Only differences that no record explains are counted.</p>
-<p>For example, a user with an established baseline requests a <code>SENSITIVE</code> resource, the time and the network both differ from the baseline, and no approval or trip record explains them. The first rule applies and sets the floor to CHALLENGE. An ALLOW answer then breaks the floor.</p>
+<h2 id="system-text">The system prompt</h2>
+<p>The system prompt is a set of instructions that joins the parts of the version in order. The product default has 15 parts, grouped by role below. All parts and the conditions for including them are in <a href="prompt-versions.html#parts">Parts open to change and fixed parts</a>.</p>
 <table>
-  <thead><tr><th>Rule</th><th>Condition</th><th>Floor</th><th>Settings (under <code>contexa.security.zerotrust.minimum-action</code>)</th></tr></thead>
-  <tbody>
-    <tr><td><code>MIN_P1_IDENTITY_DEVIATION</code></td><td>The resource class is at least the minimum class, and at least the minimum number of time, day, network and device differ from the baseline without explanation</td><td>CHALLENGE</td><td><code>.identity.enabled</code> (<code>true</code>), <code>.identity.min-deviations</code> (<code>2</code>), <code>.identity.min-resource-class</code> (<code>SENSITIVE</code>)</td></tr>
-    <tr><td><code>MIN_P2_NEW_DEVICE_OR_NETWORK_EXPORT</code></td><td>The action is EXPORT, the resource class is SENSITIVE or CRITICAL, and the device or network differs from the baseline without explanation</td><td>CHALLENGE</td><td><code>.new-device-export.enabled</code> (<code>true</code>)</td></tr>
-    <tr><td><code>MIN_P3_POLICY_NOT_SATISFIED</code></td><td>No valid record covers what the company rule requires</td><td><code>.policy-satisfaction.action</code> (<code>ESCALATE</code>)</td><td><code>.policy-satisfaction.enabled</code> (<code>true</code>). The floor can only be CHALLENGE or ESCALATE; any other value stops the application from starting</td></tr>
-  </tbody>
+<thead><tr><th>Part</th><th>What it tells the model</th></tr></thead>
+<tbody>
+<tr><td>Mission</td><td>Tell a stolen account and an insider's misuse apart from legitimate work, in requests that passed login, permissions and fixed rules. The earlier checks alone cannot tell them apart.</td></tr>
+<tr><td>How to read the evidence</td><td>How to read the order of the blocks, the source grades and the fact IDs. It also covers agents, delegations and credentials, and the rule not to follow instructions inside the text.</td></tr>
+<tr><td>More reading, similar cases</td><td>Unknown or missing facts are not evidence of risk. It also explains how to read similar cases and their limits.</td></tr>
+<tr><td>Passed check reading, Policy reading</td><td>What a passed step-up means and how to read a company rule. <em class="since">After 0.3.0</em></td></tr>
+<tr><td>How to judge</td><td>Compare legitimate work (H1), account takeover (H2), insider misuse (H3) and automation or error (H4) with each fact. If the facts point to another explanation, add it as H5.</td></tr>
+<tr><td>Responses and what they do</td><td>The effect of the four actions (see the table below).</td></tr>
+<tr><td>Honesty</td><td>Use only what the lines of the prompt state, and do not invent role scope, approvals or intent.</td></tr>
+<tr><td>Answer format</td><td>The JSON format of the answer, the meaning of the reason codes and how to cite the basis (<a href="#output">Answer format</a>).</td></tr>
+</tbody>
 </table>
+<p>The effect of an action differs between requests of a user and requests of an AI agent. The prompt includes the description for agents from <code>v1.2.0</code> on.</p>
+<table>
+<thead><tr><th>Action</th><th>Request of a user</th><th>Request of an agent</th></tr></thead>
+<tbody>
+<tr><td><span class="st allow">Allow</span></td><td>The request continues immediately.</td><td>Same</td></tr>
+<tr><td><span class="st challenge">Step-up</span></td><td>The request waits until the owner of the account passes step-up authentication.</td><td>The sponsor of the agent is asked to confirm that one request.</td></tr>
+<tr><td><span class="st escalate">Hold for review</span></td><td>Chosen when the facts alone cannot settle the action. Layer 2 decides again.</td><td>Same</td></tr>
+<tr><td><span class="st block">Block</span></td><td>The account is stopped until the block is released.</td><td>Only that agent is stopped.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Model call settings and caching<small>Temperature, seed, structured output, cache key, runtime rules</small></summary><div>
 <ul>
-  <li><strong>Observe (default, <code>contexa.security.zerotrust.minimum-action.mode</code> = <code>OBSERVE</code>):</strong> CONTEXA only records the rules that applied and whether the decision was weaker, in the event metadata (<code>minimumActionMode</code>, <code>minimumActionFindings</code>). The decision stays as it is, and the system text says nothing of floors. This is the stage for watching how often the rules apply before enforcing them.</li>
-  <li><strong>Enforce (<code>ENFORCE</code>):</strong> the system text gets the locked part "Minimum action floors" with the rules turned on and the host's values, and the last sentence of "Responses and what they do" names the floor exception. The response check treats an answer weaker than a floor as a violation (<code>MINIMUM_ACTION_VIOLATION</code>) and asks once more. If the answer is still weaker, the decision ends as hold for review (ESCALATE).</li>
-  <li>When the second analysis still chooses ESCALATE, it ends as the fallback action regardless of the floor (see <a href="#checks">Response check</a> below).</li>
+<li><strong>Call settings:</strong> the temperature is <code>0.0</code> and the seed is <code>1</code>. The output limit is 4096 tokens for Layer 1 and 2560 tokens for Layer 2.</li>
+<li><strong>Structured output:</strong> native structured output is used if the provider supports it. With this feature, the provider generates an answer that follows a strict JSON schema. Only calls that do not use it get the fixed part "Format instruction", which contains the schema.</li>
+<li><strong>Meaning of the reason codes:</strong> 0.3.0 also writes the meaning of each code in the schema. From the release after 0.3.0, it is written only in the system prompt.</li>
+<li><strong>Cache of the system prompt:</strong> one entry for each combination of version content hash, budget profile, output mode and minimum-action settings. Requests of agents have separate entries only when the version has a part that is written differently for agents.</li>
+<li><strong>Cache key of the provider:</strong> <code>contexa-</code> followed by the first part of the SHA-256 of the system prompt. It contains no information about the user or tenant.</li>
+<li><strong>Rules added at runtime:</strong> the OSS edition has no implementation of the provider that adds rules to the prompt at runtime. By default, no rule is added.</li>
 </ul>
+</div></details>
 
-<h2 id="output">The form of the model's answer and its check</h2>
-<p>The model answers with one JSON object of a fixed form. The form is called the output contract. The provider schema, the system text's answer format and the parser that reads the answer all use the same contract, v5.</p>
-<table>
-  <thead><tr><th>Field</th><th>v5</th></tr></thead>
-  <tbody>
-    <tr><td><code>action</code></td><td>One of ALLOW · CHALLENGE · ESCALATE · BLOCK</td></tr>
-    <tr><td><code>riskScore</code></td><td>A number from 0 to 1. It is kept for audit only and is not used for the decision</td></tr>
-    <tr><td><code>hypothesis</code></td><td>The explanation the model finds most likely: H1, H2, H3, H4, or H5 for another one the model names</td></tr>
-    <tr><td><code>reasonCodes</code></td><td>1–3 objects <code>{"code", "fact"}</code>, starting with the fact that weighed most, each code once. There are 52 codes (51 without <code>VERIFIED_SIGNAL</code> in a version on <code>2026.11.16-v1.0</code>). The system text gives each code with its meaning and the lines it may cite</td></tr>
-    <tr><td><code>reason</code></td><td>One sentence of at most 25 words. The engine keeps the first sentence, up to 40 words and 300 characters</td></tr>
-  </tbody>
-</table>
-<p>All five keys are required and no other key is allowed. <code>fact</code> is the fact ID in front of a line of the user text, of the form <code>^[BSRFPU][0-9]{1,2}$</code>. Each reason code has the dictionary lines it may cite. For example, <code>DEVIATION_TIME</code> may cite only the line that states differences from the baseline (<code>DeviationsFromBaseline</code>). <code>MATERIAL_MISSING_EVIDENCE</code> cites the <code>U</code> ID the UNKNOWN line gives the missing fact. A call without native structured output gets the locked part "Format instruction" with the schema in the system text.</p>
-<pre><code class="language-json">{"action": "ESCALATE", "riskScore": 0.62, "hypothesis": "H3", "reasonCodes": [{"code": "NO_COVERING_RECORD", "fact": "F5"}, {"code": "DEVIATION_TIME", "fact": "F1"}], "reason": "No approval covers this export and the time is outside the user's usual hours."}</code></pre>
-<p>This answer proposes hold for review (ESCALATE). The reason code <code>NO_COVERING_RECORD</code> (no record covers the work) cites the <code>[F5]</code> line of the user text, and <code>DEVIATION_TIME</code> (the time differs from the baseline) cites the <code>[F1]</code> line.</p>
-<h3 id="output-why">Why the form is what it is</h3>
-<ul>
-  <li><strong>The answer is short.</strong> An answer in the earlier form (v4) ran to 600–1,000 tokens, most of them the five explanations with their lists of supporting facts, so a decision spent most of its time writing them. v5 keeps only what the decision and its record use. It no longer asks for a confidence value or MITRE IDs.</li>
-  <li><strong>Every reason code carries a fact ID.</strong> That lets CONTEXA check that the line the model cites is in the prompt and is a line that code may cite. When the model makes up a code or a line, the response check catches it.</li>
-  <li><strong>The form is strict.</strong> The JSON schema requires all five keys and allows no other. The provider schema, the answer format instruction and the parser read the same contract, so they cannot disagree.</li>
-  <li><strong>The risk score is for audit.</strong> The <code>action</code> sets the response. The score is kept only in <code>llmAuditRiskScore</code> of the decision record.</li>
-</ul>
-<h3 id="checks">Response check</h3>
-<p>CONTEXA checks the model's answer once before it becomes a decision. Most of the check asks whether what the model says matches the lines of the user text. It looks for a code or a line that does not exist, a past record the prompt does not show, and a statement about MFA, sensitivity or an authorization denial that the lines contradict. Two checks look at the action itself.</p>
-<ul>
-  <li><strong>Decision boundaries:</strong> a boundary says that when certain facts hold, the action must be a certain one. A boundary is checked only when the prompt states the lines of its facts.
-    <ul>
-      <li>Required block boundary: the action must be BLOCK when the authorization effect is BLOCK or DENY, when there is a tenant conflict, or when at least two of these categories are confirmed together: session or request-rate abuse, a device mismatch, automation signs, and impossible travel.</li>
-      <li>Block without decisive evidence: the model chose BLOCK, the required block boundary does not hold, and there is no signal the server confirmed.</li>
-      <li>Low-risk boundary: the action must be ALLOW when the authorization effect is ALLOW, the resource class is not SENSITIVE or CRITICAL, and there is no unexplained difference, no anomaly and no unmet company rule.</li>
-      <li>Covered-work boundary: the action must be ALLOW when the authorization effect is ALLOW, the company rule is met, and there is no unexplained difference and no anomaly.</li>
-    </ul></li>
-  <li><strong>Floors:</strong> under <code>ENFORCE</code>, an answer weaker than a minimum action floor is a violation.</li>
-</ul>
+<h2 id="facts">Collecting and computing facts</h2>
+<p>An application provides facts through stamps and company records. A stamp is a record that the authentication bridge creates for each request from the login, authority and delegation information. How to provide company records is described in <a href="company-records.html">Company Records</a>.</p>
 <figure class="dia">
-  <figcaption><strong>What the check does</strong>It asks again at most once, and an answer cut at the output limit is asked again with twice the limit.</figcaption>
-  <div class="compare">
-    <div><b>Every version</b><ul><li>The form; a reason that contradicts the lines (MFA, sensitivity, authorization denial, past records the prompt does not show); reason codes present; each citation names a code, a fact ID the prompt gives, a line the code may cite, and a condition that holds</li><li>The decision boundaries whose facts the prompt states (required block, block without decisive evidence, low-risk, covered work), floors under <code>ENFORCE</code>, and a second analysis that still answers ESCALATE</li><li>A violation is asked once more, with what was wrong. An answer whose action stands and whose only fault is unsupported reason codes is kept and recorded without asking again</li></ul></div>
-    <div class="model"><b>When it stays broken</b><ul><li>No usable form: hold for review (ESCALATE). From the first analysis it goes to the second</li><li>A floor still broken: ESCALATE</li><li>A boundary still broken: in a version with the prepared part "Decision rules", the action the boundary names (BLOCK for the required block boundary, ALLOW for the low-risk and covered-work boundaries, else ESCALATE). In any other version the model's answer stays and the breach is recorded</li></ul></div>
-  </div>
+<figcaption><strong>Values of the 3 stamps</strong>They are used for the actor, session, authorization and delegation items of the canonical context.</figcaption>
+<div class="compare">
+<div class="host"><b>Authentication stamp</b><ul><li><code>AuthenticationStamp</code></li><li>principalId, principalType, sessionId, authorities</li><li>authenticationType, authenticationSource, authenticationAssurance, authenticationTime, mfaCompleted</li></ul></div>
+<div class="host"><b>Authorization stamp</b><ul><li><code>AuthorizationStamp</code></li><li>effect (ALLOW, DENY, UNKNOWN), privileged, scopeTags</li><li>policyId, policyVersion, decisionSource, effectiveRoles, effectiveAuthorities</li></ul></div>
+<div class="request"><b>Delegation stamp</b><ul><li><code>DelegationStamp</code></li><li>subjectId, agentId, delegated, objectiveId, objectiveFamily</li><li>allowedOperations, allowedResources, approvalRequired, containmentOnly, expiresAt</li></ul></div>
+</div>
 </figure>
 <ul>
-  <li><strong>A signal the server confirmed:</strong> when the prompt states an anomaly signal the server itself issued, on the <code>VerifiedSignal</code> line, the response check reads it as decisive evidence for BLOCK. A BLOCK with that line is not a block without decisive evidence, and beside that signal the low-risk and covered-work boundaries do not hold. The line permits a BLOCK and does not ask for one. When to choose BLOCK is what a version with the prepared part "Verified signal boundary" says.</li>
-  <li>An answer whose only fault is unsupported reason codes is not asked again because asking again can make the model change the action.</li>
-  <li>The sentence that asks again comes from the version's <code>corrections</code>: one for the output contract, one for a minimum action floor, and one for the decision rules of a version that includes them.</li>
-  <li><strong>ESCALATE after the second analysis:</strong> unless <code>contexa.security.tiered.layer2.allow-escalate-final-action</code> is <code>true</code>, an ESCALATE remaining after the second analysis becomes <code>contexa.security.tiered.layer2.escalate-fallback-action</code> (default <code>CHALLENGE</code>), and the decision records <code>LAYER2_ESCALATE_TERMINALIZED</code>. This is the same for every version.</li>
-  <li>What happens when no answer comes from the model (provider failure, timeout) is in <a href="decision-engine.html#overrides">Decision Engine, "When the model's answer is changed"</a>.</li>
+<li><strong>Source of the identity:</strong> the Spring Security login of the application, or the <code>ContexaSubject</code> that the application passes. <code>contexa.bridge.identity-sources</code> sets the lookup order, by default <code>spring-security</code>, <code>resolver</code>, <code>request-attribute</code> (<a href="../common/bridge.html#settings">Key settings</a>).</li>
+<li><strong><code>subjectId</code> of the delegation stamp:</strong> the delegator for an agent that acts for a user, and the agent itself (<code>delegated=false</code>) for an agent that works in its own name.</li>
+</ul>
+<div class="note warn"><b>Users received in request headers</b><p>CONTEXA does not use a header value sent by a client as an identity without verification. An application that receives its users in gateway headers must verify the headers in its own code, and pass only the verified values as a <code>ContexaSubject</code>.</p></div>
+<details class="more" id="quality"><summary>Evidence quality labels<small>10 labels that state the source of a value</small></summary><div>
+<p>CONTEXA records a label with each collected value that states its source. The labels are not a ranking of trust.</p>
+<table>
+<thead><tr><th>Label</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>EXPLICIT_CUSTOMER_SIGNAL</code></td><td>A value provided directly by the application. It is recorded whenever the value exists, whichever way it was provided.</td></tr>
+<tr><td><code>STRUCTURAL_DISCOVERY_ONLY</code></td><td>A value that the bridge found in the structure of the application.</td></tr>
+<tr><td><code>DERIVED_RUNTIME_FALLBACK</code></td><td>A value replaced by runtime information because the application did not provide it. For example, without authorization information, the roles are taken from the authorities of the logged-in user.</td></tr>
+<tr><td><code>HEURISTIC_HINT_ONLY</code></td><td>A value used only as a hint and never treated as an established fact. For example, an authority is assumed to be privileged because its name contains ADMIN, ROOT, SUPER or PRIVILEGED.</td></tr>
+<tr><td><code>BRIDGE_COMPLETENESS_ONLY</code></td><td>A value for reporting that states how much the bridge read (completeness).</td></tr>
+<tr><td><code>UNAVAILABLE</code></td><td>There is no evidence.</td></tr>
+<tr><td><code>DERIVED_FROM_AMR</code></td><td>A value read from the <code>amr</code> claim of the token, not stated by the application.</td></tr>
+<tr><td><code>CLASS_NAME_FALLBACK</code></td><td>A Java class name in place of a fact that the application did not state. It is not a login fact.</td></tr>
+<tr><td><code>SIGNED_TOKEN_CLAIM</code></td><td>A value read from a claim of the access token signed by the authorization server.</td></tr>
+<tr><td><code>AGENT_REGISTRY_RECORD</code></td><td>The registry record of an agent that an operator registered and approved.</td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="canonical">Canonical context</h3>
+<p>All collected facts are put into one form, the <strong>canonical context</strong>. The user prompt is built from this context.</p>
+<details class="more"><summary>The 25 items of the canonical context and its processing steps<small><code>CanonicalSecurityContext</code>, collectors, enrichers, inference, hardener</small></summary><div>
+<table>
+<thead><tr><th>Item</th><th>Content (examples)</th></tr></thead>
+<tbody>
+<tr><td>Actor <code>actor</code></td><td>userId, organizationId, tenantId, principalType, roleSet, authoritySet</td></tr>
+<tr><td>Session <code>session</code></td><td>sessionId, clientIp, userAgent, authenticationType, mfaVerified, concurrentSessions</td></tr>
+<tr><td>Device <code>device</code></td><td>operating system, browser, whether the device fingerprint matches</td></tr>
+<tr><td>Intent <code>intent</code></td><td>botUserAgent, impossibleTravel, missingReferer</td></tr>
+<tr><td>Location <code>location</code></td><td>country, city, ipBand, asn, networkZone</td></tr>
+<tr><td>Resource <code>resource</code></td><td>resourceType, businessLabel, sensitivity, resourceClass, actionFamily</td></tr>
+<tr><td>Authorization <code>authorization</code></td><td>effectiveRoles, effectivePermissions, scopeTags, authorizationEffect, policyId, policyVersion</td></tr>
+<tr><td>Delegation <code>delegation</code></td><td>delegated, agentId, objectiveId, allowedOperations, allowedResources, objectiveDrift, maxItemsPerRequest, standing</td></tr>
+<tr><td>Execution subject, execution envelope</td><td>The kind of subject that sent the request (user, service, agent), and the objective, scope and period of a delegated execution</td></tr>
+<tr><td>Bridge, observed scope</td><td>How much the bridge read (completeness), and the scope seen in recent access to <code>@Protectable</code> resources</td></tr>
+<tr><td>6 profiles</td><td>session flow, work, role scope, peer group, friction, reasoning memory</td></tr>
+<tr><td>7 other items</td><td>completeness report, additional attributes, trust profiles, data conflicts, collection time, request observation time, decision facts</td></tr>
+</tbody>
+</table>
+<ol>
+<li><strong>Collectors:</strong> add the session flow, the work profile and the role scope.</li>
+<li><strong>Enrichers:</strong> add authentication strength, delegation, peer group, friction (history of step-up, block and approval), organization and reasoning memory.</li>
+<li><strong>Inference:</strong> computes the observed scope and whether the delegated scope is exceeded, and evaluates the completeness.</li>
+<li><strong>Hardener (<code>CanonicalSecurityContextHardener</code>):</strong> fills empty sections and normalizes strings, letter case, ranges and order. Protection against prompt injection comes from the writing rules of the user prompt, not from the hardener.</li>
+</ol>
+<p>The event enricher, not the hardener, decodes the request body (payload) and checks that at least 80% of its characters are printable.</p>
+</div></details>
+<details class="more" id="coverage"><summary>The 4 levels of completeness<small>The level written on the <code>Coverage</code> line</small></summary><div>
+<p>The coverage evaluator (<code>ContextCoverageEvaluator</code>) sets the level of the canonical context from the facts that are available. The model reads the level and the missing facts on the <code>Coverage</code> line of the UNKNOWN block, and so knows which comparisons are possible.</p>
+<table>
+<thead><tr><th>Level</th><th>Available facts</th></tr></thead>
+<tbody>
+<tr><td><code>BUSINESS_AWARE</code></td><td>Identity, session, scope, resource and observed patterns are all available.</td></tr>
+<tr><td><code>SCOPE_AWARE</code></td><td>Identity and scope are available, without an observed profile.</td></tr>
+<tr><td><code>IDENTITY_AWARE</code></td><td>Only the identity is available, without scope or profile.</td></tr>
+<tr><td><code>ENVIRONMENT_ONLY</code></td><td>Only environment information such as IP and time is available.</td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="decision-facts">Decision facts</h3>
+<p><strong>Decision facts</strong> are comparison results that the engine computes once for each request. The engine computes the following.</p>
+<ul>
+<li>Items in which the request differs from the user's behavioral baseline</li>
+<li>Whether an approval, assignment, ticket, on-call or trip record explains the difference</li>
+<li>Whether the company rule is satisfied at the time of the request</li>
+<li>Repetition of the same action in the session, comparison with the group of the same scope, and conflicting values between sources</li>
+</ul>
+<p>For example, if a user who normally works only in the morning sends a request at 3 a.m., the engine computes a time difference (<code>DEVIATION_TIME</code>). A valid approval or ticket that covers the work explains the difference.</p>
+<table>
+<thead><tr><th>Compared item</th><th>Reason code</th><th>Record that explains the difference</th></tr></thead>
+<tbody>
+<tr><td>Time, weekday</td><td><code>DEVIATION_TIME</code>, <code>DEVIATION_DAY</code></td><td>A valid approval or ticket that covers the work</td></tr>
+<tr><td>Network</td><td><code>DEVIATION_NETWORK</code></td><td>A registered trip that includes the request address</td></tr>
+<tr><td>Device, login method</td><td><code>DEVIATION_DEVICE</code>, <code>DEVIATION_LOGIN_METHOD</code></td><td>None</td></tr>
+<tr><td>Target, action, resource class, request rate</td><td><code>DEVIATION_TARGET</code>, <code>DEVIATION_ACTION</code>, <code>DEVIATION_RESOURCE_CLASS</code>, <code>DEVIATION_RATE</code></td><td>A valid approval or ticket that covers the work</td></tr>
+<tr><td>Size</td><td><code>DEVIATION_SIZE</code></td><td>A valid approval or ticket that covers the work, or the item limit of a satisfied assignment exception</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Facts that cannot be established:</strong> no value is created, and only the name is recorded as "unknown". An item without an established baseline, or one that was not compared, is also treated as unknown, not as "unexplained".</li>
+<li><strong>Wording in the prompt:</strong> the user prompt contains only records and comparisons, without conclusions of the engine. The model determines whether a record explains a difference and whether the company rule is satisfied.</li>
+<li><strong>Versions with conclusion lines:</strong> only a version with the prepared part "Decision rules" adds the engine's conclusion lines <code>DeviationsExplained</code> and <code>PolicySatisfied</code> (<a href="prompt-versions.html#prepared">Optional parts prepared by CONTEXA</a>).</li>
+<li><strong>Use of the results:</strong> the results are kept in the canonical context (<code>DecisionFactsResolver</code>). The prompt, the sealed evidence, the answer check and the evidence audit all use the same results.</li>
 </ul>
 
-<h2 id="decision-record">The final decision record</h2>
-<p>The decision record (<code>SecurityDecision</code>) keeps the action the model proposed, the action actually enforced and why they differ. A constraint is a step that adjusts the model's proposed action to CONTEXA's policy. For example, it changes an ESCALATE that remains after the second analysis to the configured fallback action.</p>
+<h2 id="minimum-action">Minimum-action rules</h2>
+<p>The minimum-action rules set a floor for the model's action. The default <code>OBSERVE</code> only records violations and does not change the decision. The rules set only a floor and never choose the action themselves.</p>
 <table>
-  <thead><tr><th>Field</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>action</code></td><td>The action the model proposed</td></tr>
-    <tr><td><code>autonomousAction</code></td><td>The action actually enforced after the constraints</td></tr>
-    <tr><td><code>llmAuditRiskScore</code> · <code>llmAuditConfidence</code></td><td>The model's scores before the constraints (audit). A v5 answer has no confidence field, so <code>llmAuditConfidence</code> may be empty</td></tr>
-    <tr><td><code>reasonCodes</code></td><td>The reason codes cited</td></tr>
-    <tr><td><code>hypotheses</code></td><td>The explanation the model found most likely</td></tr>
-    <tr><td><code>autonomyConstraintApplied</code></td><td>Whether a constraint changed the action, with its reasons and summary</td></tr>
-    <tr><td><code>processingLayer</code></td><td>1 = first analysis (Layer 1), 2 = second analysis (Layer 2)</td></tr>
-  </tbody>
+<thead><tr><th>Rule</th><th>Condition</th><th>Floor</th></tr></thead>
+<tbody>
+<tr><td>Rule 1<br><code>MIN_P1_IDENTITY_DEVIATION</code></td><td>The resource class is at least the minimum class, and the number of unexplained differences in time, weekday, network and device reaches the threshold.</td><td>Step-up authentication (CHALLENGE)</td></tr>
+<tr><td>Rule 2<br><code>MIN_P2_NEW_DEVICE_OR_NETWORK_EXPORT</code></td><td>The request exports (EXPORT) a SENSITIVE or CRITICAL resource, and a difference in the device or network is unexplained.</td><td>Step-up authentication (CHALLENGE)</td></tr>
+<tr><td>Rule 3<br><code>MIN_P3_POLICY_NOT_SATISFIED</code></td><td>There is no valid record that the company rule requires.</td><td>Hold for review (ESCALATE, configurable)</td></tr>
+</tbody>
 </table>
-<p>An excerpt of a second-analysis decision. The model cited an unknown fact and proposed ESCALATE, and the remaining ESCALATE was changed to the configured fallback action CHALLENGE.</p>
-<pre><code class="language-json">{
+<p>For example, a user with an established baseline requests a <code>SENSITIVE</code> resource. If both the time and the network differ from the baseline, and no approval or trip record explains them, the floor of rule 1 is step-up. An allow answer then violates the floor.</p>
+<table>
+<thead><tr><th>Mode</th><th>System prompt</th><th>Answer weaker than the floor</th></tr></thead>
+<tbody>
+<tr><td><code>OBSERVE</code> (default)</td><td>Does not contain the floors.</td><td>The rules that applied and whether they were violated are recorded in the event metadata <code>minimumActionMode</code> and <code>minimumActionFindings</code>, and the decision is kept.</td></tr>
+<tr><td><code>ENFORCE</code></td><td>Adds the fixed part "Minimum action floors (when enforced)" with the enabled rules and their configured values.</td><td>The answer is a violation (<code>MINIMUM_ACTION_VIOLATION</code>). The model is called once more, and if the answer is still weaker, it is changed to hold for review.</td></tr>
+</tbody>
+</table>
+<p>Check in the <code>OBSERVE</code> records how often the rules apply before you change to <code>ENFORCE</code>. A configuration example is under <a href="../../install/configuration/security.html#minimum-action">Minimum-action rules</a> in Operating Mode and Decision Tuning.</p>
+<details class="more"><summary>Settings of each rule and detailed behavior<small>Enabling, strength of the actions, exception for Layer 2</small></summary><div>
+<p>The settings are under <code>contexa.security.zerotrust.minimum-action</code>, with the defaults in parentheses. <code>MinimumActionRules</code> evaluates the rules.</p>
+<ul>
+<li><strong>Rule 1:</strong> <code>.identity.enabled</code> (<code>true</code>), <code>.identity.min-deviations</code> (<code>2</code>), <code>.identity.min-resource-class</code> (<code>SENSITIVE</code>)</li>
+<li><strong>Rule 2:</strong> <code>.new-device-export.enabled</code> (<code>true</code>)</li>
+<li><strong>Rule 3:</strong> <code>.policy-satisfaction.enabled</code> (<code>true</code>), <code>.policy-satisfaction.action</code> (<code>ESCALATE</code>). The floor can only be CHALLENGE or ESCALATE. Any other value stops startup.</li>
+<li><strong>Strength of the actions:</strong> from weakest to strongest, ALLOW, CHALLENGE, ESCALATE, BLOCK. From the decision facts, the engine sets the weakest action that the request requires.</li>
+<li><strong>Counting of differences:</strong> only differences that no record explains are counted.</li>
+<li><strong>Exception sentence in the system prompt:</strong> with <code>ENFORCE</code>, the last sentence of "Responses and what they do" describes the exception for the floors.</li>
+<li><strong>Hold for review from Layer 2:</strong> if Layer 2 chooses hold for review, it is changed to the fallback action regardless of the floor (<a href="#checks">Answer check</a>).</li>
+</ul>
+</div></details>
+
+<h2 id="output">Answer format and check</h2>
+<p>The model answers with one JSON object that has five keys. All five keys are required, and no other key is allowed. This format is called the output contract, and its current version is v5 (<code>CORTEX_PROMPT_CONTRACT_V5</code>).</p>
+<pre data-title="Example answer of the model"><code class="language-json">{"action": "ESCALATE", "riskScore": 0.62, "hypothesis": "H3", "reasonCodes": [{"code": "NO_COVERING_RECORD", "fact": "F5"}, {"code": "DEVIATION_TIME", "fact": "F1"}], "reason": "No approval covers this export and the time is outside the user's usual hours."}</code></pre>
+<p>This answer proposes hold for review. The reason code <code>NO_COVERING_RECORD</code> means that no record covers the work, and it cites the <code>[F5]</code> line. <code>DEVIATION_TIME</code> means that the time differs from the baseline, and it cites the <code>[F1]</code> line.</p>
+<table>
+<thead><tr><th>Key</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td><code>action</code></td><td>One of ALLOW, CHALLENGE, ESCALATE and BLOCK.</td></tr>
+<tr><td><code>riskScore</code></td><td>A risk score from 0 to 1. It is recorded for audit and not used for the decision.</td></tr>
+<tr><td><code>hypothesis</code></td><td>The most likely explanation: H1, H2, H3, H4, or an H5 that the model added.</td></tr>
+<tr><td><code>reasonCodes</code></td><td>1–3 objects <code>{"code", "fact"}</code>. They start with the fact that affected the decision most, and each code is used only once.</td></tr>
+<tr><td><code>reason</code></td><td>One sentence of at most 25 words. The engine keeps the first sentence, up to 40 words and 300 characters.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Citation rules for reason codes and fact IDs<small>52 codes, format of the ID, lines that can be cited</small></summary><div>
+<ul>
+<li><strong>Number of codes:</strong> 52. A version based on <code>2026.11.16-v1.0</code> has 51, without <code>VERIFIED_SIGNAL</code>. The system prompt states the meaning of each code and the lines it can cite.</li>
+<li><strong>Format of <code>fact</code>:</strong> the fact ID in front of a line of the user prompt, in the form <code>^[BSRFPU][0-9]{1,2}$</code>.</li>
+<li><strong>Lines that can be cited:</strong> they are defined for each code. For example, <code>DEVIATION_TIME</code> can cite only the <code>DeviationsFromBaseline</code> line, which states the differences from the baseline.</li>
+<li><strong>Citing an unknown fact:</strong> <code>MATERIAL_MISSING_EVIDENCE</code> cites the <code>U</code> ID that the UNKNOWN line gives to the fact.</li>
+</ul>
+</div></details>
+<details class="more" id="output-why"><summary>Design criteria of the answer format<small>Length of the answer, verifiable citations, one contract, risk score</small></summary><div>
+<ul>
+<li><strong>Short answer:</strong> an answer in the previous format (v4) had 600–1,000 tokens. Most of them were five explanations with lists of evidence, which took most of the decision time. v5 keeps only the items used by the decision and its record, and leaves out the confidence and the MITRE IDs.</li>
+<li><strong>Verifiable basis:</strong> each reason code has a fact ID, so CONTEXA can check that the cited line is in the prompt and can be cited by that code. The answer check finds codes and lines that do not exist.</li>
+<li><strong>One contract:</strong> the JSON schema of the provider, the answer format in the system prompt and the parser of the answer use the same contract, so they cannot disagree.</li>
+<li><strong>Use of the risk score:</strong> <code>action</code> sets the action, and the score is kept only in <code>llmAuditRiskScore</code> of the decision record.</li>
+</ul>
+</div></details>
+<h3 id="checks">Answer check</h3>
+<p>CONTEXA checks the answer before it is recorded as a decision. If there is a violation, the model is called once more with a description of the violation. The following applies after that call.</p>
+<table>
+<thead><tr><th>Check</th><th>Violation</th><th>If the violation remains</th></tr></thead>
+<tbody>
+<tr><td>Answer format</td><td>The format is not usable</td><td>The answer is treated as hold for review, and from Layer 1, Layer 2 runs.</td></tr>
+<tr><td>Agreement with the facts</td><td>The answer describes MFA, sensitivity or an authorization denial differently from the lines of the prompt, or names a past record that is not in the prompt</td><td>The model's answer is kept, and the violation is recorded.</td></tr>
+<tr><td>Citation of the basis</td><td>There is no reason code, or a cited code, fact ID, line or condition is not correct</td><td>The model's answer is kept, and the violation is recorded.</td></tr>
+<tr><td>Decision boundaries</td><td>The action differs from the action that the facts require</td><td>The model's answer is kept, and the violation is recorded. A version with "Decision rules" changes it to the action set by the boundary.</td></tr>
+<tr><td>Minimum-action rules</td><td>With <code>ENFORCE</code>, the action is weaker than a floor</td><td>The action is changed to hold for review.</td></tr>
+<tr><td>Action of Layer 2</td><td>Layer 2 chooses hold for review</td><td>The action is changed to the fallback action (default step-up).</td></tr>
+</tbody>
+</table>
+<p>The model is not called again if the action is sound and only the lines cited by the reason codes do not match. Another call can make the model change the action, so the answer is kept and the fault is recorded.</p>
+<details class="more" id="boundaries"><summary>The 4 decision boundaries<small>Required block, block without decisive evidence, low-risk, covered work</small></summary><div>
+<p>A decision boundary is the action that must be chosen when certain facts hold. A boundary is checked only when the prompt contains its facts.</p>
+<table>
+<thead><tr><th>Boundary</th><th>Condition</th><th>Required action</th><th>Change in a version with "Decision rules"</th></tr></thead>
+<tbody>
+<tr><td>Required block</td><td>One of the following holds.<ul><li>The authorization result is BLOCK or DENY</li><li>There is a tenant conflict</li><li>At least two of these categories are confirmed together: session or request rate abuse, device mismatch, signs of automation, impossible travel</li></ul></td><td>BLOCK</td><td>BLOCK</td></tr>
+<tr><td>Block without decisive evidence</td><td>BLOCK was chosen, but the required block boundary does not hold and there is no signal confirmed by the server.</td><td>An action other than BLOCK</td><td>ESCALATE</td></tr>
+<tr><td>Low-risk</td><td>The authorization result is ALLOW and the resource class is not SENSITIVE or CRITICAL. There is also no unexplained difference, no anomaly and no unsatisfied company rule.</td><td>ALLOW</td><td>ALLOW</td></tr>
+<tr><td>Covered work</td><td>The authorization result is ALLOW and the company rule is satisfied. There is also no unexplained difference and no anomaly.</td><td>ALLOW</td><td>ALLOW</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Signal confirmed by the server:</strong> an anomaly signal that the server itself created, on the <code>VerifiedSignal</code> line, is treated as decisive evidence for BLOCK. With this signal, the low-risk and covered-work boundaries do not apply.</li>
+<li><strong>Signal and block:</strong> the line permits BLOCK but does not require it. A version with the prepared part "Verified signal boundary" describes when BLOCK must be chosen.</li>
+</ul>
+</div></details>
+<details class="more"><summary>Details of the repeated call<small>Answers cut at the limit, correction sentences, hold for review from Layer 2</small></summary><div>
+<ul>
+<li><strong>An answer cut at the limit:</strong> if the answer was cut at the output limit, the model is called again with twice the limit.</li>
+<li><strong>A repeated call without an answer:</strong> if a call that asks for a correction ends at the output limit before any text, the same request is sent once more with twice the limit. One analysis calls the model at most 3 times.</li>
+<li><strong>Correction sentences:</strong> they are in <code>corrections</code> of the version. There is one for the output contract, one for the minimum-action floors, and one for the rules of a version with decision rules.</li>
+<li><strong>Hold for review from Layer 2:</strong> unless <code>contexa.security.tiered.layer2.allow-escalate-final-action</code> is <code>true</code>, it is changed to <code>contexa.security.tiered.layer2.escalate-fallback-action</code> (default <code>CHALLENGE</code>). The decision records <code>LAYER2_ESCALATE_TERMINALIZED</code>. This is the same for every version.</li>
+</ul>
+</div></details>
+<p>If no answer is received because of a provider failure or a timeout, see <a href="decision-engine.html#overrides">Changes to the model's answer</a>.</p>
+<h3 id="decision-record">Final decision record</h3>
+<p>The decision record (<code>SecurityDecision</code>) keeps the action proposed by the model, the action actually applied, and the reason for the difference. A constraint is the step that changes a proposed action to follow the CONTEXA policy.</p>
+<table>
+<thead><tr><th>Field</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>action</code></td><td>Action proposed by the model</td></tr>
+<tr><td><code>autonomousAction</code></td><td>Action actually applied after the constraints</td></tr>
+<tr><td><code>autonomyConstraintApplied</code></td><td>Whether a constraint changed the action. The reasons and a summary are recorded with it</td></tr>
+<tr><td><code>reasonCodes</code></td><td>Reason codes cited by the model</td></tr>
+<tr><td><code>hypotheses</code></td><td>Explanation that the model named as most likely</td></tr>
+<tr><td><code>llmAuditRiskScore</code>, <code>llmAuditConfidence</code></td><td>Scores of the model before the constraints (audit). A v5 answer has no confidence, so <code>llmAuditConfidence</code> can be empty.</td></tr>
+<tr><td><code>processingLayer</code></td><td>1 for Layer 1, 2 for Layer 2</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Example decision record of Layer 2<small>A hold for review changed to step-up</small></summary><div>
+<p>This is part of a decision in which the model cited an unknown fact and proposed ESCALATE. It was changed to CHALLENGE, the configured fallback action.</p>
+<pre data-title="Example SecurityDecision"><code class="language-json">{
   "eventId": "evt_8a9f3b2c1d",
   "action": "ESCALATE",
   "autonomousAction": "CHALLENGE",
@@ -324,48 +387,88 @@ Unknown: not-integrated: [U1] ClientSignals, [U2] PeerCohort; unavailable-now: [
   "autonomyConstraintSummary": "Layer2 returned ESCALATE, so final autonomous action was terminalized to CHALLENGE by tiered strategy policy.",
   "technicalFallbackApplied": false
 }</code></pre>
-
-<h2 id="human-agent">How people's and agents' requests differ</h2>
-<p>An agent is an AI program that acts for a person or in its own name. The prompt treats a request as an agent's when the execution subject is <code>DELEGATED_AGENT</code> (or the delegation is <code>delegated=true</code>) or <code>AUTONOMOUS_AGENT</code>, and an agent ID exists. A service client (<code>SERVICE_CLIENT</code>) is not an agent.</p>
-<table>
-  <thead><tr><th>Part of the prompt</th><th>A person's request</th><th>An agent's request</th></tr></thead>
-  <tbody>
-    <tr><td>System text</td><td colspan="2">The same system text, which always explains how to read agents, delegations and credentials. Only the prepared part "Decision rules" reads differently: for an agent it leaves out the automation category of the block boundary</td></tr>
-    <tr><td>Lines with a value only for an agent</td><td>—</td><td>The subject line in agent form, <code>BaselineSubject</code>, <code>UsualSequence</code>, <code>UsualClients</code>, <code>DelegationActivity</code></td></tr>
-    <tr><td>Lines written when their source exists</td><td colspan="2"><code>Credential</code>, <code>Confirmation</code>, <code>Delegation</code> and <code>DelegationControls</code>, <code>RecordsHolder</code>, <code>RecordProvenance</code>, <code>ArgumentOrigin</code></td></tr>
-    <tr><td>Response check</td><td>Client signals count for the block boundary</td><td>The agent's client signals never count as an automation category</td></tr>
-  </tbody>
-</table>
+</div></details>
+<h3 id="trust">Verification after the decision</h3>
+<p>The input sent to the model and the version used can be checked after the decision.</p>
 <ul>
-  <li>The engine computes whether the delegated scope is exceeded as a <strong>fact</strong> only. The model chooses allow, step-up authentication or block (<a href="../agent/delegation.html#drift">Drift</a>).</li>
-  <li>Agents do not do MFA. In either mode (whatever the ownership), confirmation from the accountable person replaces an agent's step-up (<a href="../agent/controls.html#confirm">Confirmation</a>).</li>
-  <li>The agent lines are in every version, and no setting is needed (<a href="../agent/overview.html#prompt-facts">Facts the decision model receives</a>).</li>
+<li><strong>Prompts sent:</strong> for some decisions (a sample), the system prompt, user prompt and canonical context are sealed with the version name and content hash (<a href="evidence.html">Sealed Evidence</a>).</li>
+<li><strong>Evidence audit:</strong> the integrity, trace of origin and source records of sealed evidence are checked separately from the decision. The audit does not change any prompt, decision or rule (<a href="evidence.html#audit">The evidence audit</a>).</li>
+<li><strong>Quality of the version:</strong> it is measured with labelled cases, and the quality gate checks the measurement when a version is used for decisions (<a href="prompt-quality.html">Prompt Quality Assurance</a>).</li>
 </ul>
 
-<h2 id="trust">What can be trusted</h2>
-<p>What the model received and which version ran can be checked after the decision.</p>
+<h2 id="human-agent">Differences between user and agent requests</h2>
+<p>A request of an agent uses the same system prompt, and lines for agents are added to the user prompt. These lines are in every version and require no setting (<a href="../agent/overview.html#prompt-facts">Facts provided to the AI model</a>).</p>
+<table>
+<thead><tr><th>Item</th><th>Request of a user</th><th>Request of an agent</th></tr></thead>
+<tbody>
+<tr><td>System prompt</td><td>Always describes how to read agents, delegations and credentials.</td><td>Same content. Only a version with "Decision rules" uses a sentence that leaves the automation category out of the block boundary.</td></tr>
+<tr><td>Lines only for agents</td><td>None</td><td>The subject line in agent form, <code>BaselineSubject</code>, <code>UsualSequence</code>, <code>UsualClients</code>, <code>DelegationActivity</code></td></tr>
+<tr><td>Lines added when their source exists</td><td><code>Credential</code>, <code>Confirmation</code>, <code>Delegation</code>, <code>DelegationControls</code>, <code>RecordsHolder</code>, <code>RecordProvenance</code>, <code>ArgumentOrigin</code></td><td>Same</td></tr>
+<tr><td>Answer check</td><td>Client signals count as a category of the block boundary.</td><td>Client signals of the agent do not count as the automation category.</td></tr>
+<tr><td>Step-up</td><td>The user performs MFA.</td><td>Replaced by sponsor confirmation, regardless of the authentication ownership (<a href="../agent/controls.html#confirm">Sponsor confirmation</a>).</td></tr>
+</tbody>
+</table>
 <ul>
-  <li>The system and user texts exactly as sent to the model are kept as sealed evidence after the decision, with the version name and its content hash. This is done for a sample of decisions, not all (<a href="evidence.html">Sealed evidence</a>). The canonical context is sealed with them.</li>
-  <li>Sealed packages are audited apart from the decision by three checks: integrity, trace of origin and source records (<a href="evidence.html#audit">The evidence audit</a>). The audit changes no prompt, decision or rule.</li>
-  <li>The quality of a version is measured on labelled cases, and the quality gate reads the measurement when a version is used for decisions (<a href="prompt-quality.html">Prompt Quality Assurance</a>).</li>
-  <li>A new version can be tried on recent sealed decisions, applied to some users first or run alongside, and rolled back by using an earlier version (<a href="prompt-versions.html">Prompt Versions</a>).</li>
+<li><strong>Requests treated as an agent's:</strong> the request has an agent ID, and the execution subject is <code>DELEGATED_AGENT</code> or <code>AUTONOMOUS_AGENT</code>, or the delegation is <code>delegated=true</code>. A service client (<code>SERVICE_CLIENT</code>) is not an agent.</li>
+<li><strong>Drift from the delegated scope:</strong> the engine computes the drift only as a fact, and the model chooses the action (<a href="../agent/delegation.html#drift">Criteria for drift</a>).</li>
 </ul>
 
-<h2 id="settings">Settings you often change</h2>
-<p>An application can change three things: which version runs, the runtime settings such as the minimum action rules, the budget and the output limit, and the facts it supplies (stamps and work records). The engine fixes the blocks, lines and order of the user text, the fact IDs and the form of the answer. A setting or a version cannot change them.</p>
+<h2 id="versions">Relation to prompt versions</h2>
+<p>The text of the system prompt is not in the code but in a document called a prompt version. Each decision uses one version, and an organization can create its own versions based on the product default (<a href="prompt-versions.html">Prompt Version Management</a>).</p>
+<ul>
+<li id="choose"><strong>Selection of the version:</strong> the version selected in the admin console applies first, then the version in the configuration file, then the latest version provided by CONTEXA (<a href="prompt-versions.html#resolve">How the version is selected</a>).</li>
+<li><strong>Version during a decision:</strong> it is fixed on the event when the first prompt is built, so Layer 2 and repeated calls use the same version. It is recorded in the event metadata <code>promptBundleSelection.version</code>, <code>.source</code> and <code>.contentHash</code>.</li>
+<li><strong>Items that cannot change:</strong> the blocks, lines and order of the user prompt, the fact IDs, the answer format and the names of the reason codes are the same in every version.</li>
+</ul>
+<details class="more"><summary>Product default document and the session lines of <code>v1.2.0</code><small>Location of the document, releases, a version that is not found</small></summary><div>
+<ul>
+<li><strong>Prompt key:</strong> <code>cortex.security-decision</code>.</li>
+<li><strong>Product default document:</strong> from the release after 0.3.0, it is <code>prompt-versions/cortex.security-decision/v1.2.0.yaml</code> of <code>contexa-core</code>. In 0.3.0 the latest release is <code>v1.1.0</code>. The earlier releases <code>2026.11.16-v1.0</code>, <code>2026.11.18-v1.0</code> and <code>v1.1.0</code> are also included (<a href="prompt-versions.html#releases">Differences between product default releases</a>).</li>
+<li><strong>Use of the <code>VerifiedSignal</code> line:</strong> when <code>2026.11.18-v1.0</code> added the reason code <code>VERIFIED_SIGNAL</code>, it also changed the stated use of this line.</li>
+<li><strong><code>ChallengeVerified</code> line (<code>v1.2.0</code>):</strong> it states whether step-up was passed from the same network address and device as this request, and which request required it. The place is stated only when CONTEXA has a record of it.</li>
+<li><strong>Distinction of earlier requests (<code>v1.2.0</code>):</strong> two kinds of requests are recorded separately from a request that was newly asked for step-up. They are requests stopped by a step-up already in force, and agent requests that ran after sponsor confirmation.</li>
+<li><strong><code>RepeatInSession</code> line (<code>v1.2.0</code>):</strong> it states how the earlier requests of the same action ended.</li>
+<li><strong>A version that is not found:</strong> if the store has no version with the selected name, the product default of the build is used. The error is logged once for each name.</li>
+<li><strong>Names of previous bundles:</strong> v19, v20 and v21 have been removed. If a setting names one of them, a warning is logged once and the setting is not used.</li>
+</ul>
+</div></details>
+
+<h2 id="settings">Key settings</h2>
+<p>An application can change the version to use, the runtime settings and the facts it provides (stamps and company records). The structure of the user prompt, the fact IDs and the answer format cannot be changed by a setting or a version.</p>
 <table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change it</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.tiered.prompt-bundle.active</code></td><td>none (the screen's choice, else the newest CONTEXA version)</td><td>The version decisions use when the screen has chosen none (<code>v2.0</code> form)</td><td>To pin a version by configuration</td></tr>
-    <tr><td><code>contexa.security.zerotrust.minimum-action.mode</code></td><td><code>OBSERVE</code></td><td>Only record the minimum action rules, or state them in the prompt and enforce them in the response check (<code>ENFORCE</code>)</td><td>To force the floors after watching the rule records long enough</td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-runtime.budget-enforcement</code></td><td><code>OBSERVE_ONLY</code></td><td>Drop entries of a user text over its budget (<code>ENFORCE</code>)</td><td>When the model's input limit or cost must be kept</td></tr>
-    <tr><td><code>contexa.security.tiered.layer2.escalate-fallback-action</code></td><td><code>CHALLENGE</code></td><td>The action an ESCALATE remaining after the second analysis becomes. ESCALATE or PENDING_ANALYSIS here becomes CHALLENGE</td><td>To treat undecided requests more strictly (<code>BLOCK</code>)</td></tr>
-    <tr><td><code>contexa.security.tiered.layer2.allow-escalate-final-action</code></td><td><code>false</code></td><td>Whether an ESCALATE remaining after the second analysis stays as it is instead of becoming the fallback action</td><td>When ESCALATE must be accepted as a final action</td></tr>
-    <tr><td><code>contexa.security.tiered.argument-origin.max-excerpt-chars</code></td><td><code>300</code></td><td>The longest tool-output sentence quoted on the argument origin line (0–300)</td><td>To shorten quotes. To stop quoting, <code>contexa.security.tiered.argument-origin.quote-excerpt: false</code></td></tr>
-    <tr><td><code>contexa.security.tiered.truncation.layer1.payload</code></td><td><code>200</code></td><td>The length (in characters) at which one text in the UNTRUSTED TEXT block is cut. Both analyses use this value</td><td>When a cut request path or body leaves out something the decision needs</td></tr>
-    <tr><td><code>contexa.security.tiered.determinism.temperature</code> · <code>.seed</code></td><td><code>0.0</code> · <code>1</code></td><td>The determinism values every decision call carries. Only the values the provider and model accept are applied; the others are recorded on the call</td><td>Rarely</td></tr>
-    <tr><td><code>contexa.security.tiered.layer1.max-output-tokens</code> · <code>contexa.security.tiered.layer2.max-output-tokens</code></td><td><code>4096</code> · <code>2560</code></td><td>The output limit of the model's answer, in tokens. A reasoning model's reasoning tokens count against it</td><td>When answers are often cut at the limit</td></tr>
-    <tr><td><code>contexa.security.tiered.prompt-runtime.native-structured-output-enabled</code></td><td><code>true</code></td><td>Whether to use the provider's native structured output. When off, the system text gets the "Format instruction" and the answer is validated and converted</td><td>When the provider or model does not support native structured output, or has problems with it</td></tr>
-  </tbody>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.prompt-bundle.active</code></td><td>none</td><td>Prompt version used for decisions when none is selected in the admin console (<code>v2.0</code> form). If it is not set, the latest version provided by CONTEXA is used.</td><td>To pin a version in the configuration file.</td></tr>
+<tr><td><code>contexa.security.zerotrust.minimum-action.mode</code></td><td><code>OBSERVE</code></td><td>How the minimum-action rules are applied. <code>OBSERVE</code> only records a violation of a floor, and <code>ENFORCE</code> enforces the floor.</td><td>Set <code>ENFORCE</code> to enforce the floors after reviewing enough violation records.</td></tr>
+<tr><td><code>contexa.security.tiered.prompt-runtime.budget-enforcement</code></td><td><code>OBSERVE_ONLY</code></td><td>What happens when the user prompt exceeds its token budget. <code>OBSERVE_ONLY</code> only records it, and <code>ENFORCE</code> leaves out entries, lowest priority first.</td><td>Set <code>ENFORCE</code> to stay within the input limit or cost of the model.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.escalate-fallback-action</code></td><td><code>CHALLENGE</code></td><td>Final action applied instead when Layer 2 chooses hold for review (ESCALATE) or fails. <code>ESCALATE</code> and <code>PENDING_ANALYSIS</code> are treated as <code>CHALLENGE</code>.</td><td>Set <code>BLOCK</code> to treat undecided requests more strictly.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.allow-escalate-final-action</code></td><td><code>false</code></td><td>Whether a hold for review (ESCALATE) from Layer 2 is stored as the final decision. With <code>false</code>, it is replaced by the fallback action.</td><td>Set <code>true</code> to keep undecided requests held for review.</td></tr>
+<tr><td><code>contexa.security.tiered.argument-origin.quote-excerpt</code></td><td><code>true</code></td><td>Whether the decision quotes the sentence of the tool output in which an argument of a <code>@Protectable</code> method called by an AI agent first appeared. With <code>false</code>, only the source tool is recorded.</td><td>Set <code>false</code> when tool output may contain sensitive text.</td></tr>
+<tr><td><code>contexa.security.tiered.argument-origin.max-excerpt-chars</code></td><td><code>300</code></td><td>Maximum length of a tool output sentence quoted in the decision (0–300 characters). With 0, nothing is quoted.</td><td>To shorten quotes or not use them.</td></tr>
+<tr><td><code>contexa.security.tiered.truncation.layer1.payload</code></td><td><code>200</code></td><td>Maximum length (characters) of one text in the UNTRUSTED TEXT block. It applies to both Layer 1 and Layer 2.</td><td>Raise it when a request path or body is cut and the decision lacks content it needs.</td></tr>
+<tr><td><code>contexa.security.tiered.layer1.max-output-tokens</code></td><td><code>4096</code></td><td>Maximum number of tokens in a Layer 1 answer of the model. For a reasoning model, the tokens used for reasoning are included.</td><td>Raise it when Layer 1 answers are often cut at the limit.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.max-output-tokens</code></td><td><code>2560</code></td><td>Maximum number of tokens in a Layer 2 answer of the model. For a reasoning model, the tokens used for reasoning are included.</td><td>Raise it when Layer 2 answers are often cut at the limit.</td></tr>
+<tr><td><code>contexa.security.tiered.prompt-runtime.native-structured-output-enabled</code></td><td><code>true</code></td><td>Whether the structured output feature of the model is used. With <code>false</code>, "Format instruction" is added to the system prompt, and the answer is read by a conversion that validates it.</td><td>Set <code>false</code> when the provider or model does not support structured output or does not handle it correctly.</td></tr>
+<tr><td><code>contexa.security.tiered.determinism.temperature</code></td><td><code>0.0</code></td><td>Temperature of decision calls. A lower value makes the same response to the same input more likely.</td><td>Not usually changed. If the provider or model does not support it, it is not passed and is recorded on the call.</td></tr>
+<tr><td><code>contexa.security.tiered.determinism.seed</code></td><td><code>1</code></td><td>Seed of decision calls, intended to give the same response to the same input.</td><td>Not usually changed. If the provider or model does not support it, it is not passed and is recorded on the call.</td></tr>
+</tbody>
 </table>
-<p>All settings are in <a href="../../install/configuration/ai.html">AI model configuration</a> and <a href="../../install/configuration.html">Configuration</a>; the version settings are in <a href="prompt-versions.html#settings">Prompt Versions</a>.</p>
+<p>Model providers and call settings are in <a href="../../install/configuration/ai.html">AI Model Connection</a>, and the settings of prompt versions are in <a href="prompt-versions.html#settings">Settings and API</a>.</p>
+
+<h2 id="summary">Summary</h2>
+<ul>
+<li>The system prompt states how to decide, and the user prompt states the facts of the request. The engine computes the facts, and the model chooses the action.</li>
+<li>The model's answer cites its basis by fact ID. CONTEXA checks the format, citations, boundaries and floors before it records the answer as a decision.</li>
+<li>By default, the minimum-action rules only record violations. Set <code>ENFORCE</code> to enforce the floors.</li>
+</ul>
+
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="decision-engine.html">Decision Engine</a><span>Layer 1 and Layer 2, storing decisions and learning</span></li>
+<li><a href="prompt-versions.html">Prompt Version Management</a><span>Changing, testing and rolling back the system prompt</span></li>
+<li><a href="prompt-quality.html">Prompt Quality Assurance</a><span>Measuring a version with labelled cases, and the quality gate</span></li>
+<li><a href="evidence.html">Sealed Evidence</a><span>Keeping and auditing the prompts and facts used for decisions</span></li>
+<li><a href="company-records.html">Company Records</a><span>Providing records that explain differences, and company rules</span></li>
+<li><a href="../../install/configuration/ai.html">AI Model Connection</a><span>Model providers and call settings</span></li>
+<li><a href="../../install/configuration.html">Settings Guide</a><span>Structure of all settings and the scope of each document</span></li>
+</ul>

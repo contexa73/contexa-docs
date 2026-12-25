@@ -1,95 +1,119 @@
 <h1>Sealed Evidence</h1>
-  <p class="lead">To review a decision the AI model made, you need the prompt and the facts it was made from, exactly as they were. CONTEXA keeps these for a share of the requests the AI model decides (sealing), checks that the kept record has not changed, and can ask the model again from the same inputs (replay). This page explains what is sealed and when, how to confirm nothing changed, the evidence audit and the sealed evidence screen, what a replay does, the limits, and retention and settings.</p>
+<p class="lead">Sealed evidence keeps the prompt, the facts and the result of an AI model decision exactly as they were at the time. Auditors can verify that a record has not changed and replay the decision from the same inputs.</p>
+<figure><div class="gate"><div><small>Step 1</small><b>Find the decision</b><small>Search by period, user, action</small></div><div><small>Step 2</small><b>Verify integrity</b><small>Changes after sealing</small></div><div><small>Step 3</small><b>Review the basis</b><small>Prompt, facts, response</small></div><div><small>Step 4</small><b>Replay (optional)</b><small>Decide again from the same inputs</small></div></div></figure>
 
-<h2 id="overview">Overview</h2>
-<p>When the AI model decides a request, CONTEXA gathers what the decision was made from into one package and stores it separately. The package holds <strong>the prompt exactly as sent to the model</strong>, the ingredients of that prompt (request facts, canonical context, the baselines the decision read, past decision records) and the decision result. The canonical context is the set of facts the decision used, written in one fixed format. CONTEXA computes a hash of the package (a fingerprint that changes if a single character changes), signs it and stores it. This step is <strong>sealing</strong>, and a sealed package (an evidence package) is <strong>sealed evidence</strong>.</p>
-<p>Sealing does not change the decision. A separate thread builds and stores the package after the decision is done. Signing needs a signing key. In production, set your own key. Without one, CONTEXA signs with a temporary key made at startup, and those signatures cannot be checked after a restart (see <a href="#signing-keys">Adding signing keys</a>).</p>
+<h2 id="overview">Structure of sealed evidence</h2>
+<p>CONTEXA seals a share of the requests that the AI model decides. <strong>Sealing</strong> gathers the inputs and the result of a decision into one package (an evidence package), computes its hash, signs it and stores it. A hash is a value that changes if a single character of the content changes.</p>
 <figure class="dia">
-  <figcaption><strong>The life of sealed evidence</strong>Sealing, storing and the evidence audit are automatic; replays and cases are made when an administrator asks.</figcaption>
-  <ol class="flow">
-    <li class="model"><b>Capture the prompt</b><span>When the decision prompt is built, the text the model will get and its original before compression are kept in memory</span></li>
-    <li><b>Seal</b><span>After the decision, seven sections become one package with a SHA-256 hash. The hash is signed with HMAC-SHA256 (with a temporary key made at startup if no signing key is set), and the hash of the package stored just before is put in, so the packages form a chain</span></li>
-    <li class="store"><b>Store</b><span>Inserted as a new row, never updated, into the <code>ctxa_sealed_evidence_package</code> table of the CONTEXA database (kept 90 days by default)</span></li>
-  </ol>
-  <p class="then">What the stored packages are used for</p>
-  <ul class="outcomes">
-    <li><b>Evidence audit</b><span>Three checks on every new package, every 30 s: integrity, trace of origin, source records</span></li>
-    <li class="model"><b>Replay</b><span>Ask the model again from the sealed inputs and baselines</span></li>
-    <li class="host"><b>Labelled cases</b><span>A sealed decision becomes a case of the prompt quality measurement</span></li>
-  </ul>
+<figcaption><strong>How evidence is sealed and used</strong>Sealing, storing and the evidence audit run automatically. Replays and cases are created when an administrator requests them.</figcaption>
+<ol class="flow">
+<li class="model"><b>Prompt capture</b><span>When the decision prompt is built, the text to send to the model and the original before compression are kept in memory</span></li>
+<li><b>Sealing</b><span>After the decision, the seven sections become one package, which is hashed (SHA-256) and signed (HMAC-SHA256). The hash of the previous package is included, which links the packages together</span></li>
+<li class="store"><b>Storing</b><span>The package is added as a new row to the <code>ctxa_sealed_evidence_package</code> table of the CONTEXA database and never updated. It is kept for 90 days by default</span></li>
+</ol>
+<p class="then">Uses of a stored evidence package</p>
+<ul class="outcomes">
+<li><b>Evidence audit</b><span>Checks the integrity, the trace of origin and the source records of new packages every 30 seconds</span></li>
+<li class="model"><b>Replay</b><span>Calls the model again with the sealed inputs and baselines</span></li>
+<li class="host"><b>Labelled case</b><span>Adds a sealed decision as a case for measuring prompt quality</span></li>
+</ul>
 </figure>
-
-<h2 id="contents">What is sealed</h2>
-<p>One package holds seven sections. Sections 1 to 5 are the ingredients of the prompt, section 6 is the prompt the model actually received, and section 7 is the decision result. The hash covers all seven sections, so a change to any of them shows up when the package is checked.</p>
-<figure class="dia">
-  <figcaption><strong>The seven sections of a sealed package</strong>The prompt is kept both as the uncompressed original and as the text the model actually received, each with its hash.</figcaption>
-  <div class="grid">
-    <div class="request"><small>1</small><b>Request facts</b><span>Who did what to which resource</span></div>
-    <div class="host"><small>2</small><b>Authentication state</b><span>Login method, MFA and so on</span></div>
-    <div><small>3</small><b>Canonical context</b><span>Every fact the decision used, in one format (JSON)</span></div>
-    <div><small>4</small><b>Behavioral baseline</b><span>A summary of the behavioral baseline, and the person's and organization's baselines the decision read</span></div>
-    <div class="store"><small>5</small><b>Past decision record search</b><span>Summaries and relevance of the records found</span></div>
-    <div class="model"><small>6</small><b>Prompt</b><span>The original before compression, the text the model got, each hash, run information</span></div>
-    <div class="challenge"><small>7</small><b>Decision</b><span>Action, risk score, reason codes, hypotheses, model output, output retries</span></div>
-  </div>
-</figure>
-<ul>
-  <li>Run information in section 6 that is longer than 512 characters is not kept whole; only its length and hash are kept.</li>
-  <li><strong>The baselines the decision read</strong> are stored in section 4 under one key (<code>decisionBaselines</code>), one entry for the person's baseline and one for the organization's. If the decision found no baseline, the package says so explicitly. These are the values the analysis fixed when it read the baselines, and they are not read again while sealing. A later replay therefore asks again with the baselines the decision read (<a href="#replay">Replay</a>). A package without this key was sealed before baselines were stored.</li>
-</ul>
-
-<h2 id="when">When it is sealed</h2>
-<p>CONTEXA does not seal every request the AI model decides; it seals a share. This saves storage, and it seals first the decisions that stopped a request and the allowed decisions that may be misses.</p>
-<ul>
-  <li><strong>What can be sealed:</strong> only decisions made by the AI model. A decision made without a model call has no prompt the model received, so nothing is sealed.</li>
-  <li><strong>Requests that are never sealed:</strong> requests without a user ID, failed processing, and requests whose path is <code>/actuator</code> · <code>/health</code> · <code>/.well-known/</code> · <code>/sse/</code>. A decision about a <code>@Protectable</code> method is sealed whatever its path.</li>
-  <li><strong>Which decisions are sealed:</strong> four rules decide.
-    <ol>
-      <li><strong>The window after a start or a change, and a stable share.</strong> This rule applies whatever the daily limit says.
-        <ul>
-          <li><strong>The window:</strong> the first 1,000 decisions after a server starts, and the first 1,000 after the prompt version that decisions run changes, are all sealed (<code>contexa.pqa.oss.sealed-evidence.full-capture-after-change</code>). The version changes when the label that picks it is moved, when it is rolled back, or when the setting changes.</li>
-          <li><strong>The stable share:</strong> outside the window, 1% of requests are sealed, chosen by a stable hash of the request ID (<code>sample-percent</code>), so the same request always gets the same answer.</li>
-          <li><strong>Telling versions apart:</strong> a version is told apart by its name and content hash. A version that a canary (<a href="prompt-versions.html#canary">Canary for some users</a>) or a run alongside (<a href="prompt-versions.html#shadow">Run alongside</a>) uses has a window of its own. Each server (node) counts its windows on its own.</li>
-        </ul>
-      </li>
-      <li><strong>A decision that stopped the request.</strong> A step-up authentication (<code>CHALLENGE</code>), a hold for review (<code>ESCALATE</code>) or a block (<code>BLOCK</code>) is sealed.</li>
-      <li><strong>An allowed decision that may be a miss.</strong> An allowed request is sealed when any sign below says it may have been a threat that got through. An allowed decision with no sign is left to the share in rule 1.
-        <ul>
-          <li>The explanation the model marked most likely is not legitimate work.</li>
-          <li>The second analysis made the decision.</li>
-          <li>The model was asked again.</li>
-          <li>At least <code>unknown-fact-threshold</code> (3) decision facts were unknown.</li>
-          <li>The personal baseline is not established yet.</li>
-        </ul>
-      </li>
-      <li><strong>The daily limit.</strong> Rules 2 and 3 apply only while fewer than <code>daily-limit</code> (2,000) packages are stored for the UTC day. The count includes every package of the day in the store, so servers that share a database keep to one limit. Each server reads the count every 30 seconds, so it may pass the limit by what it seals in between. Past the limit, the day is sealed by rule 1 alone, and the number of decisions left out is logged at most every 10 minutes. The quality screen also shows the number under "To check", as "Decisions not sealed: {n} (queue full {a} · over the daily limit {b})": it counts the decisions dropped because the capture line was full as well. Each server counts in memory, so it starts from 0 when the server starts again (<a href="prompt-quality.html#status">The quality screen</a>). <code>0</code> means rule 1 alone from the start.</li>
-    </ol>
-  </li>
-  <li><strong>Storage:</strong> a sealed package takes about 60 KB (measured on the sample decisions of the product). Up to the default daily limit, that adds about 120 MB a day. Packages that rule 1 seals after the limit are added on top.</li>
-  <li><strong>Effect on decisions:</strong> in the order of the decision steps, sealing sits after enforcement (55) and before audit (60), at 56. A separate thread assembles and stores the package. If that thread falls behind, the overflowing packages are dropped and the decision is not affected.</li>
-  <li><strong>How long a captured prompt waits:</strong> a captured prompt waits in memory at most 10 minutes (<code>snapshot-ttl</code>) for the decision to finish and be sealed.</li>
-  <li><strong>Link to the review queue:</strong> while the capture runs, the review queue of the Zero Trust console draws only sealed decisions. A reviewed decision can then be replayed and made a case (<a href="prompt-quality.html#operation-review">Prompt Quality Assurance</a>).</li>
-</ul>
-
-<h2 id="integrity">Confirming nothing changed</h2>
-<p>Whether a sealed package changed after it was stored is checked with a hash and a signature.</p>
-<ul>
-  <li><strong>The hash:</strong> SHA-256 over the content of the seven sections, the prompt hashes, the schema number and more. Read the stored package again and repeat the calculation: if even one character changed, the value is different.</li>
-  <li><strong>The signature and the chain (schema 3):</strong> with a signer, a package is sealed as schema 3. The default setup always has a signer. In schema 3 the tenant, the user, the sealing time and <strong>the hash of the package stored just before</strong> are also hashed, and that hash is signed with HMAC-SHA256. Someone who edits the database and recomputes the hash still cannot produce a matching signature without the signing key. Each package holds the previous package's hash, so the packages form a chain. Without a signer, a package is schema 2 and holds a hash only.</li>
-</ul>
-<p>Checking a stored package gives one of three results.</p>
+<p>Sealing does not change the decision. A separate thread builds and stores the evidence package after the decision is complete.</p>
+<div class="note warn"><b>Signing keys in production</b><p>In production, you must set your own signing key. Without one, CONTEXA signs with a temporary key created at startup, and those signatures cannot be verified after a restart (<a href="#signing-keys">Signing key configuration</a>).</p></div>
+<h3 id="contents">Sealed content</h3>
+<p>An evidence package has seven sections. The hash covers all seven, so a change to any section can be detected.</p>
 <table>
-  <thead><tr><th>Result</th><th>Meaning</th></tr></thead>
-  <tbody>
-    <tr><td><code>VERIFIED</code></td><td>The recomputed hash matches the stored one and, for schema 3, so does the signature.</td></tr>
-    <tr><td><code>MISMATCH</code></td><td>The content is taken to have changed after it was stored: the recomputed hash differs, the signature does not match, a signature that should be there is missing, or (where signing keys are configured) the package names a key this installation never held. A previous package that is gone without the retention explaining it (<code>LINK_BROKEN</code>) also belongs here.</td></tr>
-    <tr><td><code>UNVERIFIABLE</code></td><td>The check cannot tell. The hash or a prompt hash is empty, no key on this server can check the signature (for example a signature made with a temporary key from before a restart), or the neighbouring packages could not be read from the store.</td></tr>
-  </tbody>
+<thead><tr><th>Section</th><th>Content</th><th>Type</th></tr></thead>
+<tbody>
+<tr><td>1. Request facts</td><td>The user, the target resource and the operation performed</td><td>Prompt input</td></tr>
+<tr><td>2. Authentication state</td><td>Login method, MFA and so on</td><td>Prompt input</td></tr>
+<tr><td>3. Canonical context</td><td>Every fact used for the decision, in one format (JSON)</td><td>Prompt input</td></tr>
+<tr><td>4. Behavioral baseline</td><td>A summary of the behavioral baseline, and the personal and organization baselines the decision read</td><td>Prompt input</td></tr>
+<tr><td>5. Past decision records</td><td>Summaries and relevance of the records found</td><td>Prompt input</td></tr>
+<tr><td>6. Prompt</td><td>The original before compression, the prompt the model received, the hash of each, and run information</td><td>What the model received</td></tr>
+<tr><td>7. Decision</td><td>Action, risk score, reason codes, hypotheses, model output, output retries</td><td>Decision result</td></tr>
+</tbody>
 </table>
-<p>The <code>SEAL_INTEGRITY</code> check of the evidence audit performs this check. The sealed evidence screen runs it when it opens a package, and a replay runs it too.</p>
-<h3 id="signing-keys">Adding signing keys</h3>
-<p>In production, set your own signing key: for each key ID, a Base64 secret of at least 32 bytes. The signature uses a secret key, so keep the key apart from the database; otherwise the signature adds little.</p>
-<pre><code class="language-yaml">contexa:
+<details class="more"><summary>How baselines and run information are kept<small>The <code>decisionBaselines</code> key, run information over 512 characters</small></summary><div>
+<ul>
+<li><strong>Baselines the decision read:</strong> the <code>decisionBaselines</code> key in section 4 holds the personal baseline and the organization baseline separately. If the decision found no baseline, the package states that explicitly.</li>
+<li><strong>Point in time:</strong> these are the values from the moment the analysis read the baselines. They are not read again during sealing, so a later replay also uses the baselines the decision read (<a href="#replay">Replay</a>).</li>
+<li><strong>Packages without the key:</strong> a package without <code>decisionBaselines</code> was sealed by a version that did not yet include baselines.</li>
+<li><strong>Run information:</strong> for values longer than 512 characters in section 6, only the length and the hash are kept.</li>
+</ul>
+</div></details>
+
+<h2 id="verify">Verification procedure for auditors</h2>
+<p>The verification has four steps on the "Prompt Quality Assurance → Sealed evidence" screen of the admin console. This example reviews the basis of a request that was blocked within the last 7 days.</p>
+<ol>
+<li><strong>Find the decision:</strong> check the period, then search the list by action (block), user and target path. Without a selected period, the screen shows the last 7 days. A decision that is not in the list was not sealed or is past its retention period (<a href="#when">Sealing scope</a>).</li>
+<li><strong>Verify integrity:</strong> open the decision and check the results of the three checks in "Is the record whole". An integrity mismatch means that the content may have changed after sealing, so review the mismatched items first (<a href="#integrity">Integrity verification</a>).</li>
+<li><strong>Review the basis:</strong> "This decision" shows a summary of the decision and the reason the model gave. The three tabs of "What went into it" show the prompt, the facts and the model response.</li>
+<li><strong>Replay (optional):</strong> the "Replay" button sends the same inputs to the model again so that you can compare the result with the original decision. AI model calls incur cost (<a href="#replay">Replay</a>).</li>
+</ol>
+<h3 id="console">The sealed evidence screen</h3>
+<p>The screen address is <code>/contexa/admin/prompt-quality/evidence</code>, and the administrator role (<code>ROLE_ADMIN</code>) is required. On this screen you view sealed decisions, audit their evidence, replay them and add them as labelled cases.</p>
+<details class="more"><summary>What the screen shows<small>Summary, filters, list, evidence package details</small></summary><div>
+<p>The screen describes itself as "The prompt, the facts and the answer of a decision, sealed as they were."</p>
+<table>
+<thead><tr><th>Area</th><th>Content and function</th></tr></thead>
+<tbody>
+<tr><td>Header</td><td>Shows the number of decisions sealed in the selected period as "{n} sealed in this period". The note reads "Stopped decisions are sealed first, allowed ones by sample. The evidence audit checks the integrity, the trace of origin and the source records."</td></tr>
+<tr><td>"Inspect this period again" button</td><td>Runs the evidence audit again on the packages of the selected period. The automatic audit processes them in order and does not call the model.</td></tr>
+<tr><td>Summary figures</td><td>Shows "Sealed decisions" ("{n} stopped · {m} allowed, sampled") and the number of problems for each check. The checks appear as "Changed after sealing" (integrity), "Version not traced to its release" (trace of origin) and "Facts unlike their source" (source records).</td></tr>
+<tr><td>Filters</td><td>Search by action, prompt version, audit result, user, target path, and the prompt block and entry where the audit found a problem. The audit results are "All whole", "With a problem", "Integrity mismatch", "Trace mismatch", "Source mismatch" and "Not all checked".</td></tr>
+<tr><td>"Sealed decisions" list</td><td>Shows the newest first. Each row has the time and user, the target, the action and the prompt version.</td></tr>
+<tr><td>"This decision"</td><td>Shows the decision in one sentence, for example "The request {target} of {user} was blocked." It also shows the prompt version, the sealing time, the model setting, the model's reason, and whether the version ran alongside.</td></tr>
+<tr><td>"Is the record whole"</td><td>Shows the results of the three checks ("{n} matched · {m} mismatched · {k} not checked"), the inspector and dictionary used, and the "Inspect again" button. Stored results of earlier inspector versions are also available.</td></tr>
+<tr><td>"What went into it": Prompt tab</td><td>Shows the sealed system prompt and user prompt. "Lines of the user prompt" shows the audit findings next to each line.</td></tr>
+<tr><td>"What went into it": Facts tab</td><td>Shows the prompt block and line of each fact.</td></tr>
+<tr><td>"What went into it": Answer tab</td><td>Shows the model response and the facts the model cited.</td></tr>
+<tr><td>"Replays"</td><td>Shows the replays of this package (time, comparison with the original decision, decision time) and the "Replay" button.</td></tr>
+<tr><td>"Add as a case"</td><td>Adds the sealed decision as a labelled case with the right answer an administrator sets. The note reads "The case uses the sealed input and names this seal. Another administrator may need to confirm it before the gate reads it."</td></tr>
+</tbody>
+</table>
+</div></details>
+<p>"Add as a case" shows a "Personal data" notice before saving. The case keeps a real user, real addresses and the baseline of that user beyond the retention period of sealed evidence (<a href="prompt-quality.html#cases">Preparing labelled cases</a>).</p>
+<details class="more"><summary>Sealed evidence API<small>Addresses and parameters for the list, details, adding a case and repeated audits</small></summary><div>
+<table>
+<thead><tr><th>API</th><th>Function</th></tr></thead>
+<tbody>
+<tr><td><code>GET /contexa/admin/api/prompt-quality/evidence</code></td><td>Lists sealed decisions. The parameters are <code>from</code>, <code>to</code> (ISO times), <code>action</code>, <code>version</code>, <code>result</code>, <code>user</code>, <code>q</code> (target path), <code>block</code>, <code>entry</code>, <code>page</code>, <code>size</code>, and the filters of the previous screen, <code>verdict</code> and <code>checkCode</code>.</td></tr>
+<tr><td><code>GET /contexa/admin/api/prompt-quality/evidence/{packageId}</code></td><td>Returns one evidence package as the screen shows it. Every read audits the package again and includes its replays.</td></tr>
+<tr><td><code>POST /contexa/admin/api/prompt-quality/evidence/{packageId}/case</code></td><td>Adds a sealed decision as a case.</td></tr>
+<tr><td><code>GET /contexa/admin/api/prompt-inspection/packages</code><br><code>GET /contexa/admin/api/prompt-inspection/packages/{packageId}</code></td><td>Returns the audit results by package. The list parameters are <code>from</code>, <code>to</code>, <code>verdict</code>, <code>checkCode</code>, <code>block</code>, <code>entry</code>, <code>page</code> and <code>size</code>.</td></tr>
+<tr><td><code>POST /contexa/admin/api/prompt-inspection/packages/{packageId}/reinspect</code></td><td>Audits one package again immediately.</td></tr>
+<tr><td><code>POST /contexa/admin/api/prompt-inspection/reinspections</code></td><td>Requests another audit of the packages in a period. The automatic audit processes them in order.</td></tr>
+<tr><td><code>GET /contexa/admin/api/prompt-inspection/reinspections</code></td><td>Returns the progress of the repeated audit.</td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>Previous addresses<small>Bookmarks of the "Sealed Prompts" screen</small></summary><div>
+<p>The previous "Sealed Prompts" screen is now part of this screen. The previous addresses <code>/contexa/admin/prompt-inspection</code>, <code>/prompt-inspection/packages</code> and <code>/prompt-inspection/packages/{packageId}</code> redirect to the matching location with the same period and filters, so existing bookmarks keep working.</p>
+</div></details>
+
+<h2 id="integrity">Integrity verification</h2>
+<p>CONTEXA reads the stored package again and verifies its hash and signature. The <code>SEAL_INTEGRITY</code> check of the evidence audit, opening a package on the sealed evidence screen, and a replay all perform the same verification.</p>
+<table>
+<thead><tr><th>Result</th><th>Meaning</th><th>Cases</th></tr></thead>
+<tbody>
+<tr><td><code>VERIFIED</code></td><td>The package has not changed since it was sealed.</td><td>The recomputed hash equals the stored hash and, for schema 3, the signature also matches.</td></tr>
+<tr><td><code>MISMATCH</code></td><td>The content is considered changed after it was stored.</td><td><ul><li>The recomputed hash is different</li><li>The signature does not match, or a required signature is missing</li><li>Where signing keys are configured, the package names a key that this installation never held</li><li>The previous package is missing and deletion by retention does not explain it (<code>LINK_BROKEN</code>)</li></ul></td></tr>
+<tr><td><code>UNVERIFIABLE</code></td><td>Whether the package changed cannot be determined.</td><td><ul><li>The hash or a prompt hash is empty</li><li>The server has no key to verify the signature (for example, a temporary key from before a restart)</li><li>Neighboring packages could not be read from the store</li></ul></td></tr>
+</tbody>
+</table>
+<details class="more"><summary>How the hash and signature are computed<small>Schema 2 and 3, links between packages</small></summary><div>
+<ul>
+<li><strong>Hash:</strong> SHA-256 over the content of the seven sections, the prompt hashes, the schema version and other fields.</li>
+<li><strong>Schema 3:</strong> with a signer (the component that creates and verifies signatures), packages are sealed as schema 3. The default configuration always has a signer. The hash also covers the tenant, the user, the sealing time and the hash of the previously stored package, and it is signed with HMAC-SHA256.</li>
+<li><strong>Detecting database tampering:</strong> someone who changes the database and recomputes the hash still cannot create a matching signature without the signing key.</li>
+<li><strong>Links between packages:</strong> each package holds the hash of the previous package, which links the packages in order. Verifying one package also checks that its previous package is in the store.</li>
+<li><strong>Schema 2:</strong> without a signer, packages are sealed as schema 2 and contain only the hash.</li>
+</ul>
+</div></details>
+<h3 id="signing-keys">Signing key configuration</h3>
+<p>Specify a Base64-encoded secret of at least 32 bytes for each key ID. Signatures use a secret key, so you must keep the key separate from the database.</p>
+<pre data-title="application.yml"><code class="language-yaml">contexa:
   security:
     evidence:
       signing:
@@ -97,127 +121,261 @@
           k2026: ${CONTEXA_EVIDENCE_KEY}   # Base64, at least 32 bytes
         active-key-id: k2026               # required with two or more keys</code></pre>
 <ul>
-  <li>Without a key, a temporary key is made at startup and a WARN is logged. The application starts and signs packages normally, but a temporary key is lost at each restart. Signatures made with it cannot be checked after a restart (<code>UNVERIFIABLE</code>), and each server has a temporary key of its own.</li>
-  <li>When you rotate keys, set the new key as <code>active-key-id</code> and keep the retired key in the list. Each package records the ID of the key that signed it, so old signatures are checked with the old key. With two or more keys and no <code>active-key-id</code>, or one that is not in the list, the application does not start.</li>
-  <li>The decision audit records (<code>ctxa_audit_log</code>) are chained and signed by the same signer, and the security event log of the admin console shows the result for each record. The result for sealed packages is shown on the sealed evidence screen, not on the security event log. From the release after 0.3.0, the hash of a decision record also covers where the request came from (event source, IP address, session, browser, HTTP method and request address); records sealed by 0.3.0 are still checked by the fields they were sealed with. From the same release, servers that share a PostgreSQL database add decision records to one chain in turn; in 0.3.0 each server took turns only within itself.</li>
-  <li>A sealed package holds the previous package's hash. When one package is checked, CONTEXA looks for its previous package in the store. If it is gone and the retention does not explain it, the result is <code>MISMATCH</code> (<code>LINK_BROKEN</code>). Nothing walks the whole chain from start to end (see <a href="#limits">Limits</a>).</li>
+<li><strong>Without a key:</strong> each server creates its own temporary key at startup and logs a WARN. The application starts normally and signs packages, but the temporary key is lost at a restart, and earlier signatures then return <code>UNVERIFIABLE</code>.</li>
+<li><strong>Key rotation:</strong> set the new key as <code>active-key-id</code> and keep the previous key in the list. Each package records the ID of the key that signed it, so earlier signatures are verified with the previous key.</li>
+<li><strong>Startup failure:</strong> with two or more keys, the application does not start if <code>active-key-id</code> is missing or is not in the list.</li>
 </ul>
+<details class="more"><summary>Signatures of decision audit records<small><code>ctxa_audit_log</code>, differences between 0.3.0 and the next release</small></summary><div>
+<ul>
+<li>Decision audit records (<code>ctxa_audit_log</code>) are linked and signed by the same signer. The security event log of the admin console shows the result for each record. Results for evidence packages appear only on the sealed evidence screen.</li>
+<li>From the release after 0.3.0, the hash of a decision audit record includes the event source, IP address, session, browser, HTTP method and request address. Records sealed by 0.3.0 are verified with the fields they were sealed with.</li>
+<li>From the release after 0.3.0, servers that share a PostgreSQL database link decision audit records in one sequence. In 0.3.0, the order is guaranteed only within one server.</li>
+</ul>
+</div></details>
 
 <h2 id="audit">The evidence audit</h2>
-<p>The evidence audit is CONTEXA checking the stored packages again, automatically. The inspector (<code>PromptInspector</code>) runs three checks on each package and counts, for each check, what matched, what did not and what could not be checked. It only points at problems for a person to review. It never changes a prompt, a decision or a rule, and it does not run on a decision thread.</p>
+<p>The evidence audit automatically checks stored evidence packages again. It marks problems for an administrator to review and does not change any prompt, decision or rule. It runs separately from the threads that process decisions.</p>
 <table>
-  <thead><tr><th>Check (on the screen)</th><th>What it checks</th></tr></thead>
-  <tbody>
-    <tr><td><code>SEAL_INTEGRITY</code> (Integrity)</td><td>Whether the package is unchanged since it was stored and consistent inside. The package hash is recomputed and compared with the stored one, and for schema 3 the signature is checked too. The system prompt and the user prompt must both be stored and match their hashes. The prompt the model got must equal the original before compression, or a compression must be recorded. The request ID (correlation ID) must exist and match the request ID in the request facts. The sealed prompt must be the one the last model call sent, and the output retries recorded in the decision must agree with its model call stages</td></tr>
-    <tr><td><code>BUNDLE_TRACE</code> (Trace of origin)</td><td>Whether the sealed prompt came from a version that was actually released. The prompt version named in the package must be a release in the prompt release registry (the record of released versions; a retired row counts), the contract version and content hash in the package must be the release's, and the release must have an approval. A later release never turns an earlier prompt into a mismatch. Without a registry, the trace cannot be checked</td></tr>
-    <tr><td><code>SOURCE_TRUTH</code> (Source records)</td><td>Whether the facts the decision used are the same as the application's own records of them. The source verifier (<code>PromptFactSourceVerifier</code>) reads its sources again for the sealed decision and gives, for each fact, the value the source holds. The check compares that value with what the sealed decision collected: the on-call record, the assignment, the approvals and the delegation in its canonical context. A fact the sealed decision names as unknown is not a mismatch. A fact the sealed context holds no structured value for cannot be compared, so it counts as not checked. The default verifier reads CONTEXA's company records and delegations again; a bean of the same type that the application declares replaces it. Without a verifier, the check records that no source is integrated</td></tr>
-  </tbody>
+<thead><tr><th>Check (name on the screen)</th><th>What it verifies</th></tr></thead>
+<tbody>
+<tr><td><code>SEAL_INTEGRITY</code> (Integrity)</td><td>The package has not changed since it was stored, and its internal records agree with each other.</td></tr>
+<tr><td><code>BUNDLE_TRACE</code> (Trace of origin)</td><td>The sealed prompt was generated from an officially released version.</td></tr>
+<tr><td><code>SOURCE_TRUTH</code> (Source records)</td><td>The facts used for the decision equal the original records of the application.</td></tr>
+</tbody>
 </table>
+<p>Each package receives one audit result. Each check counts matches, mismatches (<code>MISMATCH</code>) and items that could not be checked (<code>UNVERIFIABLE</code>). An item that could not be checked never counts as a pass.</p>
+<table>
+<thead><tr><th>Shown on the screen</th><th>Audit result</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td rowspan="2">"All whole"</td><td><code>PASS</code></td><td>All three checks match.</td></tr>
+<tr><td><code>NOT_APPLICABLE</code></td><td>The user prompt does not follow the <a href="prompt-engineering.html#user-blocks">prompt dictionary</a> (the standard layout of block titles and line names). Only the checks that do not read prompt lines ran.</td></tr>
+<tr><td>"With a problem"</td><td><code>FAIL</code></td><td>There is at least one mismatch.</td></tr>
+<tr><td rowspan="3">"Not all checked"</td><td><code>INCOMPLETE</code></td><td>There is no mismatch, but some items could not be checked.</td></tr>
+<tr><td><code>ERROR</code></td><td>The audit could not be performed.</td></tr>
+<tr><td>No result</td><td>The package has not been audited yet.</td></tr>
+</tbody>
+</table>
+<p>Every 30 seconds, the automatic audit processes 50 packages that have not been audited, oldest first. With several servers, a lock allows only one to run. The audit result does not affect the <a href="#retention">retention period</a> of a package.</p>
+<details class="more"><summary>Details of the integrity check<small><code>SEAL_INTEGRITY</code></small></summary><div>
 <ul>
-  <li><strong>Verdicts:</strong> each package gets one. <code>PASS</code> means all three checks matched, <code>FAIL</code> means one or more mismatches, and <code>INCOMPLETE</code> means no mismatch but something could not be checked. <code>NOT_APPLICABLE</code> means the user prompt does not follow the <a href="prompt-engineering.html#user-blocks">prompt dictionary</a> (the fixed layout of block titles and line names), so only the checks that do not read its lines ran. <code>ERROR</code> means the package could not be inspected. Findings are <code>MISMATCH</code> and <code>UNVERIFIABLE</code>; something that could not be checked never counts as passing. The screen groups the verdicts as "All whole" (<code>PASS</code>, <code>NOT_APPLICABLE</code>), "With a problem" (<code>FAIL</code>) and "Not all checked" (<code>INCOMPLETE</code>, <code>ERROR</code>, not inspected yet).</li>
-  <li><strong>Runs:</strong> the automatic audit runs every 30 seconds (<code>contexa.prompt-inspection.interval</code>, the first after <code>initial-delay</code>) and takes the oldest packages not inspected yet, 50 at a time (<code>batch-size</code>). With several servers, one lock lets only one run at a time. Packages are chosen by a hash of the package ID within <code>sample-percent</code> (default 100).</li>
-  <li><strong>Inspector versions:</strong> each result keeps the inspector version (<code>prompt-inspector/N</code>, now 30) and, for a dictionary prompt, the dictionary it was read with. When the inspector version changes, packages are inspected again, and a package keeps the results of its latest two inspector versions.</li>
-  <li><strong>Earlier packages:</strong> a package made with an earlier prompt bundle (v19, v20, v21) keeps that bundle name until its retention ends, and the checks that apply to it audit it.</li>
-  <li><strong>The audit does not decide how long a package is kept</strong> (<a href="#retention">Retention</a>). The checks that read the prompt's lines now check the renderer in the build; see <a href="prompt-quality.html#removed">What was removed</a>.</li>
-  <li><strong>When it exists:</strong> the inspector, the automatic audit, inspecting again and the sealed evidence screen exist only when <code>contexa.enterprise.enabled</code> is not <code>true</code> and <code>contexa.prompt-inspection.enabled</code> is <code>true</code> (default). Turning the inspection off leaves the replay and the prompt version trials on. From the release after 0.3.0, the menu, the tab and the links of the sealed evidence screen are shown only where the screen exists; 0.3.0 shows them even with the inspection off, and they open a page that is not there.</li>
+<li>The package hash is recomputed and compared with the stored value. For schema 3, the signature is also verified.</li>
+<li>The system prompt and the user prompt must both be stored and match their hashes.</li>
+<li>The prompt the model received must equal the original before compression. If it differs, a compression record is required for a match.</li>
+<li>The request ID (correlation ID) must exist and equal the request ID in the request facts.</li>
+<li>The sealed prompt must equal the prompt sent in the last model call.</li>
+<li>The output retries recorded in the decision must match the records of the model call stages.</li>
 </ul>
-
-<h2 id="console">The sealed evidence screen</h2>
-<p>In the menu "Prompt Quality Assurance → Sealed evidence" (<code>/contexa/admin/prompt-quality/evidence</code>), an administrator can find a sealed decision, see whether its record is still whole, replay it and add it as a case. The screen needs the administrator role (<code>ROLE_ADMIN</code>) and describes itself as "The prompt, the facts and the answer of a decision, sealed as they were." The earlier "Sealed Prompts" screens joined this one. Their old addresses <code>/contexa/admin/prompt-inspection</code>, <code>/prompt-inspection/packages</code> and <code>/prompt-inspection/packages/{packageId}</code> redirect to the matching place here, with their period and filters, so old bookmarks keep working.</p>
-<table>
-  <thead><tr><th>Part</th><th>What it shows and does</th></tr></thead>
-  <tbody>
-    <tr><td>Head</td><td>Shows how many decisions were sealed in the chosen period as "{n} sealed in this period" (the last 7 days unless you choose). The note "Stopped decisions are sealed first, allowed ones by sample. The evidence audit checks the integrity, the trace of origin and the source records." appears with it. The button "Inspect this period again" has the evidence audit look at the sealed decisions of the period again. The automatic round does the work, and no model is asked</td></tr>
-    <tr><td>Numbers</td><td>"Sealed decisions" ("{n} stopped · {m} allowed, sampled") and one number for each check: "Changed after sealing" (integrity), "Version not traced to its release" (trace of origin) and "Facts unlike their source" (source records)</td></tr>
-    <tr><td>Filters</td><td>Action, prompt version, audit result (All whole, With a problem, Integrity mismatch, Trace mismatch, Source mismatch, Not all checked), user, target path, and the prompt block and entry where the audit found a problem</td></tr>
-    <tr><td>List</td><td>"Sealed decisions", newest first. Each row shows the time and user, the target, the action and the prompt version</td></tr>
-    <tr><td>A package: "This decision"</td><td>The decision in one sentence (for example "The request {target} of {user} was blocked."), the prompt version, when it was sealed, the model setting, the model's reason, and whether it was a run beside the decision (a run alongside)</td></tr>
-    <tr><td>"Is the record whole"</td><td>The three audit checks with their findings ("{n} matched · {m} mismatched · {k} not checked"), the inspector and dictionary used, the button "Inspect again", and the stored results of the earlier inspector versions</td></tr>
-    <tr><td>"What went into it"</td><td>Three tabs: Prompt (the system and user prompt as sealed, and "Lines of the user prompt", each line with the audit's findings on it), Facts (each fact with its block and line) and Answer (the model's answer and the facts it cited)</td></tr>
-    <tr><td>"Replays"</td><td>The replays of this package, with when each ran, how it compares with the original and the decision time, and the "Replay" button (<a href="#replay">below</a>)</td></tr>
-    <tr><td>"Add as a case"</td><td>Makes the sealed decision a labelled case, with the right answer an administrator sets. The screen says: "The case uses the sealed input and names this seal. Another administrator may need to confirm it before the gate reads it." Before it is kept, the window shows the "Personal data" notice (a real user, real addresses and that user's baseline, kept past the seal retention) (<a href="prompt-quality.html#cases">Labelled cases</a>)</td></tr>
-  </tbody>
-</table>
-<p>The screen calls these APIs.</p>
-<table>
-  <thead><tr><th>API</th><th>What it does</th></tr></thead>
-  <tbody>
-    <tr><td><code>GET /contexa/admin/api/prompt-quality/evidence</code></td><td>The list of sealed decisions. Request parameters: <code>from</code>, <code>to</code> (ISO times), <code>action</code>, <code>version</code>, <code>result</code>, <code>user</code>, <code>q</code> (target path), <code>block</code>, <code>entry</code>, <code>page</code>, <code>size</code>. It also accepts <code>verdict</code> and <code>checkCode</code>, the filters of the earlier sealed prompt screen</td></tr>
-    <tr><td><code>GET /contexa/admin/api/prompt-quality/evidence/{packageId}</code></td><td>One package as the screen shows it, audited again every time it is read, with its replays</td></tr>
-    <tr><td><code>POST /contexa/admin/api/prompt-quality/evidence/{packageId}/case</code></td><td>Add the sealed decision as a case</td></tr>
-    <tr><td><code>GET /contexa/admin/api/prompt-inspection/packages</code> · <code>/packages/{packageId}</code></td><td>The audit results by package (<code>from</code>, <code>to</code>, <code>verdict</code>, <code>checkCode</code>, <code>block</code>, <code>entry</code>, <code>page</code>, <code>size</code>)</td></tr>
-    <tr><td><code>POST /contexa/admin/api/prompt-inspection/packages/{packageId}/reinspect</code></td><td>Audit one package again, right away</td></tr>
-    <tr><td><code>POST</code> · <code>GET /contexa/admin/api/prompt-inspection/reinspections</code></td><td>Ask for the packages of a period to be audited again (the automatic audit works through them in turn), and read its progress</td></tr>
-  </tbody>
-</table>
-
-<h2 id="replay">Replay: asking again from the sealed inputs</h2>
-<p>Replay builds the prompt again from the inputs of a sealed decision (request facts, authentication state, canonical context, past records, baselines) and asks the model the same decision once more, with a prompt version an administrator chooses. For example, you can see how a new version would decide a request that was blocked last week. A replay changes neither the sealed package nor any real decision. The measurement of prompt quality uses the same replay on labelled cases (<a href="prompt-quality.html#measure">Measuring a version</a>); to compare two versions on recent sealed decisions, use the trial in Measure &amp; compare (<a href="prompt-versions.html#trials">Trial decisions</a>).</p>
+</div></details>
+<details class="more"><summary>Details of the trace of origin check<small><code>BUNDLE_TRACE</code></small></summary><div>
 <ul>
-  <li><strong>On the screen:</strong> "Replay" on a package asks for the version and, optionally, the models for the second analysis ("Optional, comma separated, at most 3"). The screen warns: "A replay calls the model (once more per second-pass model). Nothing is applied, learned or sealed; it is audited."</li>
-  <li><strong>What is asked:</strong> the first analysis is asked once. If it answers ESCALATE (held for review), the second analysis is asked once for each model you chose. If the first analysis could not read past records, the second is not asked, because a replay does not run the second analysis's own search.</li>
-  <li><strong>Two facts about past records:</strong> from the release after 0.3.0 the replayed prompt includes the counts of past records at the time of the decision (<code>PastRecordCounts</code>) and the recent decisions that did not allow (<code>PastDeniedDecision</code>). In 0.3.0 a replay leaves both out. A decision of the second analysis seals the two from this release on, so one sealed earlier is still replayed without them. The same applies to <a href="prompt-versions.html#trials">trial decisions</a> and to adding a decision as a case; cases already registered do not change.</li>
-  <li><strong>What the result shows:</strong> the replay's result on the screen shows the sealed package's integrity, the action, the model's reason, the reason codes, "Model setting" (the name of the model that answered, <code>providerResponseModel</code> of the server's replay record), the decision time, the baselines, the failure, and a line for each second analysis. A line without a value is not drawn.</li>
-  <li><strong>Baselines:</strong> the person's and organization's baselines come from, in this order: those given with the replay; else those the package sealed with its decision ("sealed with the decision (as the decision read them)"); and, for a package sealed before baselines were stored, those CONTEXA keeps now ("as kept now (they may have changed since the decision)"). The answer says which one in <code>baselines</code> (<code>GIVEN</code>, <code>SEALED</code> or <code>CURRENT</code>).</li>
-  <li><strong>State of the package:</strong> the answer also states the integrity of the sealed package: "intact since its seal", "changed after its seal: replayed from altered inputs" or "cannot be verified: the inputs may differ from the sealed ones". A changed package can still be replayed, so read this note before you read the result.</li>
-  <li><strong>API:</strong> <code>POST /contexa/admin/api/sealed-decisions/{requestId}/replay</code> or <code>POST /contexa/admin/api/sealed-decisions/packages/{packageId}/replay</code>, body <code>{"bundleVersion", "secondPassModels", "userBaseline", "organizationBaseline"}</code>. <code>bundleVersion</code> holds the name of the prompt version, and at most 3 second-analysis models are allowed. The <code>{requestId}</code> in the path is the request (correlation) ID of the sealed decision. The names a replay accepts are listed by <code>GET /contexa/admin/api/sealed-decisions/replay-bundles</code> (the versions of the security decision that are not hidden, newest first). A hidden version is accepted by name too, because a sealed decision names the version it ran.</li>
-  <li><strong>The AI model is really called, so it costs money.</strong> The result is not applied to any decision, learned or sealed. Only the audit record <code>SEALED_DECISION_REPLAYED</code> is written. Each analysis step waits at most 3 minutes. If the chosen version or the model differs from the original, the action can differ from the original decision.</li>
-  <li><strong>When it fails:</strong> no sealed decision for that request ID or package gives 404; a name the list does not hold, or a bad request, gives 400; no decision pipeline in the application gives 503.</li>
-  <li><strong>When it exists:</strong> the replay is there wherever sealed packages are kept, whether <code>contexa.prompt-inspection.enabled</code> is on or off. It is not there while <code>contexa.enterprise.enabled=true</code>.</li>
+<li>The prompt version recorded in the package must exist in the prompt release registry (the record of released versions). A retired version that is still in the registry is accepted.</li>
+<li>The contract version and the content hash in the package must equal those of that version, and the release must have an approval.</li>
+<li>Releasing a new version does not turn packages of an earlier version into mismatches.</li>
+<li>Without a registry, the item counts as not checked.</li>
 </ul>
+</div></details>
+<details class="more"><summary>Details of the source records check<small><code>SOURCE_TRUTH</code>, source verifier</small></summary><div>
+<ul>
+<li><strong>What is compared:</strong> the source verifier (<code>PromptFactSourceVerifier</code>) reads the sources again and provides the value recorded for each fact. The check compares it with the on-call record, assignment, approvals and delegation in the sealed canonical context.</li>
+<li><strong>Facts recorded as unknown:</strong> a fact that the sealed decision recorded as unknown is not a mismatch.</li>
+<li><strong>Facts that cannot be compared:</strong> a fact without a structured value in the sealed context counts as not checked.</li>
+<li><strong>Default verifier:</strong> it reads the company records and delegations of CONTEXA again. If the application declares a bean of the same type, that bean is used.</li>
+<li><strong>Without a verifier:</strong> the check records that no source is integrated.</li>
+</ul>
+</div></details>
+<details class="more"><summary>Audit runs and inspector versions<small>Sampling, conditions for another audit, packages of previous prompt bundles</small></summary><div>
+<ul>
+<li><strong>Run settings:</strong> <code>contexa.prompt-inspection.interval</code> is the interval, <code>initial-delay</code> is the wait before the first run, and <code>batch-size</code> is the number processed at a time. A hash of the package ID selects the share set by <code>sample-percent</code> (default 100).</li>
+<li><strong>Inspector version:</strong> the inspector (<code>PromptInspector</code>) records its version (<code>prompt-inspector/N</code>, currently 30) with each result. For a prompt that follows the prompt dictionary, it also records the dictionary used.</li>
+<li><strong>Another audit:</strong> when the inspector version changes, packages are audited again. Each package keeps the results of the latest two inspector versions.</li>
+<li><strong>Packages of previous prompt bundles:</strong> packages created with v19, v20 or v21 keep the bundle name until their retention ends and are audited with the checks that apply to them.</li>
+<li><strong>Checks that read prompt lines:</strong> they now verify the renderer during the build (<a href="prompt-quality.html#removed">Changes on upgrade</a>).</li>
+</ul>
+</div></details>
+<div class="note"><b>Activation conditions of the evidence audit</b><ul>
+<li>The inspector, the automatic audit, repeated audits and the sealed evidence screen exist only when <code>contexa.enterprise.enabled</code> is not <code>true</code> and <code>contexa.prompt-inspection.enabled</code> is <code>true</code> (default).</li>
+<li>Replay and the trial decisions of prompt versions remain available when the evidence audit is disabled.</li>
+<li>From the release after 0.3.0, the menu, the tab and the links appear only where the sealed evidence screen exists. 0.3.0 shows the menu even when the evidence audit is disabled, and selecting it opens a page that does not exist.</li>
+</ul></div>
+
+<h2 id="replay">Replay</h2>
+<p>A replay builds the prompt again from the sealed inputs and requests the same decision from the model with a prompt version that an administrator selects. For example, you can check how a new version decides a request that was blocked last week. The sealed package and the actual decision do not change.</p>
+<ol>
+<li>Select "Replay" on an evidence package and choose a prompt version. If required, also specify the models for the Layer 2 analysis ("Optional, comma separated, at most 3").</li>
+<li>Read the notice: "A replay calls the model (once more per second-pass model). Nothing is applied, learned or sealed; it is audited."</li>
+<li>In the result, check the integrity of the package first. A changed package can still be replayed, and the result then shows "changed after its seal: replayed from altered inputs".</li>
+<li>Compare the action and the reason with the original decision. A different prompt version or model can produce a different action.</li>
+</ol>
+<div class="note warn"><b>Cost of model calls</b><p>A replay calls the AI model and incurs cost. The result is not applied, learned or sealed. Only the audit record <code>SEALED_DECISION_REPLAYED</code> is written.</p></div>
+<table>
+<thead><tr><th>Purpose</th><th>Feature to use</th></tr></thead>
+<tbody>
+<tr><td>Review one decision again</td><td>Replay on the sealed evidence screen</td></tr>
+<tr><td>Compare two versions on recent sealed decisions</td><td><a href="prompt-versions.html#trials">Trial decisions</a></td></tr>
+<tr><td>Measure the quality of a version on labelled cases</td><td><a href="prompt-quality.html#measure">Measurement</a>. It uses the same replay feature.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Replay steps and result fields<small>Analysis layers, time limit, choice of baselines, integrity notes</small></summary><div>
+<ul>
+<li><strong>Layer 1:</strong> the model is called once. The inputs are the request facts, the authentication state, the canonical context, the past decision records and the baselines.</li>
+<li><strong>Layer 2:</strong> if Layer 1 responds with a hold for review (ESCALATE), each specified model is called once. If Layer 1 could not read the past decision records, Layer 2 is not called, because a replay does not repeat the search that Layer 2 performs.</li>
+<li><strong>Time limit:</strong> each analysis layer waits for up to 3 minutes.</li>
+<li><strong>Result fields:</strong> package integrity, action, model's reason, reason codes, "Model setting", decision time, baselines, failure, and the result of each Layer 2 analysis. "Model setting" is the name of the model that responded, which is <code>providerResponseModel</code> in the replay record on the server. Fields without a value are not shown.</li>
+<li><strong>Integrity notes:</strong> one of "intact since its seal", "changed after its seal: replayed from altered inputs" or "cannot be verified: the inputs may differ from the sealed ones".</li>
+</ul>
+<p>The personal and organization baselines are selected in the following order. The <code>baselines</code> field of the response shows which one was used.</p>
+<table>
+<thead><tr><th>Order</th><th>Value</th><th>Baselines used</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>GIVEN</code></td><td>The baselines specified in the replay request</td></tr>
+<tr><td>2</td><td><code>SEALED</code></td><td>The baselines sealed with the decision. The screen shows "sealed with the decision (as the decision read them)".</td></tr>
+<tr><td>3</td><td><code>CURRENT</code></td><td>For a package sealed before baselines were included, the baselines that CONTEXA keeps now. The screen shows "as kept now (they may have changed since the decision)".</td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>Differences from replay in 0.3.0<small>Counts of past records and recent decisions that did not allow</small></summary><div>
+<ul>
+<li>From the release after 0.3.0, the replayed prompt includes the counts of past records at the time of the decision (<code>PastRecordCounts</code>) and the recent decisions that did not allow the request (<code>PastDeniedDecision</code>). A replay in 0.3.0 has neither fact.</li>
+<li>Layer 2 decisions seal both facts from this release. Layer 2 decisions sealed earlier are still replayed without them.</li>
+<li>The same rule applies to <a href="prompt-versions.html#trials">trial decisions</a> and to adding a case. Cases that are already registered do not change.</li>
+</ul>
+</div></details>
+<details class="more"><summary>Replay API<small>Addresses, body, version names, error status codes</small></summary><div>
 <pre><code class="language-http">POST /contexa/admin/api/sealed-decisions/7f3c2a/replay
 Content-Type: application/json
 
 {"bundleVersion": "v2.0", "secondPassModels": ["gpt-4o"]}</code></pre>
-
-<h2 id="retention">Retention</h2>
-<p>Sealed packages are not kept forever. They are deleted after the retention period.</p>
 <ul>
-  <li>A package expires 90 days after sealing (<code>contexa.pqa.oss.sealed-evidence.retention.period</code>), whatever the audit found in it. The expiry time is written into the package when it is sealed, so a change of the retention setting applies to packages sealed after the change. Expired packages are deleted every day at 03:30 (<code>retention.cleanup-cron</code>, in the server's time zone).</li>
-  <li><strong>Kept past its expiry:</strong> a package that a prompt version trial decided again, a package a labelled case was added from, and the package of a decision an administrator evaluated stay for as long as that trial, case or evaluation is kept.</li>
-  <li><code>retention.clean-period</code> (30 days) no longer removes anything. Earlier versions deleted a package whose last inspection found nothing wrong after 30 days. The integrity check still reads a package that is missing before one older than the shorter of <code>clean-period</code> and <code>period</code> as such a deletion, not as a broken link.</li>
+<li><strong>Address:</strong> <code>POST /contexa/admin/api/sealed-decisions/{requestId}/replay</code> or <code>POST /contexa/admin/api/sealed-decisions/packages/{packageId}/replay</code>. <code>{requestId}</code> is the request ID (correlation ID) of the sealed decision.</li>
+<li><strong>Body:</strong> <code>{"bundleVersion", "secondPassModels", "userBaseline", "organizationBaseline"}</code>. <code>bundleVersion</code> is the name of the prompt version. You can specify up to 3 Layer 2 models.</li>
+<li><strong>Version names:</strong> <code>GET /contexa/admin/api/sealed-decisions/replay-bundles</code> returns the security decision versions that are not hidden, newest first. A sealed decision records its version by name, so you can also specify a hidden version by name.</li>
+<li><strong>404:</strong> there is no sealed decision for the request ID or the evidence package.</li>
+<li><strong>400:</strong> the version name is not in the list, or the request is malformed.</li>
+<li><strong>503:</strong> the application has no decision pipeline.</li>
 </ul>
+</div></details>
+<p>Replay is available wherever evidence packages are kept, regardless of <code>contexa.prompt-inspection.enabled</code>. It is not provided with <code>contexa.enterprise.enabled=true</code>.</p>
+
+<h2 id="when">Sealing scope and retention</h2>
+<p>CONTEXA does not seal every decision. To save storage, it first seals decisions that stopped a request and allow decisions that may be misses (threats that were allowed).</p>
+<table>
+<thead><tr><th>Rule</th><th>Decisions sealed</th><th>Daily limit</th></tr></thead>
+<tbody>
+<tr><td>1. Window after a change</td><td>Seals all of the first 1,000 decisions after a server starts and after the prompt version used for decisions changes.</td><td>Not applied</td></tr>
+<tr><td>1. Fixed sample</td><td>Seals 1% of requests outside the window after a change.</td><td>Not applied</td></tr>
+<tr><td>2. Decisions that stopped a request</td><td>Seals step-up authentication (<code>CHALLENGE</code>), hold for review (<code>ESCALATE</code>) and block (<code>BLOCK</code>) decisions.</td><td>Up to 2,000</td></tr>
+<tr><td>3. Allow decisions with a risk signal</td><td>Seals allow decisions with at least one of the following signals.</td><td>Up to 2,000</td></tr>
+</tbody>
+</table>
+<p>Rule 3 uses the following signals. An allow decision without a signal is sealed only by rule 1.</p>
+<ul>
+<li>The explanation that the model rated most likely is not legitimate work.</li>
+<li>The decision was made in Layer 2.</li>
+<li>The model was called again.</li>
+<li>At least 3 of the facts required for the decision are unknown (<code>unknown-fact-threshold</code>).</li>
+<li>The personal baseline is not established yet.</li>
+</ul>
+<div class="note"><b>Decisions that are not sealed</b><ul>
+<li>Decisions made without a model call. There is no prompt that the model received.</li>
+<li>Requests without a user ID and decisions that failed to process</li>
+<li>Requests whose path is <code>/actuator</code>, <code>/health</code>, <code>/.well-known/</code> or <code>/sse/</code>. Decisions on <code>@Protectable</code> methods are in scope regardless of the path.</li>
+<li>Decisions outside rule 1 after the daily limit is reached, and decisions that exceed the queue of the sealing thread</li>
+</ul></div>
+<details class="more"><summary>Window after a change and fixed sample<small>What counts as a change, telling versions apart, counting per server</small></summary><div>
+<ul>
+<li><strong>Window size:</strong> set by <code>contexa.pqa.oss.sealed-evidence.full-capture-after-change</code>. A new window starts when selecting a version, a rollback or a setting change makes decisions use a different version.</li>
+<li><strong>Sample selection:</strong> a fixed hash of the request ID selects the share set by <code>sample-percent</code>. The same request always has the same result.</li>
+<li><strong>Telling versions apart:</strong> versions are distinguished by name and content hash. Versions used for a <a href="prompt-versions.html#canary">canary</a> or for <a href="prompt-versions.html#shadow">running alongside</a> have their own windows.</li>
+<li><strong>Counting:</strong> each server (node) counts its windows separately.</li>
+</ul>
+</div></details>
+<details class="more"><summary>How the daily limit is counted<small>Sharing between servers, possible excess, number of excluded decisions</small></summary><div>
+<ul>
+<li><strong>Basis:</strong> rules 2 and 3 apply while fewer than <code>daily-limit</code> (2,000) packages are stored in the UTC day. The count includes all packages of the day in the store, so servers that use the same database share one limit.</li>
+<li><strong>Possible excess:</strong> each server reads the count again every 30 seconds. The limit can be exceeded by the number sealed in between.</li>
+<li><strong>When the limit is reached:</strong> only rule 1 applies for the rest of the day, and the number of excluded decisions is logged at most once every 10 minutes. With <code>0</code>, only rule 1 applies from the start.</li>
+<li><strong>On the screen:</strong> "To check" on the quality screen shows "Decisions not sealed: {n} (queue full {a} · over the daily limit {b})". It includes decisions excluded because the capture queue was full. Each server counts in memory, so the count starts from 0 after a restart (<a href="prompt-quality.html#status">The quality screen</a>).</li>
+</ul>
+</div></details>
+<details class="more"><summary>Sealing order and storage size<small>Separate thread, capture wait time, review queue</small></summary><div>
+<ul>
+<li><strong>Order:</strong> sealing (56) runs after the decision is applied (55) and before the audit (60) (<a href="decision-engine.html#handlers">Follow-up steps of a decision</a>). A separate thread builds and stores the package. If it falls behind, excess packages are discarded and the decision is not affected.</li>
+<li><strong>Capture wait time:</strong> a prompt sent to the model waits in memory for up to 10 minutes (<code>snapshot-ttl</code>) until the decision is complete and sealed.</li>
+<li><strong>Storage size:</strong> one package is about 60 KB (measured with the sample decisions of the product). Up to the default daily limit, about 120 MB is stored. Packages that rule 1 seals after the limit are added to that.</li>
+<li><strong>Review queue:</strong> while sealing is active, the review queue of the Zero Trust console selects only sealed decisions. You can therefore replay a reviewed decision and add it as a labelled case (<a href="prompt-quality.html#operation-review">Decision review</a>).</li>
+</ul>
+</div></details>
+<h3 id="retention">Retention period</h3>
+<p>An evidence package expires 90 days after it was sealed, regardless of its audit result. Expired packages are deleted every day at 03:30 (server time zone).</p>
+<ul>
+<li><strong>Changing the period:</strong> the expiry time is written into the package when it is sealed. A change to <code>contexa.pqa.oss.sealed-evidence.retention.period</code> applies to packages sealed afterwards.</li>
+<li><strong>Packages kept after expiry:</strong> packages used in trial decisions of a prompt version, packages added as labelled cases, and packages of decisions that an administrator evaluated. They are not deleted while that trial, case or evaluation exists.</li>
+</ul>
+<details class="more"><summary>Current use of <code>retention.clean-period</code><small>Deletion after 30 days in previous versions</small></summary><div>
+<p><code>retention.clean-period</code> (30 days) no longer deletes packages. Previous versions deleted a package after 30 days if its last audit found no problem. When the previous package is missing before a package older than the shorter of <code>clean-period</code> and <code>period</code>, integrity verification treats it as such a deletion, not as a broken link.</p>
+</div></details>
 
 <h2 id="limits">Limits</h2>
-<p>What sealed evidence shows is that a stored record has not changed since it was sealed. Keep these limits in mind.</p>
-<ul>
-  <li><strong>Not every decision is sealed.</strong> Decisions that stopped the request and allowed decisions that may be misses are sealed up to the daily limit, and the rest by sample (<a href="#when">When it is sealed</a>). A decision that was not sealed cannot be looked at again this way. The same holds for packages dropped when the thread that builds and stores them falls behind.</li>
-  <li><strong>It is not proof that a decision was right.</strong> Sealing shows that what the model received and answered has not changed. It does not show that the answer was right. The source-records check also compares only the structured facts that were sealed (on-call, assignment, approvals, delegation and so on) with the application's records, and counts a fact as not checked when the application's records cannot be read or are gone.</li>
-  <li><strong>A signature means something only with a signing key you set.</strong> Without one, CONTEXA signs with a temporary key, and after a restart those signatures cannot be checked. Even with a key set, the signature method (HMAC) uses one shared secret, so anyone who knows the key can make signatures. Keep the key apart from the database.</li>
-  <li><strong>The chain check goes back one package.</strong> Nothing walks the whole chain. The seal alone cannot tell that the last stored package was deleted (no later package points at it), or that a package was deleted from an old stretch the retention may already have reached. To find out, you need a record kept outside the database.</li>
-  <li><strong>Packages are kept for a limited time.</strong> After the default 90 days a package is deleted, and after that it can be neither checked nor replayed (<a href="#retention">Retention</a>).</li>
-  <li><strong>A replay does not promise the original answer.</strong> A replay asks the model again and gets a new answer. With a different prompt version or model, the action can differ. A package found changed after sealing can still be replayed; the answer only marks that fact.</li>
-</ul>
-
-<h2 id="settings">Settings</h2>
+<p>Sealed evidence shows that a stored record has not changed since it was sealed.</p>
 <table>
-  <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change</th></tr></thead>
-  <tbody>
-    <tr><td><code>contexa.security.evidence.signing.keys</code></td><td>none (temporary key + WARN log)</td><td>The list of key IDs with their Base64 secrets (at least 32 bytes)</td><td>Always in production (signatures made with a temporary key cannot be checked after a restart)</td></tr>
-    <tr><td><code>contexa.security.evidence.signing.active-key-id</code></td><td>none (the only key, if one)</td><td>The ID of the key for new signatures</td><td>When rotating keys</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.capture-enabled</code></td><td><code>true</code></td><td>Turns sealing (capture and storing) on</td><td>To turn sealing off</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.sample-percent</code></td><td><code>1</code></td><td>Share of requests (1–100) sealed outside the window after a start or a change. Allowed decisions without a sign of risk, and every decision once <code>daily-limit</code> is reached, are sealed by this share alone</td><td>To seal more or less (trades storage)</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.full-capture-after-change</code></td><td><code>1000</code></td><td>Decisions that are all sealed after a server starts and after the version that decisions run changes (per node). A canary or run-alongside version has a window of its own</td><td>To see more or fewer decisions after a start or a version change</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.daily-limit</code></td><td><code>2000</code></td><td>Until the packages sealed in a UTC day reach this number, every stopped decision and every allowed decision with a sign of risk is sealed. <code>0</code> seals by the window and the share alone</td><td>To trade storage against the decisions a replay and a case can use</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.unknown-fact-threshold</code></td><td><code>3</code></td><td>The number of unknown decision facts from which an allowed decision counts as one with a sign of risk (at least 1). The review sample by risk (the review queue) uses it too</td><td>Rarely</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.snapshot-ttl</code></td><td><code>10m</code></td><td>How long a captured prompt waits to be sealed</td><td>When decisions take over 10 minutes</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.max-pending-snapshots</code><br><code>contexa.pqa.oss.sealed-evidence.max-completed-snapshots</code></td><td><code>1000</code> / <code>1000</code></td><td>Upper limit of captures held in memory</td><td>When captures are dropped under load</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.retention.enabled</code></td><td><code>true</code></td><td>Turns on the deletion of packages past their retention</td><td><code>false</code> to keep everything</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.retention.period</code></td><td><code>90d</code></td><td>Retention of every package (written into the package when it is sealed)</td><td>When your retention policy differs</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.retention.clean-period</code></td><td><code>30d</code></td><td>Removes nothing any more. It is read only by the integrity check, for packages that earlier versions removed</td><td>Leave it as it is</td></tr>
-    <tr><td><code>contexa.pqa.oss.sealed-evidence.retention.cleanup-cron</code></td><td><code>0 30 3 * * *</code></td><td>When the deletion runs</td><td>To move the cleanup time</td></tr>
-    <tr><td><code>contexa.prompt-inspection.enabled</code></td><td><code>true</code></td><td>Turns on the inspector, the automatic audit, inspecting again and the sealed evidence screen (OSS)</td><td>Off when the audit is not used</td></tr>
-    <tr><td><code>contexa.prompt-inspection.interval</code></td><td><code>PT30S</code></td><td>Interval between automatic audits (the first wait is <code>initial-delay</code>, default <code>PT30S</code>)</td><td>To lower the audit load</td></tr>
-    <tr><td><code>contexa.prompt-inspection.batch-size</code></td><td><code>50</code></td><td>Packages audited at a time (1 or more)</td><td>To work through a backlog faster</td></tr>
-    <tr><td><code>contexa.prompt-inspection.sample-percent</code></td><td><code>100</code></td><td>Share of sealed packages audited (1–100)</td><td>To audit only part when there are many packages</td></tr>
-  </tbody>
+<thead><tr><th>Limit</th><th>Description</th></tr></thead>
+<tbody>
+<tr><td>Not every decision is included</td><td>Decisions that were not sealed cannot be verified this way.</td></tr>
+<tr><td>The correctness of a decision is not verified</td><td>Verification shows that what the model received and its response have not changed. It does not show that the response is correct.</td></tr>
+<tr><td>Scope of the source records check</td><td>Only facts sealed in a structured form are compared, such as on-call, assignment, approvals and delegation. If the application records cannot be read or were deleted, the fact counts as not checked.</td></tr>
+<tr><td>Signatures depend on the secret key</td><td>HMAC uses one shared secret key, so anyone who knows the key can create signatures. Keep the key separate from the database.</td></tr>
+<tr><td>Links are verified back to the previous package only</td><td>No feature verifies the whole sequence from start to end. Deletion of the last stored package, or of packages in an old range that retention may have reached, cannot be detected without a separate record outside the database.</td></tr>
+<tr><td>No verification after retention</td><td>Deleted packages can be neither verified nor replayed.</td></tr>
+<tr><td>Replay results can differ</td><td>A replay calls the model again and receives a new response, so the original response is not guaranteed.</td></tr>
+</tbody>
 </table>
 
-<h2 id="requirements">When it is on, and extension points</h2>
+<h2 id="settings">Key settings</h2>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.evidence.signing.keys</code></td><td>none (temporary key and WARN log)</td><td>List of keys that sign decision audit records and evidence packages. Specify a Base64 secret of at least 32 bytes for each key ID.</td><td>Always set it in production. Signatures created with a temporary key cannot be verified after a restart.</td></tr>
+<tr><td><code>contexa.security.evidence.signing.active-key-id</code></td><td>none (the only key, if there is one)</td><td>ID of the key used for new signatures.</td><td>Change it when you rotate keys.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.capture-enabled</code></td><td><code>true</code></td><td>Whether evidence sealing (capture and storing) is enabled. With <code>false</code>, decisions are not sealed.</td><td>Disable it if you do not use sealing.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.sample-percent</code></td><td><code>1</code></td><td>Percentage of requests (1–100) sealed outside the window after a startup or a version change. Allow decisions without a risk signal, and all decisions after <code>daily-limit</code> is reached, are sealed only at this percentage.</td><td>Change it to seal more or fewer decisions, considering storage.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.full-capture-after-change</code></td><td><code>1000</code></td><td>Number of decisions (per server) that are all sealed after a startup and after the version used for decisions changes. Canary versions and versions running alongside have their own windows.</td><td>Change it to adjust how many decisions you can review after a startup or a version change.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.daily-limit</code></td><td><code>2000</code></td><td>Daily limit (UTC) up to which decisions that stopped a request and allow decisions with a risk signal are all sealed. When the packages stored in the day reach the limit, only the window after a change and the fixed sample are sealed, and <code>0</code> applies this from the start.</td><td>Change it to balance storage against the number of decisions available for replays and cases.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.unknown-fact-threshold</code></td><td><code>3</code></td><td>Minimum number of unknown decision facts (1 or more) at which an allow decision counts as having a risk signal. The risk-based sample of the review queue uses the same value.</td><td>Usually left unchanged.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.snapshot-ttl</code></td><td><code>10m</code></td><td>Maximum time that a captured prompt waits in memory to be sealed.</td><td>Increase it if decisions take longer than 10 minutes.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.max-pending-snapshots</code></td><td><code>1000</code></td><td>Maximum number of evidence captures kept in memory whose Layer 1 analysis has not finished.</td><td>Increase it if captures are discarded under load.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.max-completed-snapshots</code></td><td><code>1000</code></td><td>Maximum number of evidence captures kept in memory that have finished Layer 1 analysis and wait to be sealed.</td><td>Increase it if captures are discarded under load.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.retention.enabled</code></td><td><code>true</code></td><td>Whether deletion of evidence packages past their retention period is enabled. With <code>false</code>, all packages are kept.</td><td>Disable it if your policy is not to delete evidence.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.retention.period</code></td><td><code>90d</code></td><td>Retention period of evidence packages. The expiry time is written into the package when it is sealed, so a change applies to packages sealed afterwards.</td><td>Change it to match the retention policy of your organization.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.retention.clean-period</code></td><td><code>30d</code></td><td>Period that integrity verification uses to recognize packages deleted by previous versions. It no longer deletes packages.</td><td>Keep the default.</td></tr>
+<tr><td><code>contexa.pqa.oss.sealed-evidence.retention.cleanup-cron</code></td><td><code>0 30 3 * * *</code></td><td>Schedule for deleting expired evidence packages (cron, server time zone).</td><td>Set it to change the deletion time.</td></tr>
+<tr><td><code>contexa.prompt-inspection.enabled</code></td><td><code>true</code></td><td>Whether the evidence audit and the sealed evidence screen (OSS) are enabled. With <code>false</code>, the inspector, the automatic audit, repeated audits and the sealed evidence screen are not created.</td><td>Disable it if you do not use the evidence audit.</td></tr>
+<tr><td><code>contexa.prompt-inspection.interval</code></td><td><code>PT30S</code></td><td>Interval between automatic audits.</td><td>Increase it to reduce the audit load.</td></tr>
+<tr><td><code>contexa.prompt-inspection.initial-delay</code></td><td><code>PT30S</code></td><td>Time from startup to the first automatic audit.</td><td>Increase it to reduce the load after startup.</td></tr>
+<tr><td><code>contexa.prompt-inspection.batch-size</code></td><td><code>50</code></td><td>Number of evidence packages (1 or more) processed at a time by the automatic audit.</td><td>Increase it if packages waiting for an audit accumulate.</td></tr>
+<tr><td><code>contexa.prompt-inspection.sample-percent</code></td><td><code>100</code></td><td>Percentage of evidence packages that are audited (1–100).</td><td>Reduce it to audit only part of a large number of packages.</td></tr>
+</tbody>
+</table>
+<h3 id="requirements">Activation conditions and extension points</h3>
+<p>Sealing is enabled by default when <code>contexa-iam</code> is on the class path and the CONTEXA database (<code>contexa.datasource.*</code>) is connected. With <code>contexa.enterprise.enabled=true</code>, the OSS beans for sealing, retention deletion, the evidence audit and replay are not created.</p>
+<p>To change the default behavior, declare a bean of one of the following types.</p>
+<table>
+<thead><tr><th>Bean type</th><th>Behavior it changes</th></tr></thead>
+<tbody>
+<tr><td><code>EvidenceSigner</code></td><td>The signing method (a key management service, an HSM and so on). It applies to both decision audit records and evidence packages.</td></tr>
+<tr><td><code>SealedEvidencePackageRepository</code></td><td>The store of evidence packages</td></tr>
+<tr><td><code>SealedEvidenceCaptureSampling</code></td><td>The selection of decisions to seal. It replaces the rules in <a href="#when">Sealing scope</a>.</td></tr>
+<tr><td><code>PromptFactSourceVerifier</code></td><td>The source records check. It compares the facts used for a decision directly with the records of your application.</td></tr>
+</tbody>
+</table>
+
+<h2 id="summary">Summary</h2>
 <ul>
-  <li>Sealing is on by default when <code>contexa-iam</code> is on the classpath and the CONTEXA database (<code>contexa.datasource.*</code>) is connected. While <code>contexa.enterprise.enabled=true</code>, the OSS sealing capture, the retention deletion, the evidence audit and the replay beans are not created.</li>
-  <li>To sign another way (a key management service, an HSM and so on), declare an <code>EvidenceSigner</code> bean. Decision audit records and sealed packages both use that signer.</li>
-  <li>To keep packages elsewhere, declare a <code>SealedEvidencePackageRepository</code> bean; to choose yourself which packages to seal, declare a <code>SealedEvidenceCaptureSampling</code> bean (it replaces the rules of <a href="#when">When it is sealed</a>).</li>
-  <li>To compare the decision facts with your application's own records yourself, declare a <code>PromptFactSourceVerifier</code> bean.</li>
+<li>Sealed evidence keeps the prompt, the facts and the result of a decision, and a hash and signature show whether they changed. In production, you must set a signing key.</li>
+<li>Auditors find a decision on the sealed evidence screen, verify its integrity and basis, and replay it if required. The evidence audit checks new packages every 30 seconds.</li>
+<li>Priority decisions and a sample are sealed, not every decision. Packages are kept for 90 days by default.</li>
 </ul>
-<p>How sealed decisions become labelled cases, and how the quality of the prompt is measured on them, is in <a href="prompt-quality.html">Prompt Quality Assurance</a>.</p>
+<ul class="links">
+<li><a href="prompt-quality.html">Prompt Quality Assurance</a><span>How to add sealed decisions as labelled cases and measure the quality of the prompt</span></li>
+<li><a href="prompt-versions.html">Prompt Version Management</a><span>Trial decisions, canary and running alongside</span></li>
+<li><a href="decision-engine.html">Decision Engine</a><span>How a decision is made and stored</span></li>
+</ul>
