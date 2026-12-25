@@ -131,7 +131,7 @@ public class LoginFlowsConfig {
           </ul>
 
           <h2 id="multiple-chains">Splitting requests across chains</h2>
-          <p>Chains are compared from the lowest order. A chain without a scope takes every request, so a chain placed after it never receives one. CONTEXA then names both flows in a <code>Flow '…' is never reached</code> error at startup. Flows with the same order are compared in the order they are written.</p>
+          <p>Chains are compared from the lowest order. A flow without a scope takes every request, so its chain always stands after every flow with a scope, whatever its order. With two flows without a scope, the second one never receives a request; CONTEXA then names both flows in a <code>Flow '…' is never reached</code> error at startup. Flows with the same order are compared in the order they are written.</p>
           <figure class="dg">
             <figcaption class="dg-caption"><strong>How a request picks a chain</strong>Put chains with a narrow scope first and the chain without a scope last.</figcaption>
             <ol class="dg-flow">
@@ -150,7 +150,7 @@ public class LoginFlowsConfig {
             </tbody>
           </table></div>
           <div class="callout callout-warning">
-            <strong>When you narrow a form flow's scope, change its login processing path too.</strong> A form flow's login processing path is not <code>loginPage</code> but <code>contexa.auth.urls.single.form-login-processing</code> (default <code>/login</code>). If a chain scoped to <code>/admin/**</code> only gets <code>loginPage("/admin/login")</code>, the login POST (<code>/login</code>) goes to another chain. Two flows sharing one processing path do not stop startup, so take care.
+            <strong>When you narrow a form flow's scope, change its login processing path too.</strong> A form flow's login processing path is not <code>loginPage</code> but <code>contexa.auth.urls.single.form-login-processing</code> (default <code>/login</code>). If a chain scoped to <code>/admin/**</code> only gets <code>loginPage("/admin/login")</code>, the login POST (<code>/login</code>) goes to another chain. From the release after 0.3.0, two flows with the same processing path stop startup; in 0.3.0 the application starts and nothing is logged.
           </div>
           <pre><code class="language-java">registry
         .global(http -&gt; http.authorizeHttpRequests(auth -&gt; auth.anyRequest().authenticated()))
@@ -169,7 +169,7 @@ public class LoginFlowsConfig {
         .form(form -&gt; form.order(100).defaultSuccessUrl("/home"))
         .session(Customizer.withDefaults())
         .build();</code></pre>
-          <p>A chain's actual order value is <code>Ordered.HIGHEST_PRECEDENCE</code> + the flow's order, so it comes before any <code>SecurityFilterChain</code> bean the application registers on its own.</p>
+          <p>The chain of a flow with a scope gets the order value <code>Ordered.HIGHEST_PRECEDENCE</code> + the flow's order, so it comes before any <code>SecurityFilterChain</code> bean the application registers on its own. The chain of a flow without a scope gets <code>Ordered.LOWEST_PRECEDENCE</code>, so the application's own chains narrowed with <code>securityMatcher</code> come before it (<a href="../../install/spring-boot.html#chain-order">Relation to your existing chain</a>).</p>
           <h3 id="shared-login">Flows in the same state share the login</h3>
           <p>Two session flows keep their logins in the same HTTP session, and two token flows accept the same tokens. A login made in one of them is therefore a login on the paths of the other too. Flows in different states do not see each other's logins.</p>
           <p><strong>An MFA flow takes only the logins that meet it.</strong> On the paths of an MFA flow a login counts when</p>
@@ -183,13 +183,13 @@ public class LoginFlowsConfig {
             <li>The MFA flow treats the request as anonymous and sends it to its own sign-in page.</li>
             <li>The login stored in the session or the token is not removed, so it still counts on the paths of the other flows.</li>
             <li>The MFA flow's sign-in address and MFA step addresses can be opened in any login state.</li>
-            <li>A login made by a method the application added itself (for example <code>httpBasic()</code> in global) carries none of the facts this check reads, so it is not checked and stays as it is.</li>
+            <li>A login made by a method the application added itself carries none of the facts this check reads, so it is not checked and stays as it is.</li>
           </ul>
 
           <h2 id="global">Settings for every chain (global)</h2>
-          <p>The <code>global(http -&gt; ...)</code> lambda is applied first to every flow's <code>HttpSecurity</code>. Flow settings are applied after it, so for the same item the flow wins; for example the flow option <code>disableCsrf()</code> turns CSRF off for that chain only. If the global lambda throws, CONTEXA logs a warning for that flow and carries on.</p>
+          <p>The <code>global(http -&gt; ...)</code> lambda is applied first to every flow's <code>HttpSecurity</code>. Flow settings are applied after it, so for the same item the flow wins; for example the flow option <code>disableCsrf()</code> turns CSRF off for that chain only. If the global lambda throws, startup stops with that exception from the release after 0.3.0; in 0.3.0 CONTEXA logs a warning for that flow and carries on.</p>
           <p><strong>A <code>formLogin(...)</code> written in global is not used by a form flow or an MFA flow.</strong> A form flow replaces it with its own, and an MFA flow removes it, because it would log a user in with the password alone, beside the factors. Both log a warning at startup. Write those settings in the flow: <code>form(form -&gt; form.loginPage(...))</code>, or for MFA <code>primaryAuthentication(primary -&gt; primary.formLogin(form -&gt; form.loginPage(...)))</code>.</p>
-          <p>Any other login method written in global, such as <code>httpBasic()</code>, is added to every chain, MFA chains included: a request with Basic credentials is then logged in with the password alone, without the factors. Write such a method in the <code>rawHttp</code> of the single flow that needs it, not in global.</p>
+          <p>Any other login method written in global is added to every chain, MFA chains included, and logs a user in there without the factors. In 0.3.0 this includes <code>httpBasic()</code>: a request with Basic credentials is logged in with the password alone. From the release after 0.3.0 CONTEXA takes <code>httpBasic()</code> out of MFA chains and logs a warning at startup. Write such a method in the <code>rawHttp</code> of the single flow that needs it, not in global.</p>
           <p>Spring's own passkey login (<code>webAuthn(...)</code>) and one-time code login (<code>oneTimeTokenLogin(...)</code>) written in global are handled the same way as <code>formLogin</code>.</p>
           <ul>
             <li><strong>MFA flow without a factor of that kind:</strong> the setting is taken out of the chain, with a warning at startup, because it would sign a person in with the passkey or the mail code alone. The other pages of that setting go with it (for <code>webAuthn(...)</code> the registration page <code>/webauthn/register</code> in that chain).</li>
@@ -213,7 +213,7 @@ public class LoginFlowsConfig {
                 .csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())))
         // ... flows</code></pre>
           <h3 id="security-context">Login repository</h3>
-          <p>With <code>@EnableAISecurity</code>, CONTEXA puts its session login repository (<code>AISessionSecurityContextRepository</code>) into every flow right after global. So even if global sets <code>securityContext(sc -&gt; sc.securityContextRepository(...))</code>, it is replaced by this repository. You do not need to connect it yourself.</p>
+          <p>With <code>@EnableAISecurity</code>, CONTEXA puts its session login repository (<code>AISessionSecurityContextRepository</code>) into every flow right after global. So even if global sets <code>securityContext(sc -&gt; sc.securityContextRepository(...))</code>, it is replaced by this repository. You do not need to connect it yourself. From the release after 0.3.0 the same holds for a repository set in the <code>rawHttp</code> of a session-state flow: CONTEXA puts its own back and logs a warning.</p>
           <p>This repository extends Spring's <code>HttpSessionSecurityContextRepository</code>. When the login is read, an invalidated session is ended and an empty login is returned; otherwise the authorities are adjusted to the stored decision (<a href="zero-trust-filters.html#authorities">How authorities change</a>). When saved, it records the session tracking used for forced logout.</p>
           <p>In 0.3.0 the passkey sign-in filter does not use this repository and keeps the login where Spring Security keeps it by default, so a passkey sign-in on the admin console also signs the browser in to your application. From the release after 0.3.0 a passkey sign-in is kept where the other factors of its flow keep theirs.</p>
 
@@ -234,16 +234,16 @@ public class LoginFlowsConfig {
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Option</th><th>Methods</th><th>When to use</th></tr></thead>
             <tbody>
-              <tr><td><code>order(int)</code></td><td>Form, REST, one-time code, passkey</td><td>To change the order chains are compared in. Any value given is used, <code>order(0)</code> included. For MFA, <code>.mfa(mfa -&gt; mfa.order(...))</code>: an <code>order</code> inside the primary login or a factor has no effect and logs a warning at startup</td></tr>
-              <tr><td><code>loginProcessingUrl(String)</code></td><td>Form, REST, one-time code, passkey</td><td>To change the login POST path. It has no effect on a single passkey flow</td></tr>
+              <tr><td><code>order(int)</code></td><td>Form, REST, one-time code, passkey</td><td>To change the order chains are compared in. A value of 0 or more is used as given; write no value below 0. For MFA, <code>.mfa(mfa -&gt; mfa.order(...))</code>: an <code>order</code> inside the primary login or a factor has no effect and logs a warning at startup</td></tr>
+              <tr><td><code>loginProcessingUrl(String)</code></td><td>Form, REST, one-time code, passkey</td><td>To change the login POST path. On a single passkey flow it takes effect from the release after 0.3.0; in 0.3.0 it has no effect there</td></tr>
               <tr><td><code>defaultSuccessUrl(...)</code> · <code>failureUrl(String)</code></td><td>Form, REST</td><td>Where to go after login success or failure</td></tr>
-              <tr><td><code>successHandler(...)</code> · <code>failureHandler(...)</code></td><td>Form, REST, one-time code</td><td>To write the response yourself (<a href="authentication.html#handlers">Success and failure handling</a>). Not used by passkey flows</td></tr>
-              <tr><td><code>securityContextRepository(...)</code></td><td>Every method</td><td>To change where the login is kept. In session state CONTEXA's session repository takes precedence</td></tr>
+              <tr><td><code>successHandler(...)</code> · <code>failureHandler(...)</code></td><td>Every method</td><td>To write the response yourself (<a href="authentication.html#handlers">Success and failure handling</a>). A single passkey flow with session state does not use them</td></tr>
+              <tr><td><code>securityContextRepository(...)</code></td><td>Every method</td><td>To change where the login is kept. In session state CONTEXA's session repository takes precedence; in 0.3.0 a REST flow used the given one instead</td></tr>
               <tr><td><code>disableCsrf()</code></td><td>Every method</td><td>To turn CSRF off for that chain only</td></tr>
               <tr><td><code>cors(...)</code> · <code>headers(...)</code> · <code>sessionManagement(...)</code> · <code>logout(...)</code></td><td>Every method</td><td>To change that chain's Spring settings. What the session state does with <code>sessionManagement</code> and <code>logout</code> is in <a href="state-management.html#session">Session state</a></td></tr>
               <tr><td><code>authorizeStaticPermitAll(...)</code></td><td>Every method</td><td>To open static paths without authentication. It can be used together with an <code>anyRequest()</code> rule written in global: the static paths are then opened ahead of that rule</td></tr>
               <tr><td><code>rawHttp(...)</code></td><td>Every method</td><td>Spring settings not listed above, and the chain scope (<code>securityMatcher</code>). Called several times, all of them apply in order. Authorization rules (<code>authorizeHttpRequests</code>) cannot be written here: they go in global, and startup stops with a message saying so. A <code>formLogin(...)</code> written here replaces the form flow's own form settings</td></tr>
-              <tr><td><code>asep(...)</code></td><td>Every method</td><td>Has no effect in the current version (<a href="asep.html">ASEP</a>)</td></tr>
+              <tr><td><code>asep(...)</code></td><td>Every method</td><td>Adds the ASEP filter to that chain, from the release after 0.3.0. In 0.3.0 it has no effect (<a href="asep.html">ASEP</a>)</td></tr>
             </tbody>
           </table></div>
           <ul>
@@ -274,6 +274,10 @@ public class LoginFlowsConfig {
               <tr><td>A token-state flow with <code>contexa.auth.oauth2-server-mode: RESOURCE_SERVER</code></td><td>Use <code>COMBINED</code> (or <code>AUTHORIZATION_SERVER</code>) where the application logs people in, or give the flow the session state (<a href="state-management.html#oauth2">Token state</a>)</td></tr>
               <tr><td><code>contexa.auth.mfa.max-retry-attempts</code> below 1</td><td>1 or more</td></tr>
               <tr><td><code>contexa.auth.access-token-validity</code> or <code>refresh-token-validity</code> of 0 or less</td><td>A positive duration</td></tr>
+              <tr><td>From the release after 0.3.0: two flows with the same login processing path. Form flows without <code>loginProcessingUrl</code> all use the one in <code>contexa.auth.urls.single.form-login-processing</code></td><td>Give each flow its own <code>loginProcessingUrl</code></td></tr>
+              <tr><td>From the release after 0.3.0: two flows with the same name, such as two MFA flows given the same <code>name(...)</code> (upper and lower case count as the same)</td><td>Give each flow its own name</td></tr>
+              <tr><td>From the release after 0.3.0: <code>exceptionHandling</code> disabled in the <code>rawHttp</code> of an MFA step</td><td>Leave it on; the MFA flow needs it to send a request to its sign-in page</td></tr>
+              <tr><td>From the release after 0.3.0: an exception thrown by the global lambda</td><td>Fix its cause</td></tr>
             </tbody>
           </table></div>
 
@@ -330,14 +334,14 @@ spring:
             <figcaption class="dg-caption"><strong>How the chains are built at startup</strong>Runs once, after the <code>PlatformConfig</code> bean is created.</figcaption>
             <ol class="dg-flow">
               <li class="dg-step"><span class="dg-step-no">1</span><div class="dg-node"><span class="dg-node-title">Collect the flows</span><span class="dg-node-desc"><code>build()</code> turns the flow list into an unchangeable <code>PlatformConfig</code></span></div></li>
-              <li class="dg-step"><span class="dg-step-no">2</span><div class="dg-node"><span class="dg-node-title">Check the flows</span><span class="dg-node-desc">Six validators look at the flows. Their result does not stop startup</span></div></li>
+              <li class="dg-step"><span class="dg-step-no">2</span><div class="dg-node"><span class="dg-node-title">Check the flows</span><span class="dg-node-desc">Six validators look at the flows. An error stops startup from the release after 0.3.0, not in 0.3.0</span></div></li>
               <li class="dg-step"><span class="dg-step-no">3</span><div class="dg-node"><span class="dg-node-title">Find the method implementations</span><span class="dg-node-desc">Looks up the implementation (<code>AuthenticationAdapter</code>) of each flow's authentication method, and logs a warning when one is missing</span></div></li>
               <li class="dg-step"><span class="dg-step-no">4</span><div class="dg-node"><span class="dg-node-title">An <code>HttpSecurity</code> per flow</span><span class="dg-node-desc">Created and sorted by order</span></div></li>
               <li class="dg-step"><span class="dg-step-no">5</span><div class="dg-node"><span class="dg-node-title">Apply the configurers</span><span class="dg-node-desc">Configurers (<code>SecurityConfigurer</code>) are applied to each flow from the smallest order value</span></div></li>
               <li class="dg-step"><span class="dg-step-no">6</span><div class="dg-node"><span class="dg-node-title">Register the beans</span><span class="dg-node-desc"><code>SecurityFilterChain</code> beans are registered through the <code>BeanDefinitionRegistry</code>, and are seen exactly like chains declared with <code>@Bean</code></span></div></li>
             </ol>
           </figure>
-          <p>The validators check duplicate login processing paths, the MFA flow structure, passkey options (<code>rpId</code>), the MFA passkey registration path, that each authentication method has an implementation, and duplicate flow names. Their result does not stop startup, and only some of them log errors (a duplicate login processing path is not even logged).</p>
+          <p>The validators check duplicate login processing paths, the MFA flow structure, passkey options (<code>rpId</code>), the MFA passkey registration path, that each authentication method has an implementation, and duplicate flow names. From the release after 0.3.0, startup stops with a <code>DSL validation failed</code> message that lists every error found; warnings, such as a missing <code>rpName</code>, do not stop it. In 0.3.0 their result does not stop startup, and only some of them log errors (a duplicate login processing path is not even logged).</p>
           <h3 id="configurer-order">Configurer order</h3>
           <p>The order value is the turn in which a configurer is applied, not the position of a filter. Filter positions are in <a href="zero-trust-filters.html#position">Where the filters run</a>.</p>
           <div class="table-scroll"><table class="api-table prose-table">
@@ -352,6 +356,7 @@ spring:
               <tr><td>300</td><td>Applies the authentication method (including flow options)</td></tr>
               <tr><td>400</td><td>Applies the login state (session or token)</td></tr>
               <tr><td>500</td><td>Default for a <code>SecurityConfigurer</code> bean the application makes</td></tr>
+              <tr><td><code>LOWEST_PRECEDENCE</code> - 1000</td><td>Adds the ASEP filter to a flow that sets <code>asep(...)</code> (from the release after 0.3.0)</td></tr>
             </tbody>
           </table></div>
           <h3 id="extension">Extension point: adding configuration to every chain</h3>

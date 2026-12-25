@@ -16,7 +16,7 @@
           </div>
 
           <div class="callout callout-info">
-            <strong>Terms on this page.</strong> The <strong>agent gate</strong> is a request filter that applies to an agent's requests only. The <strong>accountable person</strong> is the person who confirms an agent's requests and receives stop notices (the delegator for a delegated agent, the sponsor named at registration for an autonomous agent). The <strong>kill switch</strong> lets an administrator stop every agent of one type (or of all types) at once. <strong>Decision merging</strong> analyses the same question once when one agent sends it many times at once (off by default). The other terms, such as delegator and delegation stamp, are in <a href="overview.html#terms">Agents as Security Subjects</a>.
+            <strong>Terms on this page.</strong> The <strong>agent gate</strong> is a request filter that applies to an agent's requests only. The <strong>accountable person</strong> is the person who confirms an agent's requests and receives stop notices (the delegator for a delegated agent, the sponsor named at registration for an autonomous agent). The <strong>kill switch</strong> lets an administrator stop every agent of one type (or of all types) at once. <strong>Decision merging</strong> analyses the same question once when one agent sends it many times at once (on by default from the release after 0.3.0, off in 0.3.0). The other terms, such as delegator and delegation stamp, are in <a href="overview.html#terms">Agents as Security Subjects</a>.
           </div>
 
           <h2 id="overview">Overview</h2>
@@ -54,12 +54,14 @@
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Status, <code>error</code></th><th>When</th><th>What the agent does</th></tr></thead>
             <tbody>
-              <tr><td><code>429</code> <code>AGENT_CALL_LIMIT</code></td><td>Past a call limit per minute. Body <code>scope</code> (<code>DELEGATION</code> or <code>AGENT</code>), <code>limit</code>, <code>retryAfterSeconds</code></td><td>Sends again after <code>Retry-After</code> seconds. Calls sent while waiting are counted too and make the next wait longer, so it sends none before then</td></tr>
+              <tr><td><code>429</code> <code>AGENT_CALL_LIMIT</code></td><td>Past a call limit per minute. Body <code>scope</code> (<code>DELEGATION</code> or <code>AGENT</code>; from the release after 0.3.0 also <code>DELEGATOR</code>), <code>limit</code>, <code>retryAfterSeconds</code></td><td>Sends again after <code>Retry-After</code> seconds, and nothing before then. In 0.3.0 calls refused while waiting are counted too and make the next wait longer</td></tr>
               <tr><td><code>403</code> <code>DELEGATION_REVOKED</code></td><td>The request runs under a revoked delegation. Body <code>delegationId</code></td><td>Stops. The person must delegate again</td></tr>
+              <tr><td><code>403</code> <code>AGENT_BLOCKED</code></td><td>A BLOCK is in force for the agent, or for the person a delegated agent acts for. In 0.3.0 only a delegated agent gets this answer; an autonomous agent gets <code>ACCOUNT_BLOCKED</code>, as a person does</td><td>Stops until the agent is <a href="#stop">released</a></td></tr>
               <tr><td><code>403</code> <code>AGENT_CONFIRMATION_REQUIRED</code></td><td>The decision is a CHALLENGE, or the delegation expired or has not started</td><td>Polls <code>statusUrl</code> and sends the same request again once it is <code>APPROVED</code> (<a href="#confirm">confirmation</a>)</td></tr>
               <tr><td><code>403</code> <code>AGENT_SCOPE_NARROWED</code></td><td>An operation outside the narrowed scope. Body <code>allowed</code>, <code>until</code>, <code>operation</code></td><td>Does only the allowed operations until <code>until</code>, or gets the request confirmed</td></tr>
               <tr><td><code>413</code> <code>AGENT_CONFIRMATION_UNBINDABLE</code></td><td>A confirmation is needed but the request cannot be bound to one. The body is over the size a confirmation can be bound to (1 MB by default), or the target (path and query) is over 2048 characters, or the agent ID or user ID (255 characters) or the delegation ID (64 characters) is longer than a confirmation can hold</td><td>Sends the body in smaller parts and shortens the target. For a long ID, an operator must change the ID</td></tr>
-              <tr><td><code>429</code> <code>ZERO_TRUST_ANALYSIS_BUSY</code></td><td><a href="#flight">Decision merging</a> is on, and either the concurrent-analysis limit of the agent and the queue are both full, or the wait went past <code>wait</code></td><td>Sends again after <code>Retry-After</code> seconds</td></tr>
+              <tr><td><code>429</code> <code>ZERO_TRUST_ANALYSIS_BUSY</code></td><td><a href="#flight">Decision merging</a> is on, and either the concurrent-analysis limit of the agent and the queue are both full, or the wait went past <code>wait</code>. From the release after 0.3.0 also when the store of delegations, narrowed scopes, call limits or confirmations cannot be read (<code>Retry-After: 5</code>)</td><td>Sends again after <code>Retry-After</code> seconds</td></tr>
+              <tr><td><code>429</code> <code>INGRESS_RATE_LIMIT</code>, <code>ENUMERATION_DETECTED</code></td><td>From the release after 0.3.0, only when the application turns on the <a href="#request-limits">request limits or enumeration detection</a>. The body holds only <code>error</code>, <code>tier</code> and <code>limit</code></td><td>Sends again after <code>Retry-After</code> seconds</td></tr>
             </tbody>
           </table></div>
 
@@ -116,10 +118,10 @@ Content-Type: application/json
   "bodySha256": "9f86d081…", "reason": "Monthly report export" }</code></pre>
           <p>It returns <code>202</code> with the confirmation's status. The errors are:</p>
           <ul>
-            <li><code>403</code>: the caller is not an agent.</li>
+            <li><code>403</code>: the caller is not an agent. From the release after 0.3.0 also when the agent's delegation is revoked, expired or not started.</li>
             <li><code>409</code>: there is no accountable person, so no confirmation can be made.</li>
             <li><code>400</code>: <code>method</code> or <code>target</code> is missing, <code>method</code> is not an HTTP method, <code>target</code> does not start with <code>/</code>, contains invisible characters or blanks, or is over 2048 characters, or the agent ID is too long for a confirmation to hold.</li>
-            <li><code>429</code>: the agent is past its call limit. This request counts as a call too.</li>
+            <li><code>429</code>: the agent is past its call limit. This request counts as a call too. From the release after 0.3.0 the error is <code>ANALYSIS_BUSY</code> with <code>Retry-After: 5</code> when the call limits or the delegation cannot be read.</li>
           </ul>
           <p><code>target</code> is the path with the query, starting with <code>/</code>. <code>bodySha256</code> is the SHA-256 (hexadecimal) of the body the agent will send. The body is announced by its hash only, and CONTEXA never sees the body on this route. <code>reason</code> is stored up to 1000 characters. Poll the status at <code>GET /contexa/api/agent-confirmations/{id}</code>; an agent can read only its own confirmations.</p>
           <p>This API is open under both security modes. Where a policy reads an approved confirmation depends on the kind of policy. <code>@Protectable</code> method policies read approvals under both modes. URL policies read them in CONTEXA's chain (<code>FULL</code>) and in CONTEXA's filter slot behind the application's chain (both modes), where they are evaluated after the agent gate. Only URL policies evaluated inside the application's chain with <code>.access(...)</code> run before the agent gate and cannot read approvals.</p>
@@ -130,12 +132,12 @@ Content-Type: application/json
           <figure class="dg">
             <figcaption class="dg-caption"><strong>What happens after a BLOCK</strong>Each step is kept in the decision record, in order.</figcaption>
             <div class="dg-compare">
-              <div class="dg-side dg-request"><p class="dg-side-title">A delegated agent is blocked</p><ul><li>The decision is stored under the agent's key (<code>&lt;user&gt;::agent::&lt;agent&gt;</code>)</li><li>The delegation is revoked</li><li>The tokens it holds for that person are revoked</li><li>The delegator is told</li></ul></div>
+              <div class="dg-side dg-request"><p class="dg-side-title">A delegated agent is blocked</p><ul><li>The decision is stored under the agent's key (<code>&lt;user&gt;::agent::&lt;agent&gt;</code>)</li><li>The delegation is revoked (in 0.3.0 only when the request names its delegation ID)</li><li>The tokens it holds for that person are revoked</li><li>The delegator is told</li></ul></div>
               <div class="dg-side dg-block"><p class="dg-side-title">An autonomous agent is blocked</p><ul><li>Its registration is suspended (<code>SUSPENDED</code>): every token issued to it is refused</li><li>Its tokens are revoked</li><li>Its sponsor is told</li></ul></div>
             </div>
           </figure>
-          <p>A report by the accountable person and a call limit set to <code>STOP</code> stop the agent the same way. A stop is released through the admin API or console, or on the confirmation page of the accountable person (a stop by the kill switch only by administrators).</p>
-          <p>The kill switch only changes the registration status of the agent to <code>SUSPENDED</code>. Revoking delegations, revoking tokens and sending notices happen only when the agent is stopped by a BLOCK or by a report. A registration stopped by the kill switch gets <code>KILL_SWITCH:</code> in front of its stop reason, and <code>KILL_SWITCH_RELEASE</code> puts back in service only the agents stopped for that reason.</p>
+          <p>A report by the accountable person and a call limit set to <code>STOP</code> stop the agent the same way. In 0.3.0 a call limit set to <code>STOP</code> does not store a BLOCK decision. A stop is released through the admin API or console, or on the confirmation page of the accountable person (a stop by the kill switch only by administrators).</p>
+          <p>The kill switch changes the registration status of the agent to <code>SUSPENDED</code>. From the release after 0.3.0 it also stores a BLOCK under the agent ID and the client ID, so the agent's requests are refused also where a resource server still accepts its token, and <code>KILL_SWITCH_RELEASE</code> clears that BLOCK. Revoking delegations, revoking tokens and sending notices happen only when the agent is stopped by a BLOCK or by a report. A registration stopped by the kill switch gets <code>KILL_SWITCH:</code> in front of its stop reason, and <code>KILL_SWITCH_RELEASE</code> puts back in service only the agents stopped for that reason.</p>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th><code>action</code></th><th>Fields</th><th>What it does</th></tr></thead>
             <tbody>
@@ -154,10 +156,10 @@ Content-Type: application/json
           <h2 id="narrow">Scope narrowing</h2>
           <p>After a risky decision on an agent's request, the agent's next requests may <strong>only read</strong> for a while.</p>
           <ul>
-            <li><strong>When:</strong> after a CHALLENGE, ESCALATE or BLOCK, or an ALLOW whose risk reaches <code>risk-threshold</code> (0.7 by default). A pure technical fallback (<code>TECHNICAL_FALLBACK</code>) CHALLENGE issued without a model decision because the AI model server was briefly unreachable does not trigger the 1-hour read-only narrowing, so healthy agents recover immediately once the model is back.</li>
+            <li><strong>When:</strong> after a CHALLENGE, ESCALATE or BLOCK, or an ALLOW whose risk reaches <code>risk-threshold</code> (0.7 by default). A pure technical fallback (<code>TECHNICAL_FALLBACK</code>) CHALLENGE issued without a model decision because the AI model server was briefly unreachable does not narrow the scope, so healthy agents recover immediately once the model is back. In 0.3.0 it does narrow the scope.</li>
             <li><strong>How long:</strong> <code>duration</code> (1 hour by default). A scope is only narrowed, never widened. When risky decisions repeat, the allowed operations become the intersection of all the scopes so far, the end moves to the later time, and the scope ends only when its period has ended.</li>
-            <li><strong>The kind of operation</strong> is decided from the HTTP method, the words of the path, and any <code>@Protectable(actions = ...)</code> declared on the controller method handling that path (<code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code>, <code>EXECUTE</code>). When a word in the path or <code>@Protectable(actions)</code> points to a riskier family such as write, export, delete, admin or execute, the riskier operation wins even if the HTTP method reads (for example, <code>GET /api/exports</code> or a <code>GET .../download</code> annotated with <code>@Protectable(actions = "EXPORT")</code> is treated as <code>EXPORT</code> and refused under a read-only scope). When the path cannot be read as a routing rule, the kind of operation is unknown, it does not fall within the read scope, and the request is refused.</li>
-            <li>A request outside the scope gets <code>403 AGENT_SCOPE_NARROWED</code>; it passes once its accountable person confirms it. A person's request is never narrowed.</li>
+            <li><strong>The kind of operation</strong> is decided from the HTTP method, the words of the path, and any <code>@Protectable(actions = ...)</code> declared on the controller method handling that path (<code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code>, <code>EXECUTE</code>). When a word in the path or <code>@Protectable(actions)</code> points to a riskier family such as write, export, delete, admin or execute, the riskier operation wins even if the HTTP method reads (for example, <code>GET /api/exports</code> or a <code>GET .../download</code> annotated with <code>@Protectable(actions = "EXPORT")</code> is treated as <code>EXPORT</code> and refused under a read-only scope). <code>@Protectable(actions)</code> counts from the release after 0.3.0; 0.3.0 reads only the HTTP method and the words of the path. When the path cannot be read as a routing rule, the kind of operation is unknown, it does not fall within the read scope, and the request is refused.</li>
+            <li>A request outside the scope gets <code>403 AGENT_SCOPE_NARROWED</code>; it passes once its accountable person confirms it. From the release after 0.3.0 a call to a <code>@Protectable</code> method whose declared <code>actions</code> are outside the scope is refused the same way, service methods included. A person's request is never narrowed.</li>
           </ul>
 
           <h2 id="limits">Call limits and the denial alarm</h2>
@@ -166,13 +168,26 @@ Content-Type: application/json
             <tbody>
               <tr><td>One delegation</td><td>120 per minute</td><td>One person's delegated work (one decision key of the agent)</td></tr>
               <tr><td>The whole agent</td><td>600 per minute</td><td>Everyone the agent acts for</td></tr>
+              <tr><td>One person's agents</td><td>None (<code>0</code>)</td><td>From the release after 0.3.0. All delegated agents that act for one person together (<code>call-limit.per-delegator-per-minute</code>)</td></tr>
             </tbody>
           </table></div>
           <ul>
             <li>Calls are counted over the last minute. Past a limit, <code>on-exceed</code> decides: <code>THROTTLE</code> (default, <code>429</code> with <code>Retry-After</code>) or <code>STOP</code> (the agent is stopped the same way as for a BLOCK; the answer to the request itself is still <code>429</code>).</li>
-            <li><strong>Denial alarm:</strong> when one decision key (one delegation, or one autonomous agent) sent at least 10 requests in 5 minutes and 50% or more of them were refused, an audit record is written and the accountable person is told, at most once every 5 minutes. A request that waits for a confirmation is not counted as a refusal.</li>
-            <li>When the operating mode is not <code>ENFORCE</code> (SHADOW and so on), a request past a limit goes on and is only recorded. Call counts, denial-alarm windows and report cooldowns stay in JVM memory in standalone mode and are shared across instances in Redis (<code>AgentCallGuardStore</code>) in distributed mode (<code>contexa.infrastructure.mode: distributed</code>).</li>
+            <li><strong>Denial alarm:</strong> when one decision key (one delegation, or one autonomous agent) sent at least 10 requests in 5 minutes and 50% or more of them were refused, an audit record is written and the accountable person is told, at most once every 5 minutes. A request that waits for a confirmation, or that is answered with <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>, is not counted as a refusal.</li>
+            <li>When the operating mode is not <code>ENFORCE</code> (SHADOW and so on), a request past a limit goes on and is only recorded. Call counts, denial-alarm windows and report cooldowns stay in JVM memory in standalone mode and, from the release after 0.3.0, are shared across instances in Redis (<code>AgentCallGuardStore</code>) in distributed mode (<code>contexa.infrastructure.mode: distributed</code>). In 0.3.0 each instance counts on its own in both modes.</li>
           </ul>
+
+          <h2 id="request-limits">Request limits, enumeration detection, model call budget (off by default)</h2>
+          <p>From the release after 0.3.0 there are three more limits. They are all off by default, and they apply to people's requests as well as to agents'.</p>
+          <div class="table-scroll"><table class="api-table prose-table">
+            <thead><tr><th>Limit</th><th>What it counts</th><th>Past it</th></tr></thead>
+            <tbody>
+              <tr><td>Request limits (<code>ingress-rate-limit</code>)</td><td>Before the security chain, in every operating mode: all requests, one IP address, and one IP address on the confirmation API and on the AuthZEN API. After sign-in, under <code>ENFORCE</code> only: one agent, one delegation (when the request names its ID), all agents acting for one person, one person, one service client</td><td><code>429</code> <code>INGRESS_RATE_LIMIT</code>. Body <code>tier</code> (which limit) and <code>limit</code></td></tr>
+              <tr><td>Enumeration detection (<code>enumeration</code>)</td><td>The paths one signed-in subject requests within <code>window</code>, under <code>ENFORCE</code> only. Flagged when paths ending in a number follow one another by 1 (<code>/orders/1041</code>, <code>/orders/1042</code>) for <code>min-sequential-steps</code> paths, or when there are <code>distinct-id-threshold</code> distinct paths and the share of <code>403</code> and <code>404</code> answers reaches <code>min-not-found-or-denied-ratio</code></td><td><code>429</code> <code>ENUMERATION_DETECTED</code> with <code>Retry-After: 60</code>. Body <code>tier</code> (<code>SEQUENTIAL_ID_ENUMERATION</code> or <code>DISTINCT_RESOURCE_BURST</code>) and <code>limit</code> (the number of distinct paths)</td></tr>
+              <tr><td>Model call budget (<code>llm-budget</code>)</td><td>Every chat model call CONTEXA makes, added together: calls per minute, tokens per hour, cost per day. Only calls whose execution context metadata carries a <code>tenantId</code> are counted for that tenant; all decision calls count as one. Tokens and cost are counted with the fixed estimate per call, not with the actual use</td><td>The model is not called. An analysis then ends without a model decision, as when the model server is unreachable: a CHALLENGE by default</td></tr>
+            </tbody>
+          </table></div>
+          <p>In distributed mode the counts are shared in Redis. While Redis cannot be reached, each instance counts on its own; the request limits and the budget then use the limit divided by <code>estimated-cluster-nodes</code>. The settings are in the <a href="#request-limit-settings">table below</a>.</p>
 
           <h2 id="unrecorded">Requests with no decision, and ALLOW reuse</h2>
           <ul>
@@ -182,18 +197,18 @@ Content-Type: application/json
                 <li>For a sensitive resource (<code>SENSITIVE</code> or <code>CRITICAL</code>) the limit is 1 resource. A sensitive resource is counted by its path and its query values together, so <code>/api/customers?id=7</code> and <code>?id=8</code> are different resources.</li>
                 <li>An ALLOW given for an ordinary resource is never used for a request to a sensitive resource.</li>
               </ul>
-              This keeps an agent that reads a customer list one record at a time from reading it all on its first ALLOW. ALLOW reuse anchors stay in memory in standalone mode and are shared in Redis (<code>AgentAllowReuseStore</code>) in distributed mode. For sensitive resources with query strings, all instances derive the same query reference hash using the cluster-shared key (<code>contexa.security.query-reference-key</code>, or Redis <code>SETNX</code> auto-sync when unset).</li>
+              This keeps an agent that reads a customer list one record at a time from reading it all on its first ALLOW. ALLOW reuse anchors stay in memory in standalone mode and, from the release after 0.3.0, are shared in Redis (<code>AgentAllowReuseStore</code>) in distributed mode (in 0.3.0 each instance keeps its own). For sensitive resources with query strings, all instances derive the same query reference hash using the cluster-shared key (<code>contexa.security.query-reference-key</code>, or Redis <code>SETNX</code> auto-sync when unset).</li>
           </ul>
 
-          <h2 id="flight">Decision merging (off by default)</h2>
-          <p>When one agent sends many requests at once, the model is not called for each: <strong>the same question is analysed once</strong>. While the first request is analysed, the others wait for its verdict and are answered by it.</p>
+          <h2 id="flight">Decision merging</h2>
+          <p>When one agent sends many requests at once, the model is not called for each: <strong>the same question is analysed once</strong>. While the first request is analysed, the others wait for its verdict and are answered by it. It is on by default from the release after 0.3.0 and off by default in 0.3.0.</p>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Setting (<code>contexa.security.zerotrust.agent.flight.*</code>)</th><th>Default</th><th>Meaning</th><th>When to change</th></tr></thead>
             <tbody>
-              <tr><td><code>enabled</code></td><td><code>false</code></td><td>Turns it on</td><td>When one agent sends bursts of the same request and model calls pile up</td></tr>
+              <tr><td><code>enabled</code></td><td><code>true</code> (<code>false</code> in 0.3.0)</td><td>Turns it on</td><td><code>false</code> to analyse every request on its own. In 0.3.0, <code>true</code> when one agent sends bursts of the same request and model calls pile up</td></tr>
               <tr><td><code>max-in-flight-analyses</code></td><td><code>3</code></td><td>Analyses one agent may have running at once</td><td>To match model throughput</td></tr>
               <tr><td><code>queue-capacity</code></td><td><code>20</code></td><td>Requests that may wait while the concurrent-analysis limit is reached</td><td>When <code>429</code> answers are frequent</td></tr>
-              <tr><td><code>wait</code></td><td><code>40s</code></td><td>The longest wait. Past it: <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>. Even with decision merging off, every synchronous request that waits for a decision, a person's included, waits at most this long, so shortening it for agents also affects people's requests</td><td>With slower models (Layer 2 included)</td></tr>
+              <tr><td><code>wait</code></td><td><code>40s</code></td><td>The longest wait. Past it an agent gets <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>, and a person's synchronous request gets a CHALLENGE for that request only. Even with decision merging off, every synchronous request that waits for a decision, a person's included, waits at most this long, so shortening it for agents also affects people's requests</td><td>With slower models (Layer 2 included)</td></tr>
               <tr><td><code>pass-budget</code></td><td><code>3</code></td><td>Requests that may pass before the first verdict (<code>0</code> for none)</td><td><code>0</code> to let nothing pass before the first decision</td></tr>
               <tr><td><code>pass-families</code></td><td><code>[READ]</code></td><td>Operations that may pass first; only for resources your application declared non-sensitive</td><td>To change which operations may pass first</td></tr>
             </tbody>
@@ -201,11 +216,11 @@ Content-Type: application/json
           <ul>
             <li>No request is let through for lack of a verdict; <code>pass-budget</code> above is the only exception.</li>
             <li>A restriction (BLOCK, ESCALATE, CHALLENGE) stored for the agent while requests wait answers them at once.</li>
-            <li>A failure of decision merging itself is not a decision: each request is then analysed on its own. Flight state (active leaders, concurrency caps, waiting queues and pre-verdict pass budgets) is kept in memory in standalone mode and shared across instances in Redis (<code>AgentDecisionFlightsStore</code>) in distributed mode.</li>
+            <li>A failure of decision merging itself is not a decision: each request is then analysed on its own. Flight state (active leaders, concurrency caps, waiting queues and pre-verdict pass budgets) is kept in memory in standalone mode and, from the release after 0.3.0, shared across instances in Redis (<code>AgentDecisionFlightsStore</code>) in distributed mode. In 0.3.0 each instance merges only its own requests.</li>
           </ul>
 
           <h2 id="shadow">In modes that do not enforce (SHADOW and so on)</h2>
-          <p>When the operating mode is not <code>ENFORCE</code> (<code>SHADOW</code> or <code>DISABLED</code>, or <code>contexa.security.zerotrust.enabled=false</code>), the gate records ended delegations, narrowed scopes and call limits and lets the request on. The re-evaluation as the delegator is only recorded too. A CHALLENGE in force still waits for its confirmation. The old name <code>OBSERVE</code> is read as <code>DISABLED</code>.</p>
+          <p>When the operating mode is not <code>ENFORCE</code> (<code>SHADOW</code> or <code>DISABLED</code>, or <code>contexa.security.zerotrust.enabled=false</code>), the gate records ended delegations, narrowed scopes and call limits and lets the request on. The re-evaluation as the delegator is only recorded too. From the release after 0.3.0 a CHALLENGE in force is only recorded as well; in 0.3.0 it still waits for its confirmation. The old name <code>OBSERVE</code> is read as <code>DISABLED</code>.</p>
 
           <h2 id="expressions">Policy expressions</h2>
           <div class="table-scroll"><table class="api-table prose-table">
@@ -234,7 +249,7 @@ Content-Type: application/json
             <thead><tr><th>Result</th><th>Meaning</th></tr></thead>
             <tbody>
               <tr><td><code>VERIFIED</code></td><td>As sealed</td></tr>
-              <tr><td><code>MISMATCH</code></td><td>A field changed, the hash was computed again so the signature fails, or a record in the middle of the chain was removed</td></tr>
+              <tr><td><code>MISMATCH</code></td><td>A field changed, the hash was computed again so the signature fails, a record in the middle of the chain was removed, or the seal of a record was removed while older sealed records are kept</td></tr>
               <tr><td><code>UNVERIFIABLE</code></td><td>Written before records were sealed, or signed with a key no longer held (for example a temporary key before a restart)</td></tr>
             </tbody>
           </table></div>
@@ -264,6 +279,8 @@ Content-Type: application/json
               <tr><td><code>confirmation-max-body-bytes</code></td><td><code>1048576</code></td><td>The largest body a confirmation is bound to</td><td>When requests that need confirmation carry bodies over 1 MB</td></tr>
               <tr><td><code>scope-narrowing.enabled</code> / <code>.duration</code> / <code>.risk-threshold</code></td><td><code>true</code> / <code>1h</code> / <code>0.7</code></td><td>Scope narrowing</td><td>To fit the period or risk threshold to your work, or to turn it off</td></tr>
               <tr><td><code>call-limit.enabled</code> / <code>.per-delegation-per-minute</code> / <code>.per-agent-per-minute</code> / <code>.on-exceed</code></td><td><code>true</code> / <code>120</code> / <code>600</code> / <code>THROTTLE</code></td><td>Call limits</td><td>When normal traffic nears the limits, or past them the agent should be stopped (STOP)</td></tr>
+              <tr><td><code>call-limit.per-delegator-per-minute</code></td><td><code>0</code> (off)</td><td>From the release after 0.3.0. The calls per minute of all delegated agents acting for one person together</td><td>When one person delegates to many agents at once</td></tr>
+              <tr><td><code>call-limit.estimated-cluster-nodes</code></td><td><code>1</code></td><td>From the release after 0.3.0. In distributed mode, while Redis cannot be reached, each instance applies the call limits divided by this number</td><td>To the number of instances you run</td></tr>
               <tr><td><code>denial-alarm.enabled</code> / <code>.window</code> / <code>.min-requests</code> / <code>.rate</code></td><td><code>true</code> / <code>5m</code> / <code>10</code> / <code>0.5</code></td><td>Denial alarm</td><td>When alarms are too frequent or too rare</td></tr>
               <tr><td><code>allow-reuse.max-requests</code> / <code>.max-distinct-resources</code> / <code>.sensitive-max-distinct-resources</code></td><td><code>10</code> / <code>3</code> / <code>1</code></td><td>How far an ALLOW is reused</td><td>To widen or narrow what one ALLOW answers (wider: fewer decisions, more risk)</td></tr>
               <tr><td><code>flight.*</code></td><td>The table above</td><td>Decision merging</td><td>The table above</td></tr>
@@ -271,22 +288,41 @@ Content-Type: application/json
             </tbody>
           </table></div>
 
+          <h3 id="request-limit-settings">Settings of the request limits, enumeration detection and the model call budget</h3>
+          <p>From the release after 0.3.0, also under <code>contexa.security.zerotrust.agent.</code>. What they do is in <a href="#request-limits">Request limits, enumeration detection, model call budget</a>.</p>
+          <div class="table-scroll"><table class="api-table prose-table">
+            <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>ingress-rate-limit.enabled</code> / <code>.window</code></td><td><code>false</code> / <code>1m</code></td><td>Turns the request limits on / the time the requests are counted over (at least 1 second)</td></tr>
+              <tr><td><code>ingress-rate-limit.limits.*</code></td><td><code>GLOBAL</code> 60000, <code>IP</code> 1200, <code>CONFIRMATION_POLL</code> 120, <code>AUTHZEN</code> 1200, <code>AGENT</code> 600, <code>DELEGATION</code> 120, <code>DELEGATOR_SWARM</code> 600, <code>PERSON</code> 600, <code>SERVICE_CLIENT</code> 1200</td><td>Requests per <code>window</code> of each limit, in the order of the table above. <code>0</code> or less turns that limit off</td></tr>
+              <tr><td><code>ingress-rate-limit.max-local-keys</code></td><td><code>100000</code></td><td>How many subjects and addresses one instance counts in memory (at least 1000)</td></tr>
+              <tr><td><code>enumeration.enabled</code> / <code>.window</code></td><td><code>false</code> / <code>1m</code></td><td>Turns enumeration detection on / the time the paths are counted over</td></tr>
+              <tr><td><code>enumeration.min-sequential-steps</code></td><td><code>8</code></td><td>Paths with consecutive numbers that are flagged</td></tr>
+              <tr><td><code>enumeration.distinct-id-threshold</code> / <code>.min-not-found-or-denied-ratio</code></td><td><code>25</code> / <code>0.4</code></td><td>Distinct paths, and the share of <code>403</code> and <code>404</code> answers, that are flagged together</td></tr>
+              <tr><td><code>enumeration.max-tracked-ids-per-subject</code> / <code>.max-tracked-subjects</code></td><td><code>256</code> / <code>20000</code></td><td>How many paths are kept for one subject, and how many subjects one instance keeps in memory</td></tr>
+              <tr><td><code>llm-budget.enabled</code></td><td><code>false</code></td><td>Turns the model call budget on</td></tr>
+              <tr><td><code>llm-budget.max-calls-per-minute</code> / <code>.max-tokens-per-hour</code> / <code>.max-micro-dollars-per-day</code></td><td><code>600</code> / <code>2000000</code> / <code>10000000</code> (10 US dollars)</td><td>The budget of all calls together (of that tenant for calls with a <code>tenantId</code>). <code>0</code> or less turns that cap off</td></tr>
+              <tr><td><code>llm-budget.default-estimated-tokens-per-call</code> / <code>.default-estimated-micro-dollars-per-call</code></td><td><code>2000</code> / <code>500</code></td><td>The estimate counted for each call. Set them to the usual size and price of a call to your model</td></tr>
+              <tr><td><code>ingress-rate-limit.estimated-cluster-nodes</code> / <code>llm-budget.estimated-cluster-nodes</code></td><td><code>1</code> / <code>1</code></td><td>The number of instances you run. While Redis cannot be reached, each instance uses the limit divided by it</td></tr>
+            </tbody>
+          </table></div>
+
           <h2 id="extension">Extension points</h2>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Bean</th><th>When you need it</th><th>Default</th></tr></thead>
             <tbody>
-              <tr><td><code>AgentNoticeChannel</code></td><td>To notify through chat, push or tickets instead of mail</td><td>Mail when a mail sender exists (resolves both native CONTEXA accounts and <code>SANDBOX + HOST_OWNED</code> bridge users, ignoring synthetic email domains), else kept in the console only</td></tr>
+              <tr><td><code>AgentNoticeChannel</code></td><td>To notify through chat, push or tickets instead of mail</td><td>Mail when a mail sender exists, else kept in the console only. The address is that of the CONTEXA account; from the release after 0.3.0 also that of a <code>SANDBOX + HOST_OWNED</code> bridge user, and synthetic email domains are ignored</td></tr>
               <tr><td><code>AgentTokenRevoker</code></td><td>To revoke an external authorization server's tokens on a stop</td><td>With CONTEXA's authorization server it revokes there; otherwise nothing is revoked (stop and BLOCK are relied on)</td></tr>
               <tr><td><code>AgentConfirmationAuthorizer</code></td><td>To keep approvals in your authorization server</td><td>A CONTEXA authorization server grant, else a signature with the evidence signing key</td></tr>
               <tr><td><code>AgentScopeNarrower</code> / <code>AgentScopeStore</code></td><td>To narrow differently or store elsewhere</td><td>Read only for 1 hour / JDBC or memory</td></tr>
               <tr><td><code>AgentConfirmationStore</code> / <code>AgentNoticeStore</code></td><td>To change the store</td><td>JDBC (<code>ctxa_agent_confirmation</code> and <code>ctxa_agent_notice</code> tables) or memory</td></tr>
-              <tr><td><code>AgentCallGuardStore</code> / <code>AgentAllowReuseStore</code> / <code>AgentDecisionFlightsStore</code></td><td>To keep call limits, ALLOW reuse or decision-merging state in another store</td><td>Memory in standalone mode, Redis in distributed mode (with local fallback on outage)</td></tr>
+              <tr><td><code>AgentCallGuardStore</code> / <code>AgentAllowReuseStore</code> / <code>AgentDecisionFlightsStore</code></td><td>To keep call limits, ALLOW reuse or decision-merging state in another store</td><td>From the release after 0.3.0. Memory in standalone mode, Redis in distributed mode (with local fallback on outage)</td></tr>
             </tbody>
           </table></div>
 
           <h2 id="operations">Operations notes</h2>
           <ul>
-            <li><strong>Several instances:</strong> in distributed mode (<code>contexa.infrastructure.mode: distributed</code>), call limits, denial-rate windows, ALLOW reuse, decision-merging state and the new-context decision limit are all shared across instances via Redis, with lower-cased keys (<code>ZeroTrustUserKey</code>) and a cluster-shared query-reference key (<code>contexa.security.query-reference-key</code> or Redis <code>SETNX</code> auto-sync) keeping hashes consistent across nodes. In-memory registries and confirmation/scope stores are lost on restart, so use the CONTEXA database in production.</li>
+            <li><strong>Several instances:</strong> from the release after 0.3.0, in distributed mode (<code>contexa.infrastructure.mode: distributed</code>), call limits, denial-rate windows, ALLOW reuse, decision-merging state and the new-context decision limit are all shared across instances via Redis, with lower-cased keys (<code>ZeroTrustUserKey</code>) and a cluster-shared query-reference key (<code>contexa.security.query-reference-key</code> or Redis <code>SETNX</code> auto-sync) keeping hashes consistent across nodes. In 0.3.0 each instance keeps these in its own memory. In-memory registries and confirmation/scope stores are lost on restart, so use the CONTEXA database in production.</li>
             <li><strong>Without the stop service (<code>AgentContainmentService</code>)</strong> there is no stop after a BLOCK and no narrowing, and the stop API answers <code>503</code>. <code>contexa.autonomous.enabled: false</code> does not produce this state; it turns all of CONTEXA off.</li>
             <li>An agent's decision is the model's; the engine only computes facts (<a href="../architecture/decision-engine.html">Decision Engine</a>).</li>
           </ul>

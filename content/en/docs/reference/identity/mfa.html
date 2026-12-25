@@ -155,7 +155,7 @@
           </table></div>
           <ul>
             <li><strong>The account name and the MFA session.</strong> The SDK keeps both in <code>sessionStorage</code> (<code>mfaUsername</code>, <code>mfaSessionId</code>) after the primary login through it. The code request form posts <code>username</code> and <code>_csrf</code>; a page fills <code>username</code> from <code>sessionStorage.getItem('mfaUsername')</code>. Pages CONTEXA generates fill both themselves.</li>
-            <li>Without the page configuration element, a page script shows in its message area that the element is missing and stops (its buttons do nothing).</li>
+            <li>Without the page configuration element, a page script shows in its message area that the element is missing and stops (its buttons do nothing). The code request script only writes it to the browser console, and that page's form still posts.</li>
             <li>The code entry script counts only a wrong code as an attempt (<code>MFA_FACTOR_VERIFICATION_FAILED</code>). At the attempt limit it disables the form; while another request of the same session is handled (429 <code>MFA_BUSY_RETRY</code>) it asks to try again; when the login has ended (time limit, session gone) it says so and moves to the answer's <code>redirectUrl</code>.</li>
             <li>When a passkey cannot be used, the passkey script moves to <code>data-failure-url</code> with <code>?error=passkey_failed</code>; the browser's own message goes to the console only.</li>
             <li>When the password has expired, the login script moves to the answer's <code>nextStepUrl</code> (the password change page).</li>
@@ -166,8 +166,8 @@
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Evaluator</th><th>Priority</th><th>Users it covers</th><th>Decision</th></tr></thead>
             <tbody>
-              <tr><td><code>AgentAccountMfaPolicyEvaluator</code></td><td>1000</td><td>Accounts of approved agents</td><td>Never sends them to factors made for people; follows only CONTEXA's decision</td></tr>
-              <tr><td><code>ZeroTrustPolicyEvaluator</code></td><td>100</td><td>Every other user</td><td>A stored ALLOW still requires MFA at a new sign-in: it was reached for the context (session, IP, browser) of another request and says nothing about who holds the password now. CHALLENGE → MFA (blocked when the account cannot be found or no factor is available). BLOCK → blocked. ESCALATE → held for review (blocked). No decision (PENDING_ANALYSIS) → MFA, even when the last verified decision was ALLOW (that value is kept for the audit only). No decision record, or an old one (<code>contexa.security.zerotrust.analysis.max-age-ms</code>, 1 hour) → MFA. A BLOCK or an ESCALATE stays in force however old it is</td></tr>
+              <tr><td><code>AgentAccountMfaPolicyEvaluator</code></td><td>1000</td><td>Accounts of approved agents</td><td>Never sends them to factors made for people; follows only CONTEXA's decision. From the release after 0.3.0 it also recognizes an agent registered in the tenant of the request, follows the stricter of the decisions stored for the account name and for the agent ID, and leaves the console's admin flow to the policy for people</td></tr>
+              <tr><td><code>ZeroTrustPolicyEvaluator</code></td><td>100</td><td>Every other user</td><td>A stored ALLOW still requires MFA at a new sign-in: it was reached for the context (session, IP, browser) of another request and says nothing about who holds the password now. CHALLENGE → MFA (blocked when no factor is available, or when the account is not found among CONTEXA's accounts; from the release after 0.3.0, a flow that signs in your application's own users asks for MFA even when the account is not among CONTEXA's accounts). BLOCK → blocked. ESCALATE → held for review (blocked). No decision (PENDING_ANALYSIS) → MFA, even when the last verified decision was ALLOW (that value is kept for the audit only). No decision record, or an old one (<code>contexa.security.zerotrust.analysis.max-age-ms</code>, 1 hour) → MFA. A BLOCK or an ESCALATE stays in force however old it is. From the release after 0.3.0 a login to the console follows the decision of the console account, not the one of your application's user of the same name</td></tr>
               <tr><td><code>DefaultMfaPolicyEvaluator</code></td><td>-100</td><td>A fallback for when an earlier evaluator throws</td><td>Asks for MFA in an MFA flow. The built-in evaluators turn their own errors into "MFA needed", so it is rarely used</td></tr>
             </tbody>
           </table></div>
@@ -208,11 +208,12 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
             <tbody>
               <tr><td>401 <code>MFA_CHALLENGE_REQUIRED</code> · <code>BLOCK_MFA_REQUIRED</code></td><td>Moves to <code>challengeNoticeUrl</code> (or <code>mfaUrl</code>)</td></tr>
               <tr><td>Any other 401 (expired access token)</td><td><code>fetch</code>: refreshes the token once and sends the same request again. <code>XMLHttpRequest</code>: a request sent when the token is known to have run out waits for the refresh first; a request already answered 401 keeps that answer (it cannot be sent again behind the application's back), and the token is refreshed so that the next request goes through</td></tr>
-              <tr><td>403 <code>ACCOUNT_BLOCKED</code> · <code>BLOCK_MFA_FAILED</code></td><td>Moves to <code>redirectUrl</code> (blocked page)</td></tr>
+              <tr><td>403 <code>ACCOUNT_BLOCKED</code> · <code>BLOCK_MFA_FAILED</code></td><td>Moves to <code>redirectUrl</code> (blocked page). <code>BLOCK_MFA_FAILED</code> with <code>fetch</code> only</td></tr>
               <tr><td>423 <code>SECURITY_REVIEW_IN_PROGRESS</code></td><td>Moves to <code>redirectUrl</code> (analysis pending page)</td></tr>
               <tr><td>403 with the response-cut marker</td><td>Moves to the blocked page</td></tr>
             </tbody>
           </table></div>
+          <p>From the release after 0.3.0 the SDK handles the 401, 403 and 423 answers of requests to the page's own origin only, and moves only to addresses of that origin. <code>fetch</code> then also handles the answers given when there is no MFA flow to start: 401 <code>ZERO_TRUST_CHALLENGE</code> moves to <code>challengeNoticeUrl</code> (without it, <code>/contexa/zero-trust/challenge-required?stepUp=none</code>), 403 <code>ZERO_TRUST_BLOCK</code> to <code>redirectUrl</code> (without it, <code>/contexa/zero-trust/blocked</code>) and 423 <code>ZERO_TRUST_ESCALATE</code> to <code>redirectUrl</code> (without it, <code>/contexa/zero-trust/analysis-pending</code>).</p>
           <p>After MFA the original request is not sent again automatically. A request is resent only after an expired token is refreshed.</p>
 
           <h2 id="responses">Response formats and endpoints</h2>
@@ -243,12 +244,13 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
               <tr><td><code>POST /mfa/challenge/passkey</code></td><td>Starts the passkey check</td></tr>
               <tr><td><code>POST /login/mfa-webauthn</code></td><td>Checks the passkey</td></tr>
               <tr><td><code>POST /mfa/cancel</code></td><td>Cancels MFA</td></tr>
+              <tr><td><code>GET /mfa/status</code></td><td>From the release after 0.3.0: the state of the login in progress. <code>active</code>, <code>mfaSessionActive</code>, <code>status</code> (a <a href="#states">progress state</a> name; <code>NONE</code> without a login in progress), <code>flowType</code>, <code>completedFactorCount</code>, <code>availableFactors</code>, <code>remainingFactors</code></td></tr>
             </tbody>
           </table></div>
           <ul>
-            <li>The setting <code>contexa.auth.urls.mfa.status</code> (default <code>/mfa/status</code>) has an address but nothing handles it.</li>
+            <li>The setting <code>contexa.auth.urls.mfa.status</code> (default <code>/mfa/status</code>) changes the address of the state query. In 0.3.0 the setting has an address but nothing handles it.</li>
             <li>With <code>urlPrefix</code>, the SDK is told <code>/prefix/contexa/api/mfa/config</code>, but nothing receives that address; only <code>/contexa/api/mfa/config</code> answers. While a login is in progress it answers with that login's flow. Before the primary login, a page of one of several MFA flows names its flow: <code>await mfa.init({ configUrl: '/contexa/api/mfa/config?flow=admin' })</code> before its first call.</li>
-            <li>This API's former address is <code>/api/mfa/config</code>. While the application has no controller, router function or servlet for it, a request to the former address is handled as one to the new address. When the application has one, the application answers and Contexa stays out of it. If a login page of your own names the former address, change it to the new one.</li>
+            <li>In 0.3.0 this API's address is <code>/api/mfa/config</code>. From the release after 0.3.0 it is <code>/contexa/api/mfa/config</code>, as written above, and the former address goes on working: while the application has no controller, router function or servlet for it, a request to the former address is handled as one to the new address. When the application has one, the application answers and Contexa stays out of it. If a login page of your own names the former address, change it to the new one.</li>
             <li>With the token state and a prefix, the token refresh address is under the prefix too (<code>/prefix/api/refresh</code>), and the configuration names it as <code>api.refresh</code>.</li>
           </ul>
 
@@ -266,7 +268,7 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
           </table></div>
           <ul>
             <li>Flow names: <code>name("admin")</code> gives <code>mfa_admin</code>; without a name they are <code>mfa</code>, <code>mfa_2</code>, <code>mfa_3</code> in order.</li>
-            <li>An MFA flow without a prefix takes every request, so put it last. Flows after it are never reached, and an error is logged at startup.</li>
+            <li>An MFA flow without a prefix takes every request, so its chain stands after every flow with a scope, whatever its <code>order</code>. With two flows without a scope, the second one is never reached, and an error is logged at startup.</li>
             <li><code>.mfa()</code> has no <code>rawHttp</code>; the scope is set with <code>urlPrefix</code>.</li>
           </ul>
           <pre><code class="language-java">registry
@@ -300,7 +302,9 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
               <tr><td><code>name(String)</code> · <code>urlPrefix(String)</code> · <code>order(int)</code></td><td>Flow name · address prefix and scope · order (default 200)</td></tr>
               <tr><td><code>policyProvider(...)</code></td><td>This flow's MFA policy provider</td></tr>
               <tr><td><code>mfaPage(...)</code></td><td>Page addresses</td></tr>
-              <tr><td><code>mfaSuccessHandler(...)</code> · <code>mfaFailureHandler(...)</code> · <code>defaultDeviceTrustEnabled(boolean)</code> · <code>asep(...)</code></td><td>Accept a value but are not used in the current version</td></tr>
+              <tr><td><code>mfaSuccessHandler(...)</code> · <code>mfaFailureHandler(...)</code></td><td>Success and failure handling of the whole flow (<a href="#results">Changing result handling</a>). Used from the release after 0.3.0; 0.3.0 only accepts the value</td></tr>
+              <tr><td><code>asep(...)</code></td><td>Exception handling of this flow's chain (<a href="asep.html">ASEP Security Exception Handling</a>). Used from the release after 0.3.0; 0.3.0 only accepts the value</td></tr>
+              <tr><td><code>defaultDeviceTrustEnabled(boolean)</code></td><td>Accepts a value but is not used. From the release after 0.3.0, <code>true</code> logs a warning at startup</td></tr>
             </tbody>
           </table></div>
 
@@ -371,10 +375,10 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
 
           <h2 id="results">Changing result handling</h2>
           <ul>
-            <li><code>.mfa()</code>'s <code>mfaSuccessHandler</code> and <code>mfaFailureHandler</code> accept a value but are not used.</li>
+            <li>From the release after 0.3.0, <code>.mfa()</code>'s <code>mfaSuccessHandler</code> is called when a login of that flow completes and the step that completed it has no <code>successHandler</code>, and <code>mfaFailureHandler</code> when a step without a <code>failureHandler</code> fails. When the handler sends no response, CONTEXA's own answer follows. In 0.3.0 both accept a value but are not used.</li>
             <li>A <code>successHandler</code> or <code>failureHandler</code> given to the primary login or to a factor is called for that step of that flow (<a href="authentication.html#handlers">Success and failure handling</a>).</li>
             <li>The handlers that write MFA responses (<code>PrimaryAuthenticationSuccessHandler</code>, <code>MfaFactorProcessingSuccessHandler</code>, <code>UnifiedAuthenticationFailureHandler</code>) are classes that cannot be extended (final).</li>
-            <li>So MFA results are handled in the page or the SDK, from the JSON and redirects in <a href="#responses">Response formats</a>. For single login flows see <a href="authentication.html#handlers">Success and failure handling</a>.</li>
+            <li>So MFA results are handled in the handlers above, or in the page or the SDK from the JSON and redirects in <a href="#responses">Response formats</a>. For single login flows see <a href="authentication.html#handlers">Success and failure handling</a>.</li>
           </ul>
 
           <h2 id="settings">Settings</h2>

@@ -165,21 +165,23 @@ Mono&lt;String&gt; answer = toolClient.callToolCallbacks(prompt, callbacks);</co
               <tr><td>제한 시간</td><td><code>contexa.security.plane.llm-timeout.provider-call-timeout-ms</code>(기본 60000ms). 메타데이터 <code>callTimeoutMs</code>가 더 작으면 그 값. 둘 다 없으면(0) 제한 없음</td><td><code>timeoutMs</code>(넣었을 때)와 층 제한 시간 <code>contexa.security.tiered.llm.tiered.layer1.timeout-ms</code> · <code>contexa.security.tiered.llm.tiered.layer2.timeout-ms</code>(기본 30000 · 60000ms, 최대 120000ms)</td></tr>
               <tr><td>일시 오류 재시도</td><td>최대 4번</td><td>없음</td></tr>
               <tr><td>거절된 필드 빼고 다시 보내기</td><td>한 번(Anthropic 모델)</td><td>없음</td></tr>
-              <tr><td>공급자 호출 속도 조절</td><td>켰을 때</td><td>없음</td></tr>
+              <tr><td>공급자 호출 속도 조절</td><td>켰을 때</td><td>0.3.0 다음 배포부터 켰을 때(0.3.0은 없음)</td></tr>
+              <tr><td>모델 호출 예산(0.3.0 다음 배포부터)</td><td>켰을 때</td><td>켰을 때</td></tr>
               <tr><td>어드바이저</td><td>전역 + 이 호출의 것</td><td>전역만</td></tr>
             </tbody>
           </table></div>
           <ul>
             <li>제한 시간을 넘기면 <code>LLM provider call exceeded timeout …</code> 오류가 나고, 메타데이터 <code>providerCallFailureCategory</code>가 <code>PROVIDER_CALL_TIMEOUT</code>이 됩니다.</li>
+            <li>0.3.0 다음 배포부터 제한 시간이 있는 <code>execute()</code> 계열 호출은 애플리케이션 인스턴스마다 동시에 128개까지 실행합니다. 그다음 512개까지는 차례를 기다리고(기다린 시간도 제한 시간에 들어감), 그보다 많으면 바로 실패합니다. 보통은 서버 관문(<a href="#retry">아래</a>)의 한도에 먼저 닿습니다. 0.3.0에는 이 한도가 없습니다.</li>
             <li>끊긴 호출은 연결도 닫습니다. 클래스패스에 Reactor Netty가 있으면 모델 호출은 앱이 고른 HTTP 클라이언트(Apache HttpClient 5 · Jetty 포함)와 상관없이 CONTEXA의 Reactor Netty 요청 공장(CONTEXA 이벤트 루프)으로 나가고, 시간이 지난 호출의 구독을 버리고 연결을 닫으므로 모델 서버도 아무도 읽지 않을 답을 멈춥니다. 앱의 <code>spring.http.clients.*</code> 설정(연결 · 읽기 한도, 리디렉트, SSL 묶음)은 모델 호출에도 적용되고, 앱이 Reactor Netty 요청 공장을 두었으면 그 사용자 정의도 적용됩니다. Apache HttpClient · Jetty 고유의 사용자 정의는 모델 호출에 적용되지 않습니다.</li>
-            <li>앱이 만든 Spring AI 모델을 CONTEXA가 판정에 부를 때도 같습니다. Spring AI 2는 OpenAI · Anthropic 채팅 모델을 각 SDK의 OkHttp 클라이언트로 만들고, CONTEXA는 그 클라이언트에 자기 인터셉터(<code>ModelCallInterceptor</code>)를 붙여 시간 상한에 걸린 호출을 취소해 연결을 닫습니다. Ollama 모델은 앱의 <code>RestClient</code> 빌더로 만듭니다: 앱의 요청 공장이 Reactor Netty의 것이 아니면 CONTEXA의 <code>RestClientCustomizer</code>(<code>contexaModelCallTransportCustomizer</code>, 맨 먼저 실행)가 그 빌더에 요청 공장을 끼워, CONTEXA의 모델 호출 요청만 CONTEXA의 Reactor Netty(CONTEXA 이벤트 루프)로 보내고 앱 자신의 요청은 앱의 요청 공장으로 그대로 보냅니다. 앱의 <code>spring.http.clients.*</code> 설정은 두 쪽에 모두 적용되고, 앱의 맞춤 설정이 자기 요청 공장을 지정하면 그것이 이깁니다. 앱이 Reactor Netty를 쓰면 변경하지 않습니다.</li>
+            <li>앱이 만든 Spring AI 모델을 CONTEXA가 부를 때도 같습니다. Spring AI 2는 OpenAI · Anthropic 채팅 모델을 각 SDK의 OkHttp 클라이언트로 만들고, CONTEXA는 그 클라이언트에 자기 인터셉터(<code>ModelCallInterceptor</code>)를 붙여 시간 상한에 걸린 호출을 취소해 연결을 닫습니다. Ollama 모델은 앱의 <code>RestClient</code> 빌더로 만듭니다: 앱의 요청 공장이 Reactor Netty의 것이 아니면 CONTEXA의 <code>RestClientCustomizer</code>(<code>contexaModelCallTransportCustomizer</code>, 맨 먼저 실행)가 그 빌더에 요청 공장을 끼워, CONTEXA의 모델 호출 요청만 CONTEXA의 Reactor Netty(CONTEXA 이벤트 루프)로 보내고 앱 자신의 요청은 앱의 요청 공장으로 그대로 보냅니다. 앱의 <code>spring.http.clients.*</code> 설정은 두 쪽에 모두 적용되고, 앱의 맞춤 설정이 자기 요청 공장을 지정하면 그것이 이깁니다. 앱이 Reactor Netty를 쓰면 변경하지 않습니다.</li>
             <li><code>stream()</code>에서 층을 정했다면(<code>analysisLevel</code> · <code>securityTaskType</code> · <code>tier</code>) 그 층의 제한 시간이 걸립니다. 1층은 시간이 지나면 시간 초과 오류를 <code>TIMEOUT</code>이라는 글로 바꾸고, 2층은 시간 초과 오류 그대로입니다. <code>DEEP</code>처럼 3층이 되는 값을 주면 층 제한 시간을 찾지 못해 <code>Invalid tier value: 3</code> 오류로 끝납니다. 층을 정하지 않으면 층 제한 시간은 없습니다.</li>
           </ul>
 
           <h3 id="retry">다시 보내는 경우</h3>
           <ul>
-            <li><strong>일시 오류 재시도(<code>execute()</code> 계열):</strong> 2초부터 간격을 늘려(최대 12초) 최대 4번 다시 보냅니다. 대상은 Spring AI가 일시 오류로 분류한 오류, 입출력 오류(IOException), HTTP 408 · 409 · 429, 502 · 503 · 504 · 연결 끊김, "rate limit" · "try again in" 같은 속도 제한 문구입니다. 그 밖의 4xx(요청 자체를 거절)와, 모델 서버에 아예 연결하지 못한 실패(연결 거부 · 호스트를 모름 · 경로 없음)는 다시 보내지 않습니다. 몇 초 뒤에 다시 보내도 같은 닫힌 포트를 만나기 때문입니다. 4번 모두 실패하면 ERROR 로그 <code>LLM failed after 4 retries …</code>를 남기고 <code>Retries exhausted: 4/4</code> 오류로 끝납니다.</li>
-            <li><strong>서버 관문이 있을 때(<code>contexa.llm.gate.enabled</code>, 기본 켜짐):</strong> 429 · 503 · 529처럼 서버가 과부하라고 답하면 기다리지 않고 바로 다시 보내되, 그 서버의 관문이 잠시 닫혀 있어 관문 앞에서 줄을 서서 기다립니다. 관문은 서버마다 동시에 받는 호출 수를 제한합니다(자체 호스팅 2 · 원격 16, <a href="../../install/configuration/ai.html">AI 모델 연결</a>).</li>
+            <li><strong>일시 오류 재시도(<code>execute()</code> 계열):</strong> 2초부터 간격을 늘려(최대 12초) 최대 4번 다시 보냅니다. 대상은 Spring AI가 일시 오류로 분류한 오류, 입출력 오류(IOException), HTTP 408 · 409 · 429와 5xx, 연결 끊김, "rate limit" · "try again in" 같은 속도 제한 문구입니다. 그 밖의 4xx(요청 자체를 거절)와, 모델 서버에 아예 연결하지 못한 실패(연결 거부 · 호스트를 모름 · 경로 없음)는 다시 보내지 않습니다. 몇 초 뒤에 다시 보내도 같은 닫힌 포트를 만나기 때문입니다. 4번 모두 실패하면 ERROR 로그 <code>LLM failed after 4 retries …</code>를 남기고 <code>Retries exhausted: 4/4</code> 오류로 끝납니다.</li>
+            <li><strong>서버 관문이 있을 때(<code>contexa.llm.gate.enabled</code>, 기본 켜짐):</strong> 429 · 503 · 529처럼 서버가 과부하라고 답하면 기다리지 않고 바로 다시 보내되, 그 서버의 관문이 잠시 닫혀 있어 관문 앞에서 줄을 서서 기다립니다. 0.3.0 다음 배포부터는 닫힌 시간이 끝나면 호출 하나가 먼저 들어가고, 그 호출이 다시 과부하를 만나지 않고 끝나면 나머지가 들어갑니다. 0.3.0에서는 기다리던 호출이 서버 한도까지 한꺼번에 들어갑니다. 관문은 서버마다 동시에 받는 호출 수를 제한합니다(자체 호스팅 2 · 원격 16, <a href="../../install/configuration/ai.html">AI 모델 연결</a>).</li>
             <li><strong>끄기:</strong> 메타데이터 <code>disableRetries=true</code>. 다시 보낸 횟수는 <code>providerRetryCount</code>에 남습니다.</li>
             <li><strong>거절된 필드(Anthropic 모델):</strong> Anthropic이 요청에 실린 생각(thinking) 필드 때문에 4xx(408 · 409 · 429 제외)로 거절하면, 그 필드를 빼고 남은 제한 시간 안에 한 번 더 보냅니다. 그 모델의 다음 요청에서도 그 필드를 뺍니다.</li>
             <li>보안 판정 엔진은 판정 호출의 실패를 따로 처리합니다(<a href="../architecture/decision-engine.html#overrides">모델의 답이 바뀌는 경우</a>).</li>
@@ -200,12 +202,21 @@ Mono&lt;String&gt; answer = toolClient.callToolCallbacks(prompt, callbacks);</co
             </tbody>
           </table></div>
 
+          <h3 id="budget">모델 호출 예산(기본 꺼짐)</h3>
+          <p>0.3.0 다음 배포부터 모델 호출이 일정 기간에 쓰는 호출 수 · 토큰 · 비용에 한도를 둘 수 있습니다. 예산은 <code>stream()</code>을 포함해 이 페이지의 모든 호출 전에 확인하고, 일시 오류로 다시 보낼 때마다 또 확인합니다. 한도를 넘는 호출은 공급자에 보내지 않습니다. <code>LLM budget exceeded (…)</code> 오류로 끝나고, 다시 보내지 않으며, 메타데이터에 <code>llmBudgetExceeded</code>와 <code>llmBudgetWindow</code>(<code>calls-1m</code> · <code>tokens-1h</code> · <code>cost-1d</code> 가운데 하나)가 남습니다.</p>
+          <ul>
+            <li><strong>토큰과 비용은 추정값으로 셉니다.</strong> 호출마다 설정에 정해 둔 추정값(기본 2000토큰, 0.0005달러)을 더하며, 공급자가 알려 준 실제 사용량은 세지 않습니다. 추정값은 앱 호출의 평균에 맞춰 정합니다.</li>
+            <li><strong>함께 세는 범위:</strong> <code>ExecutionContext</code> 메타데이터에 <code>tenantId</code>를 넣어 부른 호출은 테넌트별로 셉니다. 파이프라인과 판정 엔진의 호출을 포함한 나머지는 모두 합쳐 셉니다. 분산 모드에서는 인스턴스들이 Redis에서 함께 세고, 단독 모드에서는 인스턴스마다 따로 셉니다.</li>
+            <li><strong>보안 판정 엔진의 호출도 셉니다.</strong> 한도를 넘은 판정 호출은 모델 서버에서 차례를 얻지 못한 호출(<code>MODEL_SERVER_BUSY</code>)과 같게 처리되어, 모델의 답 없이 판정합니다.</li>
+          </ul>
+          <p><code>contexa.security.zerotrust.agent.llm-budget.enabled</code>(기본 <code>false</code>)로 켭니다. 한도와 추정값 설정은 <a href="../agent/controls.html#request-limit-settings">정지 · 확인 · 제한의 설정 표</a>에 있습니다.</p>
+
           <h2 id="provider-options">공급자별로 맞춰 보내는 옵션</h2>
           <p>공급자마다 받는 옵션 이름과 규칙이 다릅니다. CONTEXA는 고른 모델의 공급자를 보고 옵션을 맞춰 보냅니다. 어느 모델이 어느 규칙에 드는지는 <a href="model-provider.html#capabilities">공급자별 기능 설정</a>으로 바꿀 수 있습니다.</p>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>공급자</th><th>CONTEXA가 하는 일</th></tr></thead>
             <tbody>
-              <tr><td>OpenAI</td><td>gpt-5 · o 계열(기본 목록)은 <code>maxTokens</code>를 <code>max_completion_tokens</code>로 보내고, 기본 샘플링만 받는 모델이면 <code>temperature</code> · <code>topP</code>를 뺍니다. 이 모델들에는 <code>seed</code>와 메타데이터 <code>openAiReasoningEffort</code> · <code>openAiVerbosity</code>도 실립니다. 메타데이터 <code>promptCacheKey</code>가 있으면 프롬프트 캐시 키로 보냅니다.</td></tr>
+              <tr><td>OpenAI</td><td>gpt-5 · o 계열(기본 목록)은 <code>maxTokens</code>를 <code>max_completion_tokens</code>로 보내고, 기본 샘플링만 받는 모델이면 <code>temperature</code> · <code>topP</code>를 뺍니다. 이 모델들에는 <code>seed</code>와 메타데이터 <code>openAiReasoningEffort</code> · <code>openAiVerbosity</code>도 실립니다. 0.3.0 다음 배포부터 <code>openAiVerbosity</code>는 이 값을 거절하는 o 계열에는 보내지 않습니다. 메타데이터 <code>promptCacheKey</code>가 있으면 프롬프트 캐시 키로 보냅니다.</td></tr>
               <tr><td>Anthropic</td><td>모델의 기본 옵션(프롬프트 캐시 설정 포함)을 복사해 요청 값을 얹습니다. <code>temperature</code> · <code>topP</code> · <code>topK</code>는 어느 Claude 모델에도 보내지 않습니다. Spring AI 2.1이 Anthropic 요청에서 뺍니다.</td></tr>
               <tr><td>Ollama</td><td><code>OllamaChatOptions</code>에 모델 이름 · <code>temperature</code> · <code>topP</code> · <code>seed</code> · <code>numPredict</code>(= <code>maxTokens</code>)를 넣고, 문맥 크기 <code>num_ctx</code>를 정해 보냅니다(기본 16384, 프롬프트와 답이 들어가지 않으면 두 배씩 최대 32768까지, <a href="model-provider.html#capabilities">공급자별 기능 설정</a>). 생각 끄기 목록에 든 모델이거나 메타데이터 <code>disableOllamaThinking=true</code>면 생각(thinking)을 끕니다.</td></tr>
               <tr><td>그 밖</td><td>Spring AI 공통 <code>ChatOptions</code>(모델 이름 · <code>temperature</code> · <code>topP</code> · <code>maxTokens</code>)</td></tr>

@@ -52,8 +52,8 @@ public class LoginFlowsConfig {
           <p>The configuration class must carry <code>@Configuration</code>. The default setup used when there is no such bean, and the options shared by every flow, are in <a href="dsl.html#default-config">Identity DSL</a>.</p>
           <h3 id="accounts">3. The accounts that sign in are in the CONTEXA account store</h3>
           <ul>
-            <li>Every single-factor login and the first step of MFA look the account up in the user table <code>ctxa_users</code> of the CONTEXA database (bean <code>contexaUnifiedUserDetailsService</code>). Authorities are computed from the roles given to the account itself and to the groups it belongs to.</li>
-            <li>A <code>UserDetailsService</code> bean of your application is not used for CONTEXA's login. A user who exists only in your application is refused as an unknown name is.</li>
+            <li>With <code>CONTEXA_OWNED</code> (the default under <code>FULL</code>), every single-factor login and the first step of MFA look the account up in the user table <code>ctxa_users</code> of the CONTEXA database (bean <code>contexaUnifiedUserDetailsService</code>). Authorities are computed from the roles given to the account itself and to the groups it belongs to. From the release after 0.3.0, a group that is switched off gives its members nothing.</li>
+            <li>With <code>CONTEXA_OWNED</code>, a <code>UserDetailsService</code> bean of your application is not used for CONTEXA's login. A user who exists only in your application is refused as an unknown name is. With <code>HOST_OWNED</code>, the login looks the user up in that bean when your application has exactly one or marks one <code>@Primary</code>, and in CONTEXA's accounts otherwise.</li>
             <li>A locked account, a disabled account and an account past its validity date cannot sign in with a password, a one-time code or a passkey. External accounts that the bridge brought over from your application's login (<code>externalAuthOnly</code>) cannot be used for CONTEXA's login either (<a href="../common/bridge.html">Connecting Your Existing Login</a>).</li>
             <li><strong>First account:</strong> when <code>contexa.iam.seed.admin.password</code> is set, one administrator account (default name <code>admin</code>) is created at startup. When it is not set, five sample accounts are created in a database that has no user account yet. The sample accounts share one password, so in production set <code>contexa.iam.seed.accounts.enabled: false</code> so that they are not created (<a href="../../install/configuration/iam.html#seed">First start: schema and default data</a>).</li>
           </ul>
@@ -63,7 +63,7 @@ public class LoginFlowsConfig {
           <ol>
             <li><strong>Request arrives:</strong> the browser sends <code>username</code> and <code>password</code> to <code>POST /login</code>.</li>
             <li><strong>Chain selection:</strong> of the security filter chains built for the flows, the chain that accepts this address processes the request. When several chains could accept it, the one with the lower <code>order</code> value goes first.</li>
-            <li><strong>Account lookup:</strong> the account with the same name is looked up in the CONTEXA account store. Without such an account the login fails.</li>
+            <li><strong>Account lookup:</strong> the account with the same name is looked up in the CONTEXA account store (with <code>HOST_OWNED</code>, in your application's <code>UserDetailsService</code>). Without such an account the login fails.</li>
             <li><strong>Credential check:</strong> the account state (locked, disabled, validity date) is checked first, and only an account that passes has its password compared with the stored one. When the password matches, the password's validity period is checked last.</li>
             <li><strong>Success:</strong> the security context that holds the login is stored in the HTTP session, and the session ID is replaced with a new one (protection against session fixation). The browser is then sent to the address it first asked for, or to <code>defaultSuccessUrl</code>.</li>
             <li><strong>Next request:</strong> when the browser sends the session cookie, CONTEXA's repository takes the security context out of the session and applies the Zero Trust decision stored for that user (<a href="#context-storage">Where the login is kept</a>).</li>
@@ -104,6 +104,7 @@ public class LoginFlowsConfig {
             <thead><tr><th>Option</th><th>Default</th><th>When to change</th></tr></thead>
             <tbody>
               <tr><td><code>loginPage(String)</code></td><td>none (Spring's default page <code>/login</code>)</td><td>To use a login page the application makes. The processing path does not change</td></tr>
+              <tr><td><code>defaultLoginUrl(String)</code></td><td>none</td><td>To change the address of the default login page together with the processing path. In 0.3.0 only the processing path changes; the page moves with it from the release after 0.3.0</td></tr>
               <tr><td><code>loginProcessingUrl(String)</code></td><td><code>/login</code></td><td>When the page posts elsewhere, or the chain scope does not include <code>/login</code></td></tr>
               <tr><td><code>usernameParameter(String)</code> · <code>passwordParameter(String)</code></td><td><code>username</code> · <code>password</code></td><td>When the page's input names differ</td></tr>
               <tr><td><code>defaultSuccessUrl(String)</code>, <code>defaultSuccessUrl(String, boolean)</code></td><td>none</td><td>Where to go after login. With <code>true</code>, always there instead of the originally requested address</td></tr>
@@ -145,7 +146,7 @@ Content-Type: application/json
             <thead><tr><th>State</th><th>Success response (200, JSON)</th></tr></thead>
             <tbody>
               <tr><td><code>.oauth2()</code>, <code>HEADER</code> transport (default)</td><td><code>accessToken</code>, <code>tokenType</code> (<code>Bearer</code>), <code>expiresIn</code>, <code>refreshToken</code>, <code>refreshExpiresIn</code>, <code>tokenTransportMethod</code>, <code>authenticated</code>, <code>redirectUrl</code>, <code>message</code>, <code>username</code></td></tr>
-              <tr><td><code>.session()</code></td><td><code>authenticated</code>, <code>redirectUrl</code>, <code>message</code>, <code>username</code>, <code>stateType</code> (<code>SESSION</code>) + session cookie</td></tr>
+              <tr><td><code>.session()</code></td><td><code>authenticated</code>, <code>redirectUrl</code>, <code>message</code>, <code>username</code>, <code>stateType</code> (<code>SESSION</code>), with CSRF protection on also <code>csrfToken</code>, <code>csrfHeader</code>, <code>csrfParameter</code> + session cookie</td></tr>
             </tbody>
           </table></div>
           <ul>
@@ -159,7 +160,7 @@ Content-Type: application/json
             <tbody>
               <tr><td><code>loginProcessingUrl(String)</code></td><td><code>/api/login</code></td><td>When your API path rules differ</td></tr>
               <tr><td><code>defaultSuccessUrl(...)</code> · <code>failureUrl(String)</code></td><td>none</td><td>The response's <code>redirectUrl</code> and where to go after a failure</td></tr>
-              <tr><td><code>securityContextRepository(...)</code></td><td>none</td><td>A REST flow changes the login repository only when this option is set</td></tr>
+              <tr><td><code>securityContextRepository(...)</code></td><td>none</td><td>A REST flow changes the login repository only when this option is set. From the release after 0.3.0 this holds for the token state only: in the session state CONTEXA's repository stays and a warning is logged</td></tr>
             </tbody>
           </table></div>
           <h3 id="rest-verify">Checking it</h3>
@@ -183,7 +184,7 @@ Authorization: Bearer &lt;accessToken&gt;</code></pre>
         .session(Customizer.withDefaults())
         .build();</code></pre>
           <ul>
-            <li><strong>Sending service:</strong> the default <code>OneTimeTokenService</code> bean is <code>EmailOneTimeTokenService</code>. It keeps the code in the <code>ctxa_one_time_tokens</code> table of the CONTEXA database and sends it with Spring mail (<code>spring.mail.*</code>).</li>
+            <li><strong>Sending service:</strong> the default is CONTEXA's <code>EmailOneTimeTokenService</code>. It keeps the code in the <code>ctxa_one_time_tokens</code> table of the CONTEXA database and sends it with Spring mail (<code>spring.mail.*</code>).</li>
             <li><strong>Recipient:</strong> the email address in the user table (<code>ctxa_users</code>). Without one, the user name is used as the address. A request <code>email</code> that differs from the registered address is refused.</li>
             <li><strong>When no mail is sent:</strong> when there is no such account, or the account is locked, disabled or expired, no code is created and no mail is sent. The answer then looks the same as a normal issue, so asking for a code does not reveal whether an account exists. A code login does not use the password, so an account whose password has expired can still sign in with a code.</li>
             <li><strong>Resend interval:</strong> to one address only one mail goes out per <code>contexa.auth.mfa.email-resend-interval-seconds</code> (default 120 seconds). A request inside that time creates no new code, and the code received earlier stays valid. Addresses that differ only in capitals or blanks count as the same address.</li>
@@ -200,18 +201,18 @@ Authorization: Bearer &lt;accessToken&gt;</code></pre>
               <tr><td><code>showDefaultSubmitPage(boolean)</code></td><td><code>true</code></td><td><code>false</code> when the application makes the code entry page</td></tr>
               <tr><td><code>loginProcessingUrl(String)</code></td><td><code>/login/ott</code></td><td>To change the code check path</td></tr>
               <tr><td><code>tokenGenerationSuccessHandler(...)</code></td><td><code>contexaOneTimeTokenCreationSuccessHandler</code> bean</td><td>To change the response after a code is created. The default handler moves to the code entry page (<code>defaultSubmitPageUrl</code>). Only when <code>contexa.auth.urls.factors.ott.code-sent</code> is set to an address other than its default (<code>/mfa/ott/code-sent</code>) does it move there, with <code>email</code>, <code>type=code_sent</code>, <code>flow=ott_single</code> and <code>repository</code> in the query</td></tr>
-              <tr><td><code>tokenService(...)</code></td><td><code>OneTimeTokenService</code> bean</td><td>See the warning below</td></tr>
+              <tr><td><code>tokenService(...)</code></td><td>CONTEXA's <code>EmailOneTimeTokenService</code></td><td>See the warning below</td></tr>
             </tbody>
           </table></div>
           <p>The request parameter names are fixed: <code>username</code> and <code>token</code>.</p>
           <div class="callout callout-warning">
-            <strong>To change the sending service, register a bean, not the option.</strong> The DSL's <code>tokenService(...)</code> is used only to issue codes; codes are checked with the <code>OneTimeTokenService</code> bean. Giving another service through the option makes the check fail. A registered bean is used for both issuing and checking.
+            <strong>From the release after 0.3.0, change the sending service with the DSL's <code>tokenService(...)</code>.</strong> The given service then both issues and checks the codes of that flow. In 0.3.0 the option is used only to issue codes and CONTEXA's service checks them, so giving another service makes the check fail. CONTEXA's flows do not use an <code>OneTimeTokenService</code> bean of your application in either version.
           </div>
-          <pre><code class="language-java">@Bean
-public OneTimeTokenService oneTimeTokenService() {
-    // For example, in-memory storage for tests. This service sends no email, so the application delivers the code.
-    return new InMemoryOneTimeTokenService();
-}</code></pre>
+          <pre><code class="language-java">registry
+        // For example, in-memory storage for tests. This service sends no email, so the application delivers the code.
+        .ott(ott -&gt; ott.tokenService(new InMemoryOneTimeTokenService()))
+        .session(Customizer.withDefaults())
+        .build();</code></pre>
 
           <h2 id="passkey">Passkey</h2>
           <p>Logs in without a password using a WebAuthn passkey. A passkey is created bound to the domain of the service (the relying party ID, <code>rpId</code>), and at login the browser checks this domain and the origin it connected to (protocol, host and port). Both values must therefore match the production address.</p>
@@ -233,14 +234,15 @@ public OneTimeTokenService oneTimeTokenService() {
               <tr><td><code>rpId(String)</code></td><td><code>localhost</code></td><td>Change it to the production domain. The default comes from the setting <code>contexa.auth.urls.factors.passkey.rp-id</code></td></tr>
               <tr><td><code>rpName(String)</code></td><td><code>contexa-identity</code></td><td>The service name users see</td></tr>
               <tr><td><code>allowedOrigins(...)</code></td><td><code>http://localhost:</code> + <code>server.port</code> (8080 when unset)</td><td>The origins browsers connect from. The setting <code>allowed-origins</code> (comma-separated) wins when present</td></tr>
-              <tr><td><code>assertionOptionsEndpoint(String)</code> · <code>loginProcessingUrl(String)</code></td><td><code>/webauthn/authenticate/options</code> · <code>/login/webauthn</code></td><td>No effect on a single passkey flow, which uses Spring's default paths</td></tr>
+              <tr><td><code>assertionOptionsEndpoint(String)</code> · <code>loginProcessingUrl(String)</code></td><td><code>/webauthn/authenticate/options</code> · <code>/login/webauthn</code></td><td>To change these paths, from the release after 0.3.0. In 0.3.0 they have no effect on a single passkey flow, which uses Spring's default paths</td></tr>
             </tbody>
           </table></div>
           <ul>
             <li>A passkey flow in the session state does not use the <code>successHandler</code> and <code>failureHandler</code> options. In the token state, and for a passkey factor of MFA, they are called as for the other methods (<a href="#handlers">Success and failure handling</a>).</li>
-            <li>A passkey login is the login of the CONTEXA account the passkey belongs to, the same as its password login: no further account is created for it.</li>
-            <li>With an empty <code>rpId</code>, a configuration validator logs an error at startup. It does not stop the start.</li>
-            <li>With the CONTEXA database (a <code>contexaJdbcTemplate</code> bean), Spring's JDBC repositories that keep passkey data (<code>JdbcUserCredentialRepository</code>, <code>JdbcPublicKeyCredentialUserEntityRepository</code>) are registered automatically.</li>
+            <li>From the release after 0.3.0, a single passkey flow has a default login page at <code>GET /login/webauthn</code>, or at the path given to <code>loginProcessingUrl</code>, and a browser request without a login is sent there.</li>
+            <li>With <code>CONTEXA_OWNED</code>, a passkey login is the login of the CONTEXA account the passkey belongs to, the same as its password login: no further account is created for it. With <code>HOST_OWNED</code> it stays the login of your application's user from the release after 0.3.0; in 0.3.0 a single passkey login was turned into a CONTEXA account login there too.</li>
+            <li>With an empty <code>rpId</code> the application does not start.</li>
+            <li>With the CONTEXA database (a <code>contexaJdbcTemplate</code> bean), the passkeys of CONTEXA's accounts are kept in it by Spring's JDBC repositories (<code>JdbcUserCredentialRepository</code>, <code>JdbcPublicKeyCredentialUserEntityRepository</code>). Under <code>FULL</code> these repositories are also registered as beans when your application has none. A <code>HOST_OWNED</code> flow uses the repository beans.</li>
           </ul>
           <h3 id="passkey-register">Registering a passkey</h3>
           <p>A logged-in user registers a passkey. The registration page <code>GET /webauthn/register</code> is replaced by CONTEXA's page.</p>
@@ -258,6 +260,7 @@ public OneTimeTokenService oneTimeTokenService() {
               <tr><td><code>POST /webauthn/register/options</code></td><td>Creates registration options</td></tr>
               <tr><td><code>POST /webauthn/register</code></td><td>Registers a passkey (200)</td></tr>
               <tr><td><code>POST /webauthn/authenticate/options</code></td><td>Creates login options</td></tr>
+              <tr><td><code>GET /login/webauthn</code></td><td>Default passkey login page (from the release after 0.3.0)</td></tr>
               <tr><td><code>POST /login/webauthn</code></td><td>Passkey login</td></tr>
               <tr><td><code>DELETE /webauthn/register/{id}</code></td><td>Deletes a registered passkey (204)</td></tr>
             </tbody>
@@ -280,7 +283,8 @@ public OneTimeTokenService oneTimeTokenService() {
             <li>CONTEXA's handlers answer with JSON when the request's <code>Accept</code> or <code>Content-Type</code> carries JSON or its path contains <code>/api/</code>, and with a redirect otherwise.</li>
             <li>In the token state a page login of a single flow goes, as in the session state, to the page the browser asked for before it was sent to log in (with <code>defaultSuccessUrl(url, true)</code> always to <code>url</code>). A failed page login moves to the flow's <code>failureUrl</code>, by default its login page with <code>?error</code> (<code>/login?error</code>), as in the session state.</li>
             <li>When the password is right but past its validity period, a REST flow, a form flow in the token state and the first step of MFA lead the user to the password change page. A browser is sent to <code>/contexa/password-change?expired=true</code>, and a script request is answered with 401 <code>CREDENTIALS_EXPIRED</code> and that page's address in <code>nextStepUrl</code>. The account name is kept in the session for the change page. A form flow in the session state answers with an ordinary login failure. One-time code and passkey logins do not use the password (<a href="#ott">One-time code</a>).</li>
-            <li>In a <strong>form or REST flow</strong>, a given <code>successHandler</code> is attached directly in place of the automatic one. Even in the token state CONTEXA then issues no token, so that handler owns the response.</li>
+            <li>In a <strong>form flow of the session state</strong>, a given <code>successHandler</code> or <code>failureHandler</code> is attached directly, so that handler owns the response.</li>
+            <li>In a <strong>form or REST flow of the token state</strong>, from the release after 0.3.0 the given <code>successHandler</code> is called after the tokens are issued, and CONTEXA writes the response only if that handler did not. A given <code>failureHandler</code> is called first in the same way. In 0.3.0 the given handler takes the place of CONTEXA's, so CONTEXA issues no token.</li>
             <li>In a <strong>one-time code flow</strong> the automatic handler, when there is one, comes first. In the token state the given handler is called first after the tokens are issued, and CONTEXA writes the response only if that handler did not.</li>
             <li>In an <strong>MFA flow</strong>, a <code>successHandler</code> given to the primary login or to a factor is called when the login completes at that step: the primary login's when the policy asks for no factor, otherwise the one of the factor that completed it. A <code>failureHandler</code> is called for failures of its own step. Each is called for its own flow and step only. CONTEXA writes the response afterwards when the handler did not.</li>
             <li>For MFA results see <a href="mfa.html#results">MFA result handling</a>.</li>
@@ -291,7 +295,7 @@ public OneTimeTokenService oneTimeTokenService() {
             <thead><tr><th>State</th><th>Repository</th><th>Meaning</th></tr></thead>
             <tbody>
               <tr><td>Session</td><td><code>AISessionSecurityContextRepository</code> (always present with <code>@EnableAISecurity</code>). Otherwise the repository given in the option, otherwise <code>HttpSessionSecurityContextRepository</code></td><td>Kept in the HTTP session. CONTEXA's repository applies the decision when the login is read</td></tr>
-              <tr><td>Token</td><td><code>RequestAttributeSecurityContextRepository</code>. A form flow uses the repository given in the option when there is one</td><td>Kept only within the request. The next request authenticates again with the token</td></tr>
+              <tr><td>Token</td><td><code>RequestAttributeSecurityContextRepository</code>. A form or REST flow uses the repository given in the option when there is one</td><td>Kept only within the request. The next request authenticates again with the token</td></tr>
             </tbody>
           </table></div>
           <p>The MFA primary login is the same: in the session state it is kept in the session, in the token state only within the request, and during MFA the primary login proof is restored from the MFA session.</p>

@@ -114,7 +114,7 @@ contexa:
             <strong>Write the <code>mode</code> value in lower case with hyphens.</strong> Write <code>dynamic-priority</code>, <code>fixed</code> or <code>spring-primary</code>. CONTEXA uses this value as a condition to create the primary chat model bean. A name with underscores such as <code>DYNAMIC_PRIORITY</code> matches no condition, so the primary chat model is not created, with no error. When model beans exist but the Missing beans line of the capability check names <code>UnifiedLLMOrchestrator</code>, check the spelling of the <code>mode</code> value first.
           </div>
           <ul>
-            <li><strong>The choice is made once, at startup.</strong> When a provider call fails while running, CONTEXA does not call another model instead. Transient errors such as a dropped connection, 429 or 503 are retried on the same model up to 4 times. The provider clients of the models CONTEXA builds for its own calls do not retry on their own beneath this, so a failing provider receives one request for each attempt; the chat model of your own application keeps the retries you gave it. Each retry writes a WARN log (<code>Retry #number - RequestId: ...</code>), and when all fail an ERROR log (<code>failed after 4 retries</code>) is written. What happens to a decision that never gets an answer is in <a href="../../reference/architecture/decision-engine.html#overrides">Decision Engine</a>.</li>
+            <li><strong>The choice is made once, at startup.</strong> When a provider call fails while running, CONTEXA does not call another model instead. Transient errors such as a dropped connection, 429 or 503 are retried on the same model up to 4 times. A server that cannot be reached at all (connection refused, unknown host) is not retried. The provider clients of the models CONTEXA builds for its own calls do not retry on their own beneath this, so a failing provider receives one request for each attempt; the chat model of your own application keeps the retries you gave it. Each retry writes a WARN log (<code>Retry #number - RequestId: ...</code>), and when all fail an ERROR log (<code>failed after 4 retries</code>) is written. What happens to a decision that never gets an answer is in <a href="../../reference/architecture/decision-engine.html#overrides">Decision Engine</a>.</li>
             <li>The old setting <code>contexa.llm.chat-model-priority</code> is used only when <code>priority</code> is set to an empty value.</li>
           </ul>
           <pre><code class="language-yaml"># Anthropic models only (added to your existing settings)
@@ -157,7 +157,7 @@ contexa:
           <p>A layer model name becomes a real model in this order:</p>
           <ol>
             <li><strong>Look for a model with the same name.</strong> When the name equals a name of a listed model (bean name, binding key, model name or alias), that model is used.</li>
-            <li><strong>When no model has the name, copy the primary chat model.</strong> The copy differs only in the model name. The copy works for the OpenAI chat model (<code>mutate()</code>) and for the Anthropic chat model (CONTEXA builds the copy again with the same client and default options). The Ollama chat model cannot be copied. To use such models per layer, name them with a <a href="#bindings">binding</a> (for Ollama, <a href="#ollama-layer-models">see below</a>).</li>
+            <li><strong>When no model has the name, copy the primary chat model.</strong> The copy differs only in the model name. The copy works for the OpenAI and the Anthropic chat model (CONTEXA builds the model again with the same connection settings and default options). The Ollama chat model cannot be copied. To use such models per layer, name them with a <a href="#bindings">binding</a> (for Ollama, <a href="#ollama-layer-models">see below</a>).</li>
             <li><strong>When both fail, the layer model cannot be used.</strong> Startup goes on and one ERROR line is written (below).</li>
           </ol>
           <p>For each layer model that cannot be used, one ERROR line is written at startup. Its format:</p>
@@ -182,7 +182,7 @@ contexa:
           <p>The last two settings apply to streaming calls (calls whose answer arrives in pieces) only and do not change decision time. The time limits of Layer 1 and Layer 2 and of a single model call are set in <a href="security.html">Operating Modes and Decision Tuning</a>.</p>
 
           <h2 id="bindings">Naming models (bindings)</h2>
-          <p>CONTEXA lists every chat and embedding model bean of the application by itself. An entry of the list (a binding) consists of a bean name, a provider, a model name, aliases and a primary mark. With no setting, a model can be found by its bean name, its provider (inferred from the bean class and name) and its model name (the provider's <code>spring.ai.…options.model</code>, else the bean name). <code>contexa.llm.bindings</code> corrects an entry of this list or adds aliases (more names that a layer model setting can use). When the application has one model bean, or no name needs to change, set nothing.</p>
+          <p>CONTEXA lists every chat and embedding model bean of the application by itself. An entry of the list (a binding) consists of a bean name, a provider, a model name, aliases and a primary mark. With no setting, a model can be found by its bean name, its provider (inferred from the bean class and name) and its model name (the key in the provider table above, else the bean name). <code>contexa.llm.bindings</code> corrects an entry of this list or adds aliases (more names that a layer model setting can use). When the application has one model bean, or no name needs to change, set nothing.</p>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
             <tbody>
@@ -282,7 +282,7 @@ contexa:
             <li>A self-hosted server (Ollama, or an address on this host or a private network) runs 2 calls at once and one model at a time, because CONTEXA assumes the server holds only one model in memory. A call for another model, such as an embedding while decisions run, goes in when the running calls are done. A remote provider runs 16 calls at once.</li>
             <li>Embeddings go in before waiting decision calls. A call that is in is never cut.</li>
             <li>The time limits of model calls and of vector store writes and searches count from the moment the call passes the gate. The wait at the gate is bounded by the event processing limit (<code>contexa.security.plane.agent.event-timeout-ms</code>); a call that gets no turn within it ends as <code>MODEL_SERVER_BUSY</code>. This is recorded as a defined outcome, not as a server failure. When it appears often, check whether the server can really run more requests in parallel, and if so set the concurrency in the table below to that number.</li>
-            <li>After a rate limit (429), an overload (529) or a server that is unavailable for a while (503), calls to that server pause for 2 s, then 4, 8 and 12 s while it keeps answering so, and the call is sent again when its turn comes.</li>
+            <li>After a rate limit (429), an overload (529) or a server that is unavailable for a while (503), calls to that server pause for 2 s, then 4, 8 and 12 s while it keeps answering so, and the call is sent again when its turn comes. From the release after 0.3.0, one call goes in first when a pause ends, and the other calls go in once it ends without such an answer.</li>
           </ul>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
@@ -290,7 +290,7 @@ contexa:
               <tr><td><code>contexa.llm.gate.enabled</code></td><td><code>true</code></td><td>Whether model calls pass a gate per server</td></tr>
               <tr><td><code>contexa.llm.gate.self-hosted-max-concurrent</code></td><td><code>2</code></td><td>Calls at once on a self-hosted server. Match the requests the server runs in parallel (Ollama: <code>OLLAMA_NUM_PARALLEL</code>). <code>0</code>: no limit</td></tr>
               <tr><td><code>contexa.llm.gate.remote-max-concurrent</code></td><td><code>16</code></td><td>Calls at once on a remote provider. <code>0</code>: no limit</td></tr>
-              <tr><td><code>contexa.llm.gate.first-back-off-ms</code></td><td><code>2000</code></td><td>The first pause of the server gate after a rate limit, an overload (429, 503, 529) or another failure worth retrying (502, 504, a connection error and so on). It doubles while the server keeps answering so, up to six times this</td></tr>
+              <tr><td><code>contexa.llm.gate.first-back-off-ms</code></td><td><code>2000</code></td><td>The first pause of the server gate after a rate limit, an overload (429, 503, 529) or another failure worth retrying (502, 504, a dropped connection and so on). It doubles while the server keeps answering so, up to six times this</td></tr>
               <tr><td><code>contexa.llm.gate.servers.&lt;name&gt;.base-url</code></td><td>none</td><td>The address of one server, as the provider is configured with it</td></tr>
               <tr><td><code>contexa.llm.gate.servers.&lt;name&gt;.max-concurrent</code></td><td>none</td><td>Calls at once on that server</td></tr>
               <tr><td><code>contexa.llm.gate.servers.&lt;name&gt;.one-model-at-a-time</code></td><td>none</td><td><code>false</code> for a server that keeps the chat and the embedding model loaded together. Empty: <code>true</code> for a self-hosted server</td></tr>
@@ -325,10 +325,10 @@ contexa:
           <h3 id="dimensions">How the dimension is decided</h3>
           <p>CONTEXA decides the vector dimension in the order below. The first item that has a value wins.</p>
           <ol>
-            <li>The value of <code>contexa.vectorstore.pgvector.dimensions</code>, when you set it</li>
+            <li>The value of <code>contexa.vectorstore.pgvector.dimensions</code>, when you set it. When you set only <code>spring.ai.vectorstore.pgvector.dimensions</code>, its value</li>
             <li>The value of <code>contexa.llm.embedding.dimensions</code>, when you set it</li>
             <li>The provider's dimension key: <code>spring.ai.openai.embedding.dimensions</code> for OpenAI, <code>contexa.llm.embedding.ollama.dimensions</code> (or <code>spring.ai.ollama.embedding.options.dimensions</code>) for Ollama. Spring AI 2.1.0 has no Ollama embedding dimension setting, so <code>spring.ai.ollama.embedding.options.dimensions</code> does not change the application's Ollama model; CONTEXA reads it only as the declared dimension</li>
-            <li>The model's value when CONTEXA knows the model: 1536 for OpenAI <code>text-embedding-ada-002</code> and <code>text-embedding-3-small</code>, 3072 for <code>text-embedding-3-large</code>, 1024 for Ollama <code>mxbai-embed-large</code> and <code>bge-m3</code></li>
+            <li>The model's value when CONTEXA knows the model: 1536 for OpenAI <code>text-embedding-ada-002</code> and <code>text-embedding-3-small</code>, 3072 for <code>text-embedding-3-large</code>, 1024 for Ollama <code>mxbai-embed-large</code> and <code>bge-m3</code>. From the release after 0.3.0 also 768 for Ollama <code>nomic-embed-text</code>, 384 for <code>all-minilm</code>, and 1024 for <code>snowflake-arctic-embed</code> and <code>bge-large</code>, and an Ollama model name with a tag (such as <code>:latest</code>) is known as well</li>
             <li>For an unknown model with none of the values above, startup stops. Set that model's dimension in both <code>contexa.llm.embedding.dimensions</code> and <code>contexa.vectorstore.pgvector.dimensions</code>.</li>
           </ol>
           <p>The embedding model and dimension for OpenAI:</p>
@@ -352,7 +352,7 @@ spring.ai.openai.embedding.dimensions=1024</code></pre>
 
           <h2 id="vector-store">Vector store (pgvector)</h2>
           <p>The vector store holds embedding vectors with their documents and searches for similar documents by similarity. CONTEXA builds it on the pgvector extension of PostgreSQL. Vectors are stored in the vector store bean (<code>contexaVectorStore</code>) that CONTEXA builds itself on the dedicated CONTEXA database (<code>contexaJdbcTemplate</code>). It does not use your application's <code>VectorStore</code> bean, and CONTEXA creates nothing in your application's database (dependencies in <a href="../installation-guide.html">Installation Guide</a>).</p>
-          <p>Write its settings as <code>contexa.vectorstore.pgvector.*</code>. CONTEXA's store reads only these keys; <code>spring.ai.vectorstore.pgvector.*</code> belongs to your application's own Spring AI store and does not apply to CONTEXA's.</p>
+          <p>Write its settings as <code>contexa.vectorstore.pgvector.*</code>. <code>spring.ai.vectorstore.pgvector.*</code> belongs to your application's own Spring AI store and does not apply to CONTEXA's, with one exception: <code>spring.ai.vectorstore.pgvector.dimensions</code> also decides the dimension of CONTEXA's store when <code>contexa.vectorstore.pgvector.dimensions</code> is not set (<a href="#dimensions">How the dimension is decided</a>).</p>
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
             <tbody>
@@ -397,7 +397,7 @@ contexa:
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>contexa.rag.enabled</code></td><td><code>true</code></td><td>The whole RAG auto-configuration (vector service, record retention, dimension check)</td></tr>
+              <tr><td><code>contexa.rag.enabled</code></td><td><code>true</code></td><td>The whole RAG auto-configuration (vector service, record retention, dimension check). Turning off only this setting <a href="infrastructure.html#switches">stops the start</a></td></tr>
               <tr><td><code>contexa.rag.defaults.top-k</code></td><td><code>10</code></td><td>Documents the AI pipeline's context search (<code>ContextRetriever</code>) takes</td></tr>
               <tr><td><code>contexa.rag.defaults.similarity-threshold</code></td><td><code>0.7</code></td><td>Lowest similarity of that search</td></tr>
               <tr><td><code>contexa.rag.behavior.shared-advisor-enabled</code></td><td><code>false</code></td><td>Creates an advisor bean (<code>contexaBehaviorAnalysisRagAdvisor</code>) that reads every user's behaviour documents. CONTEXA does not use it. It has no user filter, so turn it on only when the application uses it itself</td></tr>
@@ -423,7 +423,7 @@ contexa:
               <tr><td><code>contexa.security.tiered.layer1.max-output-tokens</code></td><td><code>4096</code></td><td>Most tokens of a Layer 1 answer. A reasoning model's reasoning tokens count too</td></tr>
               <tr><td><code>contexa.security.tiered.layer2.max-output-tokens</code></td><td><code>2560</code></td><td>Most tokens of a Layer 2 answer</td></tr>
               <tr><td><code>contexa.security.tiered.layer1.open-ai-reasoning-effort</code></td><td><code>low</code></td><td>Reasoning effort of an OpenAI reasoning model. Sent only to OpenAI models whose name matches <code>contexa.llm.model-capabilities.openai.max-completion-token-patterns</code></td></tr>
-              <tr><td><code>contexa.security.tiered.layer1.open-ai-verbosity</code></td><td><code>low</code></td><td>Answer length of an OpenAI reasoning model. Same models as above</td></tr>
+              <tr><td><code>contexa.security.tiered.layer1.open-ai-verbosity</code></td><td><code>low</code></td><td>Answer length of an OpenAI reasoning model. Same models as above. From the release after 0.3.0 it is not sent to o-series models (such as <code>o3</code> and <code>o4-mini</code>), which refuse it</td></tr>
               <tr><td><code>contexa.security.tiered.layer1.anthropic-thinking</code></td><td><code>PROVIDER_DEFAULT</code></td><td>Thinking of an Anthropic model. <code>PROVIDER_DEFAULT</code>: nothing sent (model and Spring AI default), <code>OFF</code>: off, <code>BUDGET</code>: on with a budget, <code>ADAPTIVE</code>: not sent by CONTEXA, so startup stops</td></tr>
               <tr><td><code>contexa.security.tiered.layer1.anthropic-thinking-budget-tokens</code></td><td>none</td><td>Thinking budget with <code>BUDGET</code> (1024 or more, required). The answer limit becomes <code>max-output-tokens</code> plus the budget</td></tr>
               <tr><td><code>contexa.security.tiered.layer1.anthropic-thinking-allowance-tokens</code></td><td><code>0</code></td><td>Tokens added to the answer limit for a model that thinks without a budget. 0: thinking and answer share <code>max-output-tokens</code></td></tr>
@@ -450,7 +450,7 @@ contexa:
           <div class="table-scroll"><table class="api-table prose-table">
             <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
             <tbody>
-              <tr><td><code>contexa.advisor.enabled</code></td><td><code>true</code></td><td>The whole advisor auto-configuration</td></tr>
+              <tr><td><code>contexa.advisor.enabled</code></td><td><code>true</code></td><td>The whole advisor auto-configuration. In an application with a chat model, turning off only this setting <a href="infrastructure.html#switches">stops the start</a></td></tr>
               <tr><td><code>contexa.advisor.security.enabled</code></td><td><code>true</code></td><td>The security advisor. It attaches user and session information to a call and logs the user and the time taken for each call</td></tr>
               <tr><td><code>contexa.advisor.security.order</code></td><td><code>50</code></td><td>Advisor order (lower runs first)</td></tr>
               <tr><td><code>contexa.advisor.security.require-authentication</code></td><td><code>false</code></td><td><code>true</code>: a call with no user ID is refused</td></tr>
@@ -471,7 +471,7 @@ contexa:
               <tr><td><code>Multiple chat runtime bindings are marked primary: ...</code> or <code>... are available but none is marked primary: ...</code></td><td><code>spring-primary</code> with more than one primary, or several models and no primary</td><td>Mark one with <code>primary: true</code></td></tr>
               <tr><td><code>Dynamic priority embedding selection is not supported ...</code></td><td>Embedding <code>mode: dynamic-priority</code> cannot be used. Vectors need a fixed provider and dimension</td><td>Change it to <code>fixed</code></td></tr>
               <tr><td><code>Embedding runtime must be fixed to exactly one provider ...</code> or <code>Embedding runtime must use exactly one fixed provider. ...</code></td><td>More than one provider in the embedding <code>priority</code></td><td>Name one</td></tr>
-              <tr><td><code>Duplicate chat runtime selector '&lt;name&gt;' is mapped by multiple bindings: ...</code> (<code>embedding</code> for embedding models)</td><td>A model name or alias belongs to two models</td><td>Make the names different</td></tr>
+              <tr><td><code>Duplicate chat runtime selector '&lt;name&gt;' is mapped by multiple bindings: ...</code> (<code>embedding</code> for embedding models)</td><td>A bean name, binding key or alias belongs to two models</td><td>Make the names different</td></tr>
               <tr><td><code>Unknown embedding model dimension. ...</code></td><td>An embedding model CONTEXA does not know, with no dimension set</td><td>Set <code>contexa.llm.embedding.dimensions</code> and <code>contexa.vectorstore.pgvector.dimensions</code> to that model's dimension</td></tr>
               <tr><td><code>Embedding dimension mismatch before vector storage starts. ...</code></td><td>The configured vector store dimension differs from the dimension the embedding settings give</td><td>Make them equal, and create the table again or embed again</td></tr>
               <tr><td><code>The embedding model's vectors do not fit the vector store. ...</code></td><td>The dimension of the vectors the model produces differs from the vector store dimension</td><td>Set the vector store dimension to the model's output, or configure the model to produce that dimension</td></tr>

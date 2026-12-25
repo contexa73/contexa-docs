@@ -52,17 +52,17 @@
 <ol>
   <li>On Windows and macOS start Docker Desktop and wait until it is ready; on Linux run <code>sudo systemctl start docker</code>.</li>
   <li>Interactive <code>init</code> offers to check again.</li>
-  <li>To avoid Docker, use a PostgreSQL with pgvector that you already have. Choose it in the question or run <code>contexa init --db-url jdbc:postgresql://host:5432/db</code> with the password in <code>CONTEXA_DB_PASSWORD</code>.</li>
+  <li>To avoid Docker, use a PostgreSQL with pgvector that you already have. Choose it in the question or run <code>contexa init --db-url jdbc:postgresql://host:5432/db</code> with the password in <code>CONTEXA_DB_PASSWORD</code>. The Ollama and Anthropic providers also need an Ollama that is already running; OpenAI needs none.</li>
 </ol>
 
 <h3 id="port-in-use">A port is already in use</h3>
 <p>A port clash needs no action. The local services start on free ports: PostgreSQL from 55432, Ollama on 11434 or from 51434, and the local mail inbox from 51025 and 58025. Services that already run on the default ports are left alone, and an Ollama already running on 11434 is used as it is.</p>
 
 <h3 id="ollama-model-missing">Ollama is not available or a model is missing (<code>OLLAMA_MISSING</code>)</h3>
-<p><strong>Cause:</strong> Ollama, which runs the AI models, is not installed, or a model it needs has not been downloaded.</p>
+<p><strong>Cause:</strong> Ollama, which runs the AI models, is not running, and Docker is not there to start it. A missing model does not raise this code: <code>contexa init</code> downloads it, and <code>contexa doctor</code> names it as <code>models missing: ...</code>.</p>
 <p><strong>Fix:</strong> choose one of these.</p>
 <ul>
-  <li>Install Ollama from <a href="https://ollama.com/download">ollama.com/download</a> (or start Docker so CONTEXA can start one), or choose OpenAI with <code>--provider openai</code>.</li>
+  <li>Install and start Ollama from <a href="https://ollama.com/download">ollama.com/download</a> (or start Docker so CONTEXA can start one), or choose OpenAI with <code>--provider openai</code>.</li>
   <li><code>contexa init</code> downloads only the models that are missing (<code>qwen3:8b</code> and <code>mxbai-embed-large</code>); when a download stops, running it again continues.</li>
   <li>A lighter chat model for a small machine: set <code>CONTEXA_OLLAMA_CHAT_MODEL</code> (for example <code>qwen2.5:3b</code>) before <code>contexa init</code>; it downloads that model and writes it into the settings.</li>
 </ul>
@@ -94,13 +94,13 @@
 <div class="table-scroll"><table class="api-table prose-table">
   <thead><tr><th>ERROR log line (start)</th><th>Cause</th><th>Fix</th></tr></thead>
   <tbody>
-    <tr><td><code>Contexa's database cannot be used (...): the application starts without Contexa, and nothing of it is active.</code></td><td>The dedicated DB cannot be reached. CONTEXA retries for about 5 seconds, once a second, and then gives up. The same line appears when the database answers but its account cannot create the <code>vector</code> extension; the text in parentheses then tells you to run <code>CREATE EXTENSION</code>.</td><td>Check that the database is running and that <code>contexa.datasource.url</code>, the account and the password are right. For an extension problem, a database administrator runs <code>CREATE EXTENSION</code> once in that database (<a href="#vector-extension">The vector extension is missing</a>). Restart the application after the fix.</td></tr>
+    <tr><td><code>Contexa's database cannot be used (...): the application starts without Contexa, and nothing of it is active.</code></td><td>The dedicated DB cannot be reached. CONTEXA retries for about 5 seconds, once a second, and then gives up. The same line appears when the database answers but its account cannot create an extension CONTEXA needs (<code>vector</code>, <code>hstore</code>, <code>uuid-ossp</code>); the text in parentheses then tells you to run <code>CREATE EXTENSION</code>.</td><td>Check that the database is running and that <code>contexa.datasource.url</code>, the account and the password are right. For an extension problem, a database administrator runs <code>CREATE EXTENSION</code> once in that database (<a href="#vector-extension">The vector extension is missing</a>). Restart the application after the fix.</td></tr>
     <tr><td><code>Contexa's Redis cannot be reached (...): the application starts without Contexa, and nothing of it is active.</code></td><td><code>contexa.infrastructure.mode</code> is <code>distributed</code> and the Redis server does not answer. CONTEXA makes this check only for a single server; for a cluster or a sentinel setup it leaves the check to the Redis client.</td><td>Check that Redis is running and that the <code>spring.data.redis.*</code> address is right. Restart the application once Redis is back.</td></tr>
     <tr><td><code>contexa.autonomous.enabled=... switches off the decision engine, which all of Contexa reads: the application starts without Contexa</code></td><td><code>contexa.autonomous.enabled</code> is not <code>true</code>. All of CONTEXA reads the decision engine, so switching it off switches off all of CONTEXA.</td><td>Remove this setting. To turn off only the decisions, set <code>contexa.security.zerotrust.mode: DISABLED</code>.</td></tr>
     <tr><td>(no log line)</td><td><code>contexa.enabled</code> is <code>false</code>. The setting means CONTEXA is not to be turned on, so nothing is logged.</td><td>To use CONTEXA, remove this setting (the default is on).</td></tr>
   </tbody>
 </table></div>
-<p>While CONTEXA is not on, an application that declares no Spring Security filter chain of its own gets Spring Boot's default security. The application's sign-in and pages behave as in an application with CONTEXA switched off.</p>
+<p>While CONTEXA is not on, the application's sign-in and pages behave as in an application with CONTEXA switched off: an application that declares no Spring Security filter chain of its own gets Spring Boot's default security. There is one exception. When the dedicated DB or Redis cannot be reached and the application has neither a chain nor users of its own, CONTEXA still puts in place the isolation chain that lets every request through, so access stays as it was before CONTEXA.</p>
 
 <h3 id="datasource-missing"><code>contexa.datasource.url must be configured for @EnableAISecurity</code></h3>
 <p>The application turned on <code>@EnableAISecurity</code>, but no dedicated CONTEXA database address is set, so the startup stops.</p>
@@ -181,6 +181,21 @@
 <p><strong>Check first:</strong> take a thread dump of the hanging process and look for the two frames above. If your own code looks beans up on its own threads (an <code>ObjectProvider</code>, <code>getBean</code>) while the application shuts down, those lookups take part in the same problem.</p>
 <p><strong>Fix:</strong> look the beans up once, when the application has started, instead of at each use on background threads, and stop background work before the application context closes. A Spring Framework release that fixes the issue removes the cause.</p>
 
+<h3 id="windows-virtual-threads">The process ends without a log line on Windows (Java 21 to 23)</h3>
+<p>The application runs and then ends in the middle of its work, for example after repeated sign-ins. It leaves no log line and no error file, and the exit code is <code>0xC0000005</code>.</p>
+<p><strong>Cause:</strong> Java 21, 22 and 23 on Windows have a defect that can end the process when a virtual thread goes on after a wait (<a href="https://bugs.openjdk.org/browse/JDK-8335362">JDK-8335362</a>, fixed in Java 24). CONTEXA 0.3.0 turns virtual threads on by itself on Java 21 or later. From the release after 0.3.0 CONTEXA does not turn them on, and when the application does so on such a Java version, the startup log shows a WARN line that starts with <code>[Contexa] spring.threads.virtual.enabled is true on Java</code>.</p>
+<p><strong>Fix:</strong> set <code>spring.threads.virtual.enabled: false</code>, or run on Java 24 or later, or on Linux (<a href="configuration/security.html#virtual-threads">Virtual threads</a>).</p>
+
+<h3 id="mfa-config-mapping"><code>Ambiguous mapping</code> for <code>GET /api/mfa/config</code> (0.3.0)</h3>
+<p>The startup stops with Spring MVC's <code>Ambiguous mapping</code> error, which names a controller method of your application and CONTEXA's <code>MfaConfigController</code>.</p>
+<p><strong>Cause:</strong> CONTEXA 0.3.0 answers <code>GET /api/mfa/config</code> itself, and your application maps the same address. From the release after 0.3.0 CONTEXA's address is <code>/contexa/api/mfa/config</code>, and the application answers at the former address itself.</p>
+<p><strong>Fix:</strong> with 0.3.0, give your application's method another address.</p>
+
+<h3 id="host-pool-exhausted">The application's database connections run out while decisions are awaited</h3>
+<p>Requests to synchronous protected methods wait, and other requests of the application then fail because its connection pool has no free connection. From the release after 0.3.0 the startup log warns of this with <code>[Contexa] Host JPA detected with spring.jpa.open-in-view=true (OSIV enabled). ...</code>.</p>
+<p><strong>Cause:</strong> with <code>spring.jpa.open-in-view</code> (Spring Boot's default is <code>true</code>) or inside a transaction, a request can hold a database connection of the application while it waits for the AI model: a <code>@Protectable(sync = true)</code> method, or an agent request decided before it runs.</p>
+<p><strong>Fix:</strong> set <code>spring.jpa.open-in-view: false</code>, or put <code>@Protectable</code> on a method outside the transaction.</p>
+
 <h3 id="standalone-warning">The <code>contexa.infrastructure.mode is standalone</code> warning</h3>
 <p>The startup log shows one or two WARN lines with this text. They are not a configuration error; they are expected in the default infrastructure mode (<code>standalone</code>).</p>
 <p><strong>Cause:</strong> in <code>standalone</code> CONTEXA keeps its state in the memory of the application. There are two warnings.</p>
@@ -213,7 +228,7 @@
 <p><strong>Check first:</strong> look for the <code>Using generated security password</code> line in the startup log. If the line is there, the user exists: sign in with the password on that line. The password changes at every start. If the line is missing, one of the causes below applies.</p>
 <p><strong>Cause:</strong> where CONTEXA does not provide the sign-in, the starter names the user <code>user</code> for Spring Boot, so the default user and its log line stay as they were. CONTEXA's password encoder is kept apart from the application's authentication and has no effect on it. If the user is missing, one of these applies: CONTEXA provides the sign-in; the application has <code>spring.security.oauth2.*</code> or <code>spring.security.saml2.*</code> settings or SAML classes, in which case Spring Boot alone creates no such user either; or the application named the user differently with <code>spring.security.user.name</code>.</p>
 <p><strong>Fix:</strong> set <code>spring.security.user.name: user</code> and <code>spring.security.user.password: "{noop}your-password"</code>. The <code>{noop}</code> in front of the password is Spring Security's notation for a password that is not encrypted, so use it in development only.</p>
-          <p>When the application keeps its own sign-in and has no users, OAuth2 or <code>spring.security.user.*</code> of its own, <code>contexa init</code> does this for you: it makes the password once, keeps it in <code>~/.contexa/credentials.properties</code> outside the project and shows it at the end. Under <code>FULL</code> + <code>CONTEXA_OWNED</code> (a <code>FULL</code> that sets no ownership), where CONTEXA provides the sign-in, sign in with a CONTEXA account instead of the default user (<a href="#admin-account">The admin-console account and its password</a>).</p>
+          <p>When the application keeps its own sign-in with a <code>SecurityFilterChain</code> of its own and has no users, OAuth2, SAML or <code>spring.security.user.*</code>, <code>contexa init</code> does this for you: it makes the password once, keeps it in <code>~/.contexa/credentials.properties</code> outside the project and shows it at the end. Under <code>FULL</code> + <code>CONTEXA_OWNED</code> (a <code>FULL</code> that sets no ownership), where CONTEXA provides the sign-in, sign in with a CONTEXA account instead of the default user (<a href="#admin-account">The admin-console account and its password</a>).</p>
 
 <h3 id="admin-account">The admin-console account and its password</h3>
 <p>You cannot sign in to the admin console (<code>/contexa/admin/login</code>), or you do not know the account and password. The console account is separate from your application's users, so an application account cannot enter it.</p>
@@ -229,8 +244,8 @@
 <ul>
   <li><code>[IamSeedData] Administrator 'admin' created</code> (INFO): the account was created.</li>
   <li><code>[IamSeedData] A user named ... exists; the administrator from ... is not created</code> (INFO): a user with the same name or e-mail already exists, so nothing was created. The existing account is not changed.</li>
-  <li><code>[IamSeedData] The administrators group ... is missing, so ... is given the role ... itself</code> (INFO; <code>is switched off or gives no ROLE_ADMIN</code> for a group that is off or has lost the role): the group cannot make the account an administrator, so the account was given the role directly. It can sign in to the admin console.</li>
-  <li><code>[IamSeedData] The account ... is created from ..., but it is no administrator</code> (WARN): no role that is switched on gives <code>ROLE_ADMIN</code>. Check <code>enabled</code> of the role <code>ROLE_ADMIN</code> in the table <code>ctxa_role</code>.</li>
+  <li><code>[IamSeedData] The administrators group ... is missing, so ... is given the role ... itself</code> (INFO; <code>is switched off or gives no ROLE_ADMIN</code> for a group that is off or has lost the role): the group cannot make the account an administrator, so the account was given the role directly. It can sign in to the admin console. This comes with the release after 0.3.0. In 0.3.0 the account gets no role when the group is missing, and the log says <code>[IamSeedData] Administrator ... created from ..., but the administrators group ... is missing; assign a group in the admin console</code> (WARN).</li>
+  <li><code>[IamSeedData] The account ... is created from ..., but it is no administrator</code> (WARN, from the release after 0.3.0): no role that is switched on gives <code>ROLE_ADMIN</code>. Check <code>enabled</code> of the role <code>ROLE_ADMIN</code> in the table <code>ctxa_role</code>.</li>
   <li>No line at all: <code>contexa.iam.seed.admin.password</code> is empty so no account was requested, or CONTEXA is not on, or <code>contexa.iam.seed.enabled</code> is <code>false</code>.</li>
 </ul>
 <p><strong>Fix:</strong> a password changed in the admin console stays, because an existing account is never created again. If there is no account, start the application as the same user on the same computer, because <code>contexa init</code> keeps the password in a file in that user's home folder. When CONTEXA provides the sign-in, the one-time code of the second step arrives in the local inbox <code>contexa init</code> named.</p>
@@ -265,8 +280,8 @@
   <tbody>
     <tr><td><code>llm-runtime</code></td><td>Chat model (<code>ChatModel</code>)</td><td>Add a Spring AI chat provider starter and set its key or address (<code>spring.ai.*</code>; for Ollama, <code>contexa.llm.chat.ollama.base-url</code> also works).</td></tr>
     <tr><td><code>embedding-runtime</code></td><td>Embedding model (<code>EmbeddingModel</code>)</td><td>Set up OpenAI or Ollama embeddings.</td></tr>
-    <tr><td><code>rag-vector</code></td><td>Vector store (<code>VectorStore</code>)</td><td>Add <code>org.springframework.ai:spring-ai-starter-vector-store-pgvector</code> and check the database connection and the <code>vector</code> extension.</td></tr>
-    <tr><td><code>security-learning</code></td><td>Learning parts after decisions</td><td>When the log says <code>Resolve rag-vector first</code>, fix <code>rag-vector</code> first (they need the vector store).</td></tr>
+    <tr><td><code>rag-vector</code></td><td>Vector store (<code>VectorStore</code>)</td><td>Check the embedding model, the database connection and the <code>vector</code> extension. In 0.3.0 also add <code>org.springframework.ai:spring-ai-starter-vector-store-pgvector</code>; from the release after 0.3.0 the CONTEXA starter brings the vector store.</td></tr>
+    <tr><td><code>security-learning</code></td><td>Learning parts after decisions</td><td>When the log says <code>Resolve `rag-vector` first</code>, fix <code>rag-vector</code> first (they need the vector store).</td></tr>
     <tr><td><code>autonomous-decision</code></td><td>The decision strategy or the decision record store</td><td>Provide a chat model and a vector store. Without them no decision strategy is created and every protected request stays pending analysis (<code>PENDING_ANALYSIS</code>). To run without decisions, set <code>contexa.security.zerotrust.mode: DISABLED</code> (<code>contexa.autonomous.enabled: false</code> turns off all of CONTEXA, not only the decisions).</td></tr>
   </tbody>
 </table></div>
@@ -285,17 +300,19 @@
 <p>The pgvector <code>vector</code> extension is missing in the CONTEXA database, or its account cannot create it, so the vector store is not created or CONTEXA does not turn on.</p>
 <p><strong>Cause:</strong> CONTEXA's vector table is created in the CONTEXA database, not in your application's default database, and that database needs the <code>vector</code> extension. When the vector store creates its table (<code>contexa.vectorstore.pgvector.initialize-schema</code>, default <code>true</code>), it also needs the <code>hstore</code> and <code>uuid-ossp</code> extensions. Early in the startup CONTEXA checks the account's privileges by creating these extensions and then undoing it. Without the privilege, an application that keeps its sign-in starts <a href="#started-without-contexa">without CONTEXA</a>, and otherwise the startup stops.</p>
 <p><strong>Check first:</strong> in the <code>Contexa's database cannot be used (...)</code> line of the startup log, look in the parentheses for a <code>CREATE EXTENSION</code> hint.</p>
-<p><strong>Fix:</strong> use an image with pgvector (for example <code>pgvector/pgvector:pg16</code>), or on an existing database run this once in the CONTEXA database with an account that has the privilege.</p>
-<pre><code class="language-sql">CREATE EXTENSION IF NOT EXISTS vector;</code></pre>
+<p><strong>Fix:</strong> use an image with pgvector (for example <code>pgvector/pgvector:pg16</code>), or on an existing database run this once in the CONTEXA database with an account that has the privilege. The last two are not needed when <code>contexa.vectorstore.pgvector.initialize-schema</code> is <code>false</code>.</p>
+<pre><code class="language-sql">CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS hstore;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";</code></pre>
 
 <h3 id="decisions-pending">No decisions come out</h3>
 <p>The application starts and sign-in works, but calling a protected method creates no decision, or requests stay pending analysis. Check these items from the top.</p>
 <ol>
-  <li><strong>Operating mode:</strong> in the <code>[Contexa] mode=</code> startup line, read the <code>enforcement</code> value. With <code>DISABLED</code> or <code>OBSERVE</code>, <code>@Protectable</code> calls are not analyzed. A mode saved in the admin console wins over YAML, so check <code>/contexa/admin/system-settings</code> (startup log <code>System runtime settings applied to AI decision mode: ...</code>). What each mode means is in <a href="shadow-mode.html#overview">Start Safely in Shadow Mode</a>.</li>
+  <li><strong>Operating mode:</strong> in the <code>[Contexa] mode=</code> startup line, read the <code>enforcement</code> value. With <code>DISABLED</code>, <code>@Protectable</code> calls are not analyzed. <code>OBSERVE</code> is read as <code>DISABLED</code>, and a WARN line at start-up says so. A mode saved in the admin console wins over YAML, so check <code>/contexa/admin/system-settings</code> (startup log <code>System runtime settings applied to AI decision mode: ...</code>). What each mode means is in <a href="shadow-mode.html#overview">Start Safely in Shadow Mode</a>.</li>
   <li><strong>Parts:</strong> without a chat model and a vector store, requests stay pending analysis (<a href="#capability-missing">above</a>).</li>
   <li><strong>What is protected:</strong> what gets analyzed is <code>@Protectable</code> method calls. A sign-in is not analyzed, and the first protected method a user calls after signing in gets that user's first decision. In the <code>SHADOW</code> and <code>ENFORCE</code> modes (<code>ENFORCE</code> is the default), calls without sign-in (anonymous) are refused before analysis; under <code>DISABLED</code> and <code>OBSERVE</code> they are not refused and go on as the application made them.</li>
   <li><strong>Decisions apply from the next request:</strong> the default asynchronous methods are decided after the response, so the decision applies to the next call.</li>
-  <li><strong>A synchronous call takes long:</strong> when a call is analyzed synchronously with <code>sync = true</code>, the request waits for the decision for up to 40 seconds (<code>contexa.security.zerotrust.agent.flight.wait</code>). Past that time the request is refused and the analysis goes on. If your model is slower than that, raise this value.</li>
+  <li><strong>A synchronous call takes long:</strong> when a call is analyzed synchronously with <code>sync = true</code>, the request waits for the decision for up to 40 seconds (<code>contexa.security.zerotrust.agent.flight.wait</code>). Past that time the request is refused and the analysis goes on: a person's request gets step-up authentication for that request only, and an agent's request gets <code>429 ZERO_TRUST_ANALYSIS_BUSY</code>. If your model is slower than that, raise this value.</li>
 </ol>
 <p>You can read the decisions that were made in the admin console under Zero Trust, Decision records (<a href="shadow-mode.html#where-to-look">Where to look at the results</a>).</p>
 
