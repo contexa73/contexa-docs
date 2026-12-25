@@ -1,198 +1,165 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">AI Security Expressions</span>
-          </nav>
+<h1>AI Security Expressions</h1>
+<p class="lead">These expressions look up, in a policy condition, the latest AI decision stored for the user and the delegation information of an AI agent. Use them in the conditions of URL policies and <code>@Protectable</code> method policies.</p>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-warning">contexa-iam</span>
-              <span class="badge badge-secondary">Authorization</span>
-            </div>
-            <h1>AI Security Expressions: Decision and Agent Conditions</h1>
-            <p class="lead">Expressions that read, in a policy condition, the latest Zero Trust decision CONTEXA stored (<code>#ai.isAllowed()</code> and others) and the facts of agents and delegation (<code>isDelegatedAgent()</code> and others). Where you can use them depends on the security mode.</p>
-          </div>
+<h2 id="recipes">Conditions by purpose</h2>
+<p>First decide whether a request without a decision is denied or passes. The first request of a user, and a request after the decision has expired, have no decision.</p>
+<table>
+<thead><tr><th>Task</th><th>Expression</th><th>Without a decision</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td>Pass only if the AI decision is allow (strict)</td><td><code>#ai.isAllowed()</code></td><td>Denied</td><td>Suitable for actions that cannot be undone. <code>ALLOW</code> expires after 15 minutes.</td></tr>
+<tr><td>Deny only blocked users (lenient)</td><td><code>!#ai.isBlocked()</code></td><td>Passes</td><td>Suitable for screens where the first request must not be denied. <code>CHALLENGE</code> and <code>ESCALATE</code> also pass.</td></tr>
+<tr><td>Treat a request without a decision as block</td><td><code>#ai.hasActionOrDefault('BLOCK', 'ALLOW')</code></td><td>Denied</td><td>True only for <code>ALLOW</code>.</td></tr>
+<tr><td>Treat a request without a decision as allow</td><td><code>#ai.hasActionOrDefault('ALLOW', 'ALLOW')</code></td><td>Passes</td><td>Denies if a decision other than <code>ALLOW</code> is stored.</td></tr>
+<tr><td>Check both the role and the AI decision</td><td><code>hasRole('ADMIN') and #ai.isAllowed()</code></td><td>Denied</td><td>URL policies join conditions with <code>or</code>, so write <code>and</code> inside one condition.</td></tr>
+<tr><td>Check both business hours and the AI decision</td><td><code>T(java.time.LocalTime).now().getHour() &lt; 18 and !#ai.isBlocked()</code></td><td>Passes</td><td><code>T(...)</code> can be used only with certain <code>java.time</code> types.</td></tr>
+<tr><td>Allow only read operations of delegated agents</td><td><code>isDelegatedAgent() and delegationAllowsOperation('READ')</code></td><td>Not relevant</td><td>Decided by the delegation information of the request (<a href="#agent-expressions">Agent expressions</a>).</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b><code>hasActionIn('ALLOW', 'CHALLENGE')</code> does not require step-up</b><p>It is also true while the decision is <code>CHALLENGE</code>, so a request without completed step-up passes. To require step-up, leave <code>CHALLENGE</code> out of the list.</p></div>
+<div class="note warn" id="shadow-mode"><b>In shadow mode, a policy that needs <code>#ai.isAllowed()</code> denies requests</b><p>Decisions made in shadow mode (<code>SHADOW</code>) are stored separately and cannot be read with <code>#ai</code>. Policies, however, apply in every operating mode. Until you switch to enforce mode (<code>ENFORCE</code>), use a condition that passes without a decision, such as <code>!#ai.isBlocked()</code>. The same applies when analysis is disabled (<code>DISABLED</code>).</p><p>Decisions stored earlier in enforce mode can still be read in shadow mode until they expire.</p></div>
 
-          <div class="callout callout-warning">
-            <strong><code>#ai</code> cannot be used in the application's <code>@PreAuthorize</code>.</strong> CONTEXA does not turn Spring method security on for the whole application and does not register the expression handler that carries <code>#ai</code> in it. Even under FULL, the application's <code>@PreAuthorize</code> and <code>@PostAuthorize</code> are evaluated by Spring Security's default handler (CONTEXA's handler is used only for CONTEXA's own classes). Use <code>#ai</code> in the conditions of CONTEXA policies: <code>@Protectable</code> method policies and URL policies (on your application's paths CONTEXA applies the URL policies behind your chain, in either mode).
-          </div>
+<h2 id="where">Where expressions can be used</h2>
+<p>The expressions can be used only in the conditions of CONTEXA policies. They cannot be used in <code>@PreAuthorize</code> and <code>@PostAuthorize</code> of the application, neither with <code>SANDBOX</code> (the application handles sign-in) nor with <code>FULL</code> (CONTEXA handles sign-in).</p>
+<table>
+<thead><tr><th>Location</th><th><code>SANDBOX</code> (default)</th><th><code>FULL</code></th></tr></thead>
+<tbody>
+<tr><td>Conditions of <code>@Protectable</code> method policies</td><td>Available</td><td>Available</td></tr>
+<tr><td>Conditions of URL policies</td><td>Available. CONTEXA evaluates them after the application's chain.</td><td>Available. The CONTEXA chain evaluates them.</td></tr>
+<tr><td>Spring method security of the application, such as <code>@PreAuthorize</code> and <code>@PostAuthorize</code></td><td>Not available</td><td>Not available</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>If the URL policy manager is connected directly to the application's chain</b><p>That evaluation runs before the authentication bridge, so there is no delegation information yet. Agent expressions return the same result as for a user's request, and <code>#ai</code> looks up the decision of the user, not of the delegated agent (<a href="dynamic-authorization.html#enable">How policies are applied</a>).</p></div>
+<details class="more"><summary>Relation to the security mode and authentication ownership<small>Handler of Spring method security, agent request gate</small></summary><div>
+<ul>
+<li><strong>Spring method security:</strong> CONTEXA does not enable method security for the whole application and does not register the expression handler that provides <code>#ai</code> in it. Even with <code>FULL</code>, the default handler of Spring Security evaluates the expressions of the application. The CONTEXA handler is used only for CONTEXA's own classes.</li>
+<li><strong>Authentication ownership (<code>contexa.bridge.ownership</code>):</strong> a setting separate from the security mode (<code>mode</code> of <code>@EnableAISecurity</code>). It does not change where expressions can be used (<a href="xacml.html#when-active">Conditions of use by security mode</a>).</li>
+<li><strong><code>agentRequestConfirmed()</code>, <code>agentCallsInLastMinuteAtMost(n)</code>:</strong> they use the values recorded by the agent request gate and behave the same in both security modes. With <code>SANDBOX</code>, the gate runs after the application's chain (<a href="../agent/controls.html#ownership">Behavior by mode</a>).</li>
+</ul>
+</div></details>
 
-          <div class="callout callout-info">
-            <strong>Terms on this page.</strong> <strong><code>#ai</code></strong> is the name of the expressions with which a policy condition reads the AI decision, and a <strong>decision</strong> is the per-user result the decision engine stored (<code>ALLOW</code>, <code>CHALLENGE</code>, <code>ESCALATE</code>, <code>BLOCK</code>, <code>PENDING_ANALYSIS</code>). The <strong>decision store</strong> is where those results are kept. The <strong>context fingerprint</strong> is a value that joins the session ID, the client IP and the User-Agent, and it tells in which environment an ALLOW was given. A <strong>delegated agent</strong> is an AI agent to which a person handed work, and the <strong>delegation stamp</strong> is the delegation information the authentication bridge read from the request. The <strong>accountable person</strong> is the person who confirms the requests of an agent. Terms such as policy, condition and effect are explained in <a href="xacml.html">Authorization Overview</a>.
-          </div>
+<h2 id="how-it-reads">Storing and looking up decisions</h2>
+<p>An <code>#ai</code> expression does not call the AI model. It looks up <strong>the latest decision of the user</strong>, which was stored after the analysis of earlier requests.</p>
+<figure class="dia">
+<figcaption><strong>Time of storing and time of lookup</strong>The condition of this request uses the decision of an earlier request.</figcaption>
+<ol class="flow row">
+<li class="request"><b>Earlier request</b><span>Response sent</span></li>
+<li class="model"><b>Asynchronous analysis</b><span>Decision by the AI model</span></li>
+<li class="store"><b>Decision store</b><span>Stored per user</span></li>
+<li class="contexa"><b>Condition of this request</b><span>Lookup with <code>#ai</code></span></li>
+</ol>
+</figure>
+<ul>
+<li><strong>Without a decision:</strong> the result is <code>PENDING_ANALYSIS</code> if there has been no analysis yet, the decision has expired, or there is no sign-in information.</li>
+<li><strong>Scope of <code>ALLOW</code>:</strong> it is <code>ALLOW</code> only for requests from the session, client IP and <code>User-Agent</code> for which it was made. Requests from another environment are <code>PENDING_ANALYSIS</code>. The other decisions apply to every request of the user.</li>
+<li><strong>Delegated agents:</strong> the agent's own decision is looked up. If the delegator is <code>BLOCK</code>, the agent is <code>BLOCK</code> as well (<a href="../agent/overview.html#decision-key">Decision key and decision facts</a>).</li>
+<li><strong>When a change takes effect:</strong> at once in URL policies, and within 5 seconds in method policies.</li>
+</ul>
+<details class="more" id="lookup"><summary>Lookup order and details of the store<small>Storage key, local cache, memory and Redis, immediate-decision methods</small></summary><div>
+<ul>
+<li><strong>Storage key:</strong> the user ID, or <code>&lt;user&gt;::agent::&lt;agent&gt;</code> for a delegated agent.</li>
+<li><strong>URL policies:</strong> the decision store is read directly at every evaluation.</li>
+<li><strong>Method policies:</strong> the lookup order is as follows.
+<ol>
+<li>The decision that the CONTEXA chain stored in the request when it loaded the sign-in information. It is not used for requests of delegated agents.</li>
+<li>A local cache that keeps up to 10,000 entries for 5 seconds. The key consists of the storage key and the context hash (session ID, client IP and <code>User-Agent</code> combined). A result without a decision is not cached.</li>
+<li>The decision store</li>
+</ol></li>
+<li><strong>Immediate-decision methods (<code>sync = true</code>):</strong> the condition of a method policy is evaluated before the new decision, so it uses the decision stored until then (<a href="protectable.html#flow">Conditions of each check</a>).</li>
+<li><strong>Location of the decision store:</strong> memory in standalone mode (<code>contexa.infrastructure.mode: standalone</code>, the default) and Redis in distributed mode (<code>distributed</code>).</li>
+<li><strong>Limit of the memory store:</strong> <code>contexa.security.zerotrust.standalone.max-decision-users</code> sets the maximum number of users. With 0, it is calculated from the heap size. Beyond the limit, the users with the oldest decisions are removed first. Users in a restricted state are never removed.</li>
+</ul>
+</div></details>
 
-          <h2 id="where">Where they can be used</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Where</th><th>FULL</th><th>SANDBOX (default)</th></tr></thead>
-            <tbody>
-              <tr><td>Conditions of <code>@Protectable</code> method policies</td><td>Yes</td><td>Yes</td></tr>
-              <tr><td>Conditions of URL policies</td><td>Yes (the CONTEXA chain connects URL policies)</td><td>Yes (CONTEXA applies the named URL policies behind your chain, after the authentication bridge, so they see the delegation stamp). If you connect the manager to your chain yourself (optional), that evaluation runs before the bridge: there is no delegation stamp yet, so agent expressions answer as for a person's request and <code>#ai</code> reads the person's decision, not the delegated agent's (<a href="dynamic-authorization.html#enable">Enabling URL access policies</a>)</td></tr>
-              <tr><td><code>@PreAuthorize</code>, <code>@PostAuthorize</code> and other Spring method security</td><td>No. Your method security uses Spring Security's default handler; CONTEXA's handler is not exposed to the application</td><td>No. The handler your method security uses has no <code>#ai</code></td></tr>
-              <tr><td><code>agentRequestConfirmed()</code></td><td>True for a request the accountable person confirmed</td><td>The same: true for a request the accountable person confirmed (the agent request gate runs after the application's chain)</td></tr>
-              <tr><td><code>agentCallsInLastMinuteAtMost(n)</code></td><td>Compared with the calls the gate counted</td><td>The same</td></tr>
-            </tbody>
-          </table></div>
-          <p>The two columns are the security mode (the <code>mode</code> of <code>@EnableAISecurity</code>, <code>SANDBOX</code> by default). The authentication ownership (<code>contexa.bridge.ownership</code>) is a separate setting: it settles which of two components of the same kind serves your application when your application brings its own and CONTEXA has one too. It turns no feature off, all four combinations are allowed, and left unset it follows the mode (<code>SANDBOX</code> → <code>HOST_OWNED</code>, <code>FULL</code> → <code>CONTEXA_OWNED</code>). The agent request gate is described in <a href="../agent/controls.html#ownership">Stop, Confirm, Limit</a>.</p>
-
-          <h2 id="how-it-reads">When a decision is made and when it is read</h2>
-          <p>An <code>#ai</code> expression does not run an AI analysis on the spot. It reads <strong>the latest decision of that user</strong>, made by analysing earlier requests after their responses and stored.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>Writing and reading</strong>Decisions are stored per user, and this request's condition reads the stored value.</figcaption>
-            <div class="dg-lanes">
-              <section class="dg-lane"><h4 class="dg-lane-title">Earlier request<span class="dg-lane-sub">After the response</span></h4>
-                <ol class="dg-flow">
-                  <li class="dg-node dg-request"><span class="dg-node-title">Request or protected method call</span></li>
-                  <li class="dg-node dg-model"><span class="dg-node-title">AI model analysis</span></li>
-                  <li class="dg-node dg-contexa"><span class="dg-node-title">Decision stored</span><span class="dg-node-desc">Each decision has a lifetime</span></li>
-                </ol>
-              </section>
-              <div class="dg-bridge">
-                <span class="dg-bridge-arrow">← Decision written</span>
-                <div class="dg-node dg-store"><span class="dg-node-title">Decision store</span><span class="dg-node-desc">Per user; a delegated agent has its own key</span></div>
-                <span class="dg-bridge-arrow">Decision read →</span>
-              </div>
-              <section class="dg-lane"><h4 class="dg-lane-title">This request<span class="dg-lane-sub">During policy evaluation</span></h4>
-                <ol class="dg-flow">
-                  <li class="dg-node dg-request"><span class="dg-node-title">Condition evaluated</span></li>
-                  <li class="dg-node dg-contexa"><span class="dg-node-title"><code>#ai.isAllowed()</code> reads the stored value</span></li>
-                  <li class="dg-node dg-host"><span class="dg-node-title">Allow or deny</span></li>
-                </ol>
-              </section>
-            </div>
-          </figure>
-          <ul>
-            <li><strong>Decision key:</strong> the user ID. A delegated agent acting for a person reads the decision under its own key (<code>&lt;user&gt;::agent::&lt;agent&gt;</code>), and reads BLOCK when its delegator is blocked (<a href="../agent/overview.html#decision-key">Decisions under the agent's own key</a>).</li>
-            <li><strong>No decision:</strong> not analysed yet, past its lifetime, or no authentication: it reads as <code>PENDING_ANALYSIS</code>.</li>
-            <li><strong>ALLOW is bound to its context:</strong> an ALLOW reads as ALLOW only in the session, client IP and User-Agent (the context fingerprint) it was made for, and as pending analysis elsewhere. BLOCK, CHALLENGE and ESCALATE apply to every request of the user.</li>
-            <li><strong>Even for sync methods</strong>, a method policy's condition is evaluated before the call's own decision, so it reads the decision stored until then (<a href="protectable.html#flow">The order in which one call is handled</a>).</li>
-            <li>No numeric risk score is exposed to expressions; only the five decisions are read.</li>
-          </ul>
-
-          <h2 id="decisions">The five decisions</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Decision</th><th>Meaning</th><th>Lifetime</th><th>Expression that is true</th></tr></thead>
-            <tbody>
-              <tr><td><code>ALLOW</code></td><td>Allowed</td><td>15 minutes</td><td><code>isAllowed()</code></td></tr>
-              <tr><td><code>CHALLENGE</code></td><td>Step-up authentication (MFA) needed</td><td>30 minutes</td><td><code>needsChallenge()</code></td></tr>
-              <tr><td><code>ESCALATE</code></td><td>Held for review (analysis not finished)</td><td>5 minutes; while unresolved it keeps reading as ESCALATE</td><td><code>needsEscalation()</code></td></tr>
-              <tr><td><code>BLOCK</code></td><td>Blocked</td><td>Until released</td><td><code>isBlocked()</code></td></tr>
-              <tr><td><code>PENDING_ANALYSIS</code></td><td>No decision (pending analysis)</td><td>-</td><td><code>isPendingAnalysis()</code></td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>The request-time filters (in either mode, whatever the ownership) promote an unresolved ESCALATE to BLOCK (<a href="../identity/zero-trust-filters.html">Request-time enforcement</a>).</li>
-            <li>The step-up of CHALLENGE is MFA: CONTEXA's MFA under FULL, CONTEXA's verification-only step-up <code>/contexa/step-up</code> under SANDBOX (passkey, one-time code by mail, or the application's own re-authentication). There is no other check such as a CAPTCHA.</li>
-            <li>Expressions that take a decision name as text (<code>hasAction</code> and others) ignore case and also accept the shorthands <code>A</code>, <code>B</code>, <code>C</code> and <code>E</code>. Unknown text is read as ESCALATE, so watch for typos.</li>
-          </ul>
-
-          <h2 id="expressions">Expression list</h2>
-          <h3 id="decision-expressions">Decision expressions</h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Expression</th><th>True when</th></tr></thead>
-            <tbody>
-              <tr><td><code>isAllowed()</code></td><td>ALLOW</td></tr>
-              <tr><td><code>isBlocked()</code></td><td>BLOCK</td></tr>
-              <tr><td><code>needsChallenge()</code></td><td>CHALLENGE</td></tr>
-              <tr><td><code>needsEscalation()</code></td><td>ESCALATE</td></tr>
-              <tr><td><code>isPendingAnalysis()</code></td><td>No decision, expired, or no authentication</td></tr>
-              <tr><td><code>hasAction('BLOCK')</code></td><td>That decision</td></tr>
-              <tr><td><code>hasActionIn('ALLOW', 'ESCALATE')</code></td><td>One of the list</td></tr>
-              <tr><td><code>hasActionOrDefault('BLOCK', 'ALLOW')</code></td><td>With no decision the first argument is taken as the decision; true when that decision is in the rest of the list</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>The <code>#ai.</code> prefix may be dropped (<code>isAllowed()</code> = <code>#ai.isAllowed()</code>).</li>
-            <li>Expressions in URL policies read the CHALLENGE of an agent request the accountable person confirmed as ALLOW. Expressions in method policies do not do this and read it as CHALLENGE.</li>
-          </ul>
-          <h3 id="agent-expressions">Agent expressions</h3>
-          <p>Apart from the model's decision, URL and method policies can check a delegation deterministically. These expressions read the request's delegation stamp (made by the authentication bridge from the token, session, ...), not the delegation record.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Expression</th><th>Meaning</th></tr></thead>
-            <tbody>
-              <tr><td><code>isAgent()</code> / <code>isDelegatedAgent()</code> / <code>isAutonomousAgent()</code></td><td>Whether an agent makes the request / a delegated agent / an autonomous agent</td></tr>
-              <tr><td><code>agentId</code> / <code>isAgentIn('a', 'b')</code></td><td>The requesting agent's ID / whether it is one of these</td></tr>
-              <tr><td><code>delegatorId</code></td><td>The delegator (for a delegated agent)</td></tr>
-              <tr><td><code>delegationChainDepth</code> / <code>delegationChainDepthAtMost(n)</code></td><td>The delegation chain depth (0 for a person or an autonomous agent, 1 for a direct delegation) / whether it is at most n</td></tr>
-              <tr><td><code>delegationAllowsOperation('READ')</code></td><td>Whether the delegation allows the operation (case ignored)</td></tr>
-              <tr><td><code>delegationAllowsResource('/api/reports/1')</code></td><td>Whether the delegation allows the target (a listed item ending in <code>*</code> covers every target starting with what precedes it)</td></tr>
-              <tr><td><code>delegationRequiresApproval()</code></td><td>Whether the delegation requires the delegator's approval</td></tr>
-              <tr><td><code>agentRequestConfirmed()</code></td><td>Whether the accountable person confirmed this very request (<code>true</code> only for an agent's request). The confirmation mark is attached by the agent request gate, which runs in either mode (whatever the ownership)</td></tr>
-              <tr><td><code>agentCallsInLastMinuteAtMost(n)</code></td><td>Whether this delegation made at most n requests in the last minute, this one included; <code>true</code> for a person and when nothing counted them</td></tr>
-            </tbody>
-          </table></div>
-          <pre><code class="language-text">isDelegatedAgent() and delegationAllowsOperation('READ') and delegationChainDepthAtMost(1)
+<h2 id="expressions">List of expressions</h2>
+<h3 id="decisions">Expressions for each decision</h3>
+<p>There are five decisions, and each corresponds to one expression. Expressions do not provide a numeric risk score.</p>
+<table>
+<thead><tr><th>Expression</th><th>True for</th><th>Meaning</th><th>Validity</th></tr></thead>
+<tbody>
+<tr><td><code>#ai.isAllowed()</code></td><td><span class="st allow">Allow</span><br><code>ALLOW</code></td><td>The request is allowed</td><td>15 minutes</td></tr>
+<tr><td><code>#ai.needsChallenge()</code></td><td><span class="st challenge">Step-up</span><br><code>CHALLENGE</code></td><td>Step-up authentication (MFA) is required</td><td>30 minutes</td></tr>
+<tr><td><code>#ai.needsEscalation()</code></td><td><span class="st escalate">Hold for review</span><br><code>ESCALATE</code></td><td>The analysis is not complete, and the request is held for review</td><td>5 minutes. <strong>Not stored with the default settings</strong></td></tr>
+<tr><td><code>#ai.isBlocked()</code></td><td><span class="st block">Block</span><br><code>BLOCK</code></td><td>Access is blocked</td><td>Until released</td></tr>
+<tr><td><code>#ai.isPendingAnalysis()</code></td><td><span class="st pending">Pending analysis</span><br><code>PENDING_ANALYSIS</code></td><td>No decision, expired, or no sign-in information</td><td>None</td></tr>
+</tbody>
+</table>
+<p>The prefix <code>#ai.</code> can be omitted. <code>isAllowed()</code> and <code>#ai.isAllowed()</code> are the same.</p>
+<details class="more"><summary>Details of <code>ESCALATE</code>, <code>CHALLENGE</code> and sponsor confirmation<small>Setting that stores holds, step-up methods, difference between URL and method policies</small></summary><div>
+<ul>
+<li><strong>Storage of <code>ESCALATE</code>:</strong> with the default settings, a hold for review is changed to <code>CHALLENGE</code>, so <code>needsEscalation()</code> is never true. It is stored if <code>contexa.security.tiered.layer2.allow-escalate-final-action</code> is <code>true</code>.</li>
+<li><strong>Review not completed:</strong> a stored <code>ESCALATE</code> still reads as <code>ESCALATE</code> after 5 minutes if the review is not completed. The request-time filters change it into a <code>BLOCK</code> (<a href="../identity/zero-trust-filters.html#escalate">Change of a hold into a block</a>).</li>
+<li><strong>Step-up for <code>CHALLENGE</code>:</strong> <code>FULL</code> uses CONTEXA MFA, and <code>SANDBOX</code> uses the verification-only step-up of CONTEXA (<code>/contexa/step-up</code>). The methods with <code>SANDBOX</code> are a passkey, a one-time code by mail, and the application's own re-authentication. Other methods such as a CAPTCHA are not provided.</li>
+<li><strong>Agent requests confirmed by the sponsor:</strong> expressions in URL policies treat the <code>CHALLENGE</code> of such a request as <code>ALLOW</code>. Expressions in method policies read it as <code>CHALLENGE</code>.</li>
+</ul>
+</div></details>
+<h3 id="decision-expressions">Expressions that take the name of a decision</h3>
+<table>
+<thead><tr><th>Expression</th><th>True when</th></tr></thead>
+<tbody>
+<tr><td><code>#ai.hasAction('BLOCK')</code></td><td>The decision is the given one</td></tr>
+<tr><td><code>#ai.hasActionIn('ALLOW', 'ESCALATE')</code></td><td>The decision is one of the list</td></tr>
+<tr><td><code>#ai.hasActionOrDefault('BLOCK', 'ALLOW')</code></td><td>The decision is in the list that starts with the second argument. Without a decision, the first argument is used as the decision.</td></tr>
+</tbody>
+</table>
+<p>The names are not case-sensitive, and the abbreviations <code>A</code>, <code>B</code>, <code>C</code> and <code>E</code> are also accepted. <strong>An unknown name is treated as <code>ESCALATE</code></strong>, so check the spelling.</p>
+<h3 id="agent-expressions">Agent expressions</h3>
+<p>These expressions check the delegation by rules, separately from the decision of the AI model. They read the delegation stamp of the request, not the stored delegation record. The delegation stamp is the delegation information that the authentication bridge creates from the token, the session or another source.</p>
+<table>
+<thead><tr><th>Expression</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>isAgent()</code> / <code>isDelegatedAgent()</code> / <code>isAutonomousAgent()</code></td><td>Whether the request comes from an agent, a delegated agent, or an autonomous agent</td></tr>
+<tr><td><code>agentId</code> / <code>isAgentIn('a', 'b')</code></td><td>ID of the requesting agent, and whether the ID is in the list</td></tr>
+<tr><td><code>delegatorId</code></td><td>Delegator of a delegated agent</td></tr>
+<tr><td><code>delegationChainDepth</code> / <code>delegationChainDepthAtMost(n)</code></td><td>Depth of the delegation chain, and whether it is at most n. It is 0 for a user and an autonomous agent, and 1 for a direct delegation.</td></tr>
+<tr><td><code>delegationAllowsOperation('READ')</code></td><td>Whether the delegation allows the operation. It is not case-sensitive.</td></tr>
+<tr><td><code>delegationAllowsResource('/api/reports/1')</code></td><td>Whether the delegation allows the target. A list item that ends with <code>*</code> allows every target with the same beginning.</td></tr>
+<tr><td><code>delegationRequiresApproval()</code></td><td>Whether the delegation requires approval by the delegator</td></tr>
+<tr><td><code>agentRequestConfirmed()</code></td><td>Whether the sponsor confirmed the current request. It can be true only for a request of an agent.</td></tr>
+<tr><td><code>agentCallsInLastMinuteAtMost(n)</code></td><td>Whether the calls of this delegation in the last minute, including the current request, are at most n. It is true for a user's request and if no calls were counted.</td></tr>
+</tbody>
+</table>
+<p>The first condition below allows only read operations of an agent with a direct delegation. The second one requires confirmation by the sponsor if the delegation requires approval.</p>
+<pre><code class="language-text">isDelegatedAgent() and delegationAllowsOperation('READ') and delegationChainDepthAtMost(1)
 !delegationRequiresApproval() or agentRequestConfirmed()</code></pre>
-          <ul>
-            <li>A person's request has no delegation stamp, so agent expressions are false for it. <code>delegationChainDepthAtMost(n)</code> (n of 0 or more) and <code>agentCallsInLastMinuteAtMost(n)</code> are the exceptions: they are true for a person.</li>
-            <li>The second line is a confirmation-required policy: when the delegation requires approval, only the very request the accountable person confirmed passes. Make it an <code>ALLOW</code> policy ordered before the other allowing policies (lower priority number). A policy with the opposite effect on the same target is refused on save as a conflict. The flow is in <a href="../agent/controls.html#confirm">Confirmation by the accountable person</a>.</li>
-            <li>The same descriptions appear in <a href="../agent/delegation.html#expressions">Delegation and Objective Contracts</a> and <a href="../agent/controls.html#expressions">Stop, Confirm, Limit</a>.</li>
-          </ul>
+<ul>
+<li><strong>Requests of a user:</strong> agent expressions are false because there is no delegation stamp. The exceptions are <code>delegationChainDepthAtMost(n)</code> (n of 0 or more) and <code>agentCallsInLastMinuteAtMost(n)</code>, which are true.</li>
+<li><strong>Writing a policy for sponsor confirmation:</strong> use the second condition in an <code>ALLOW</code> policy with a lower priority number than the other allowing policies. A policy with the opposite effect on the same target cannot be saved because of the conflict. <a href="../agent/controls.html#confirm">Sponsor confirmation</a> describes the procedure.</li>
+</ul>
 
-          <h2 id="lookup">Where the decision is read from</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Where the expression is</th><th>Read order</th></tr></thead>
-            <tbody>
-              <tr><td>URL policy</td><td>Reads the decision store directly on every evaluation</td></tr>
-              <tr><td>Method policy</td><td>① The decision the CONTEXA chain left on the request when it loaded the sign-in (skipped for delegated agents) → ② a 5-second local cache (up to 10,000 entries, keyed by decision key + context fingerprint) → ③ the decision store</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>Because of the local cache, a method policy's expression can read the previous decision for up to 5 seconds after it changes. "No decision" is not cached.</li>
-            <li>The <strong>decision store</strong> is memory in standalone mode (<code>contexa.infrastructure.mode: standalone</code>, the default) and Redis in distributed mode (<code>distributed</code>). The in-memory store keeps up to <code>contexa.security.zerotrust.standalone.max-decision-users</code> users (0 derives it from the heap size); past that it drops the users decided longest ago, never a user in a restricted state.</li>
-          </ul>
-
-          <h2 id="recipes">Choosing a condition</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Goal</th><th>Condition</th><th>Keep in mind</th></tr></thead>
-            <tbody>
-              <tr><td>Allow only on ALLOW (strict)</td><td><code>#ai.isAllowed()</code></td><td>Denies with no decision (a first request) and once an ALLOW is 15 minutes old. For things that cannot be undone</td></tr>
-              <tr><td>Stop only blocks (lenient)</td><td><code>!#ai.isBlocked()</code></td><td>No decision, CHALLENGE and ESCALATE pass. For screens whose first request must not be stopped</td></tr>
-              <tr><td>Deny when there is no decision</td><td><code>#ai.hasActionOrDefault('BLOCK', 'ALLOW')</code></td><td>Takes "no decision" as BLOCK, so true only on ALLOW</td></tr>
-              <tr><td>Pass when there is no decision</td><td><code>#ai.hasActionOrDefault('ALLOW', 'ALLOW')</code></td><td>Takes "no decision" as ALLOW</td></tr>
-              <tr><td>Together with a role</td><td><code>hasRole('ADMIN') and #ai.isAllowed()</code></td><td>A URL policy joins conditions with <code>or</code>, so write "and" inside one condition</td></tr>
-              <tr><td>Business hours + decision</td><td><code>T(java.time.LocalTime).now().getHour() &lt; 18 and !#ai.isBlocked()</code></td><td><code>T(...)</code> reaches only fixed <code>java.time</code> types</td></tr>
-            </tbody>
-          </table></div>
-          <div class="callout callout-warning">
-            <strong><code>hasActionIn('ALLOW', 'CHALLENGE')</code> does not mean "allowed once the step-up is done".</strong> It is true while the decision is CHALLENGE, so a request that never did the step-up passes. To require the step-up, leave CHALLENGE out of the list.
-          </div>
-
-          <h2 id="with-permissions">With permissions and ownership</h2>
-          <ul>
-            <li>CONTEXA's <code>hasPermission(...)</code> evaluator is used in method policy conditions. The application's <code>@PreAuthorize</code> has no CONTEXA handler. URL policies remove it.</li>
-            <li>The built-in domains are <code>USER</code>, <code>ROLE</code>, <code>ROLE_HIERARCHY</code>, <code>GROUP</code> and <code>PERMISSION</code>. Other domains such as ORDER or DOCUMENT need a custom evaluator; without one, a three-argument <code>hasPermission</code> ends in an exception (<a href="permission-evaluators.html">Permission Evaluators</a>).</li>
-            <li><code>hasIpAddress</code> and <code>httpMethod</code> work only in URL policies; the <code>ownerField</code> owner check only in method policies (<a href="protectable.html#owner-field">Owner check</a>).</li>
-          </ul>
-          <pre><code class="language-text">hasPermission(#userId, 'USER', 'READ') and #ai.isAllowed()
+<h2 id="with-permissions">Use with permissions and owner checks</h2>
+<p>In a method policy, <code>hasPermission(...)</code> and the AI decision can be combined in one condition. In a URL policy, <code>hasPermission(...)</code> is removed.</p>
+<pre><code class="language-text">hasPermission(#userId, 'USER', 'READ') and #ai.isAllowed()
 hasPermission(#groupId, 'GROUP', 'UPDATE') and !#ai.isBlocked()</code></pre>
-          <pre><code class="language-java">// #ai cannot be used in the application's @PreAuthorize. Use it in the condition of a Contexa method policy on a @Protectable method.
-// Policy condition (entered in the policy center): !#ai.isBlocked() and hasRole('ADMIN')
+<ul>
+<li><strong>Domains:</strong> the built-in domains are <code>USER</code>, <code>ROLE</code>, <code>ROLE_HIERARCHY</code>, <code>GROUP</code> and <code>PERMISSION</code>. Other domains such as ORDER and DOCUMENT require an evaluator of your own. Without one, <code>hasPermission</code> with three arguments ends with an exception (<a href="permission-evaluators.html">Permission Evaluators</a>).</li>
+<li><strong>Location limits:</strong> <code>hasIpAddress</code> and <code>httpMethod</code> can be used only in URL policies, and the <code>ownerField</code> owner check only in method policies (<a href="protectable.html#owner-field">Owner check</a>).</li>
+</ul>
+
+<h2 id="admin">Adding an expression to a policy</h2>
+<p>Enter the expression as a condition in the Policy Creation tab of Policy Center (<code>/contexa/admin/policy-center</code>). After saving, verify the result with the approval status in the policy list, the simulator and the audit records (<a href="policy.html">Policy Management</a>).</p>
+<pre><code class="language-java">// #ai cannot be used in the application's @PreAuthorize. Use it in the condition of a CONTEXA method policy for a @Protectable method.
+// Policy condition (entered in Policy Center): !#ai.isBlocked() and hasRole('ADMIN')
 @Protectable
 public void rotateSigningKeys() {
     ...
 }</code></pre>
+<ul>
+<li><strong>Automatic writing:</strong> with <code>aiActionEnabled</code> and <code>allowedActions</code>, the <a href="policy.html#business-rule-api">Business rule API</a> writes <code>#ai.isAllowed()</code> or <code>#ai.hasActionIn(...)</code>. It joins them with roles, permissions and custom SpEL by <code>and</code> in one condition. There are no named AI condition templates.</li>
+<li><strong>Approval:</strong> a policy written by AI is saved as <code>PENDING</code> and runs after approval. A policy written by hand is <code>NOT_REQUIRED</code> and runs at once.</li>
+<li><strong>Operating mode:</strong> shadow mode cannot be set for a single policy. It is a global setting (<code>contexa.security.zerotrust.mode</code>, or the AI decision mode in System Settings).</li>
+<li id="safety"><strong>Syntax that is not allowed:</strong> <code>new</code>, <code>@bean</code> and reflection cannot be used. <code>T(...)</code> can be used only with <code>LocalTime</code>, <code>LocalDate</code>, <code>LocalDateTime</code> and <code>DayOfWeek</code>. Conditions are checked on save and at load time (<a href="xacml.html#safety">Safeguards</a>).</li>
+</ul>
 
-          <h2 id="admin">In the admin screens</h2>
-          <ul>
-            <li>Write expressions directly in conditions in the Policy Creation tab of Policy Center (<code>/contexa/admin/policy-center</code>) (<a href="policy.html">Policy Management</a>).</li>
-            <li>On the business rule path (<code>POST /contexa/admin/api/policies/build-from-business-rule</code>), choosing to use the AI decision (<code>aiActionEnabled</code>) and the decisions to allow (<code>allowedActions</code>) builds an expression such as <code>#ai.isAllowed()</code> for one decision or <code>#ai.hasActionIn(...)</code> for several, joined with <code>and</code> inside one condition together with roles, permissions and SpEL written by hand. There are no named AI condition templates.</li>
-            <li>A policy written by AI arrives as <code>PENDING</code> and runs only once approved. A policy written by hand is <code>NOT_REQUIRED</code> and runs at once.</li>
-            <li>Record-only operation (SHADOW) is not set per policy; it is the global operating mode (<code>contexa.security.zerotrust.mode</code>, or the AI decision mode in System Settings).</li>
-            <li>Check results with the approval status in the policy list, the simulator and the audit log.</li>
-          </ul>
-
-          <h2 id="safety">Safeguards</h2>
-          <p>Conditions stored in the database are checked when saved and loaded, and evaluated in a sandbox. <code>T(...)</code> reaches only <code>LocalTime</code>, <code>LocalDate</code>, <code>LocalDateTime</code> and <code>DayOfWeek</code>; <code>new</code>, <code>@bean</code> and reflection are not available. Decision and agent expressions keep working. The full rules are in <a href="xacml.html#safety">Authorization Overview &gt; Safeguards</a>.</p>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="protectable.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">@Protectable: Protecting Methods</span>
-            </a>
-            <a href="permission-evaluators.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">Permission Evaluators: hasPermission</span>
-            </a>
-          </div>
+<h2 id="summary">Summary</h2>
+<ul>
+<li><code>#ai</code> looks up the latest decision stored for the user without a new analysis.</li>
+<li>For a request without a decision, <code>#ai.isAllowed()</code> denies and <code>!#ai.isBlocked()</code> passes.</li>
+<li>The expressions can be used only in the conditions of CONTEXA policies, not in <code>@PreAuthorize</code> of the application.</li>
+</ul>
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="policy.html">Policy Management</a><span>Entering conditions and saving, approving and verifying policies</span></li>
+<li><a href="../identity/zero-trust-filters.html">Applying Stored Decisions</a><span>Decisions applied at request time, separately from policies</span></li>
+<li><a href="../agent/delegation.html#expressions">Checking a delegation with policy expressions</a><span>Examples of limiting the work of an agent by its delegation</span></li>
+<li><a href="../agent/controls.html#expressions">Confirmation and call-count expressions</a><span>Examples of sponsor confirmation and call limits in a policy</span></li>
+</ul>

@@ -1,132 +1,93 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">Connecting Your Existing Login</span>
-          </nav>
+<h1>Connecting an Existing Login</h1>
+<p class="lead">This page describes how to pass the user that your application has signed in to CONTEXA, and the related settings. CONTEXA reads this information on every request and uses it as facts for decisions.</p>
+<div class="learn"><b>What this page covers</b><ul><li>How to pass the user for each login method, and the implementation required</li><li>Rules for the value, the lookup order and how to pass the use of MFA</li><li>Results of user identification, user copies and settings</li></ul></div>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-primary">contexa-common</span>
-            </div>
-            <h1>Connecting Your Existing Login (Authentication Bridge)</h1>
-            <p class="lead">How CONTEXA takes, on every request, the login information your application already has, and uses it as facts of a decision. Your application hands CONTEXA one value, the request's user <code>ContexaSubject</code>: a user ID and an email are required, everything else is optional. It covers what an application with Spring Security and one without it each do, the order in which CONTEXA reads, how to tell it about MFA, the optional API (<code>ContexaBridge</code>, <code>ContexaUsers</code>), the outcomes and the extension points.</p>
-          </div>
+<h2 id="overview">How the authentication bridge works</h2>
+<p>The application handles sign-in as before, and the authentication bridge (<code>BridgeResolutionFilter</code>) reads the result on every request. The application passes one value, a <code>ContexaSubject</code> that represents the user of the request. The bridge is read-only and does not change the sign-in, the session or the response of the application.</p>
+<figure class="dia">
+<figcaption><strong>How sign-in information becomes facts for decisions</strong>The application is responsible for the dashed boxes, CONTEXA for the solid boxes.</figcaption>
+<ol class="flow">
+<li class="request"><b>Request</b></li>
+<li class="host"><b>The application verifies the sign-in</b><span>It uses the <code>SecurityContext</code> of Spring Security, or its own session or token.</span></li>
+<li class="contexa"><b>The authentication bridge creates the identity</b><span>It checks the user ID and the mail address of the <code>ContexaSubject</code>. It stores the source and the result in the request attributes <code>ctxa.bridge.*</code>.</span></li>
+<li class="model"><b>Facts for decisions</b><span>The decision prompt includes the sign-in method, the use of MFA, the authorities, the scope of delegation and the source of the information.</span></li>
+</ol>
+</figure>
+<details class="more"><summary>Terms<small>Identity, resolver, trusted proxy, user copy</small></summary><div>
+<ul>
+<li><strong><code>ContexaSubject</code>:</strong> The user of a request, as the application passes it to CONTEXA.</li>
+<li><strong>Identity:</strong> The result of identifying the user of a request. It contains the user, the source and the outcome.</li>
+<li><strong>Resolver (<code>ContexaSubjectResolver</code>):</strong> A bean with which an application that does not use Spring Security returns the user of a request from its own sign-in state.</li>
+<li><strong>Trusted proxy:</strong> A server whose <code>X-Forwarded-For</code> header can be trusted for the client IP, such as a load balancer or an API gateway.</li>
+<li><strong>User copy:</strong> A row in the user table of the CONTEXA database for a user who signed in through the application.</li>
+</ul>
+<p>The security mode (<code>SANDBOX</code>, <code>FULL</code>) and the authentication ownership (<code>HOST_OWNED</code>, <code>CONTEXA_OWNED</code>) are in <a href="overview.html#modes">Common Contracts</a>.</p>
+</div></details>
 
-          <div class="callout callout-info">
-            <strong>Terms on this page.</strong> <strong><code>ContexaSubject</code></strong> is the user of a request as your application tells CONTEXA. A user ID and an email are required; a display name, organization, tenant, authorities, login method, session key and delegation are optional. The <strong>identity</strong> is what CONTEXA found when it checked the user of a request: that user, its source (where it was read) and the outcome. A <strong>resolver</strong> (<code>ContexaSubjectResolver</code>) is a bean with which an application that does not use Spring Security takes the user of a request from its own login state. A <strong>trusted proxy</strong> is a server, a load balancer or an API gateway for example, whose <code>X-Forwarded-For</code> header carrying the client IP may be believed. The <strong>user copy</strong> is a row, kept in the CONTEXA database's user table, of a user who logged in through your application. The security mode (<code>SANDBOX</code>, <code>FULL</code>) and the authentication ownership (<code>HOST_OWNED</code>, <code>CONTEXA_OWNED</code>) are explained in <a href="overview.html#modes">Common Contracts</a>.
-          </div>
+<h3 id="host-tasks">Choosing how to pass the user</h3>
+<p>The method depends on whether the application uses Spring Security for sign-in. With every method, CONTEXA reads the user once per request, after all servlet filters of the application have run.</p>
+<table>
+<thead><tr><th>Sign-in of the application</th><th>How the user is passed</th><th>Required implementation</th></tr></thead>
+<tbody>
+<tr><td>Spring Security (OAuth2, OIDC, JWT)</td><td>CONTEXA reads the standard <code>Authentication</code>.</td><td>None. Add a <code>BridgeUserEmailProvider</code> bean when the token carries no mail address.</td></tr>
+<tr><td>Spring Security (form login, Basic, remember-me)</td><td>CONTEXA reads the standard <code>Authentication</code>.</td><td>A <code>BridgeUserEmailProvider</code> bean that provides the mail address</td></tr>
+<tr><td>Spring Security with a principal of the application's own type</td><td>CONTEXA reads the result of the <code>ContexaSubjectMapper</code>.</td><td>A <code>ContexaSubjectMapper</code> bean</td></tr>
+<tr><td>Own session, own token, servlet container authentication</td><td><a href="#resolver">Resolver</a> (recommended)</td><td>One <code>ContexaSubjectResolver</code> bean</td></tr>
+<tr><td>Own authentication filter</td><td><a href="#request-attribute">Request attribute</a></td><td>Code in the filter that stores the user in <code>ContexaSubject.REQUEST_ATTRIBUTE</code></td></tr>
+</tbody>
+</table>
+<p>Pass the following information.</p>
+<table>
+<thead><tr><th>Information</th><th>Required</th><th>When it is not passed</th></tr></thead>
+<tbody>
+<tr><td>User ID</td><td>Required</td><td>The request is handled as one whose user cannot be identified.</td></tr>
+<tr><td>Mail address</td><td>Required for a person</td><td>The user is identified, but no step-up code can be sent by mail.</td></tr>
+<tr><td>Sign-in method, use of MFA</td><td>Optional</td><td>It is not included in the facts for decisions. Tokens with standard claims are handled automatically (<a href="#mfa">Passing MFA and the sign-in method</a>).</td></tr>
+<tr><td>Authorities, delegation</td><td>Optional</td><td>It is not included in the facts for decisions. CONTEXA does not interpret the meaning of an authority (<a href="#authority">Lookup of authorities and delegation</a>).</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>Requests whose user cannot be identified</b><p>When the operating mode is <code>SHADOW</code> or <code>ENFORCE</code> (default), a <code>@Protectable</code> call in a request without an identity is refused. It is not refused under <code>DISABLED</code> or the previous name <code>OBSERVE</code>.</p></div>
+<p>The handling with and without a security chain is in <a href="../../install/spring-boot.html#host-tasks">Integrating with Existing Spring Security</a>. When the application has users but no chain, the default security of Spring Boot requires a sign-in for every request.</p>
 
-          <h2 id="overview">Overview</h2>
-          <p>When CONTEXA is on in its default mode (<code>@EnableAISecurity</code>, <code>SANDBOX</code>: your application keeps its sign-in), your application keeps handling login the way it always did (Spring Security, or its own session or token). On every request CONTEXA takes the request's user as a <code>ContexaSubject</code> through the <strong>authentication bridge</strong> (<code>BridgeResolutionFilter</code>), makes the <strong>identity</strong>, and puts the login method, MFA, authorities and delegation in the decision prompt as facts.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>From login information to decision facts</strong>The bridge only reads. It does not change the application's login, session or response.</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-node dg-request"><span class="dg-node-title">Request</span></li>
-              <li class="dg-node dg-host"><span class="dg-node-tag">Application</span><span class="dg-node-title">The application checks the logged-in user its own way</span><span class="dg-node-desc">Spring Security's <code>SecurityContext</code>, or the application's own session or token</span></li>
-              <li class="dg-node"><span class="dg-node-tag">CONTEXA</span><span class="dg-node-title">The authentication bridge takes the <code>ContexaSubject</code> and makes the identity</span><span class="dg-node-desc">Checks the user ID and email rules, records the source and the outcome, kept in the request attributes <code>ctxa.bridge.*</code></span></li>
-              <li class="dg-node dg-model"><span class="dg-node-title">Facts of the decision prompt</span><span class="dg-node-desc">Login method, MFA, authorities, delegated scope, and where each came from</span></li>
-            </ol>
-          </figure>
-
-          <h2 id="host-tasks">What the application must do</h2>
-          <p>Your application hands CONTEXA one value, the request's user <code>ContexaSubject</code> (<a href="#subject">The value you hand over</a>). How it hands it over depends on whether it signs users in with Spring Security.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>Two kinds of application</strong>Either way CONTEXA reads once per request, after every servlet filter of your application has run.</figcaption>
-            <div class="dg-compare">
-              <div class="dg-side"><p class="dg-side-title">An application that uses Spring Security</p><ul><li>Keeps putting the logged-in user in the <code>SecurityContext</code></li><li>CONTEXA reads the standard <code>Authentication</code> as it is (the user ID is <code>getName()</code>)</li><li>A <code>BridgeUserEmailProvider</code> bean when the token carries no email (form login and the like)</li><li>A <code>ContexaSubjectMapper</code> bean when the principal is an object of your own</li></ul></div>
-              <div class="dg-side"><p class="dg-side-title">An application that does not use Spring Security</p><ul><li>Implements one <code>ContexaSubjectResolver</code> bean (recommended)</li><li>Or puts the user into the request attribute <code>ContexaSubject.REQUEST_ATTRIBUTE</code> from one of its servlet filters</li><li>Builds no login chain</li></ul></div>
-            </div>
-          </figure>
-          <ol>
-            <li><strong>Tell it who is logged in.</strong> An application that uses Spring Security has nothing more to do (<a href="#spring-security">An application that uses Spring Security</a>). One that does not hands the user over through a resolver or a request attribute (<a href="#resolver">Resolver</a>, <a href="#request-attribute">Request attribute</a>). A protected method (<code>@Protectable</code>) called in a request whose user could not be found (no identity) is refused in the <code>SHADOW</code> and <code>ENFORCE</code> modes (<code>ENFORCE</code> is the default); under <code>DISABLED</code> (the old name <code>OBSERVE</code> included) it is not refused.</li>
-            <li><strong>Tell it the email.</strong> Step-up codes are mailed to this address. Without an email the identity still stands, but no step-up code can be mailed to that user.</li>
-            <li><strong>Tell it about MFA and the login method (optional).</strong> With OAuth2 or OIDC tokens the standard claims (<code>amr</code>, <code>acr</code>, <code>auth_time</code>) are enough. Without standard claims, as with form login, put a <code>ContexaAuthentication</code> in the <code>Authentication</code>'s details or set the request attributes <code>ctxa.context.authenticationType</code> and <code>ctxa.context.mfaVerified</code>. An application that hands the user over through a resolver or a request attribute puts a <code>ContexaAuthentication</code> in the <code>ContexaSubject</code> (<a href="#mfa">Telling it about MFA</a>).</li>
-            <li><strong>Authorities and delegation are optional.</strong> For an application that uses Spring Security, the <code>Authentication</code>'s authorities and the access token's delegation claims are read as they are. An application that hands the user over through a resolver or a request attribute puts them in the <code>ContexaSubject</code>'s <code>authorities</code> and <code>delegation</code>. CONTEXA does not interpret what the authorities mean; it shows them to the decision as reference facts.</li>
-            <li><strong>The Spring Security chain.</strong> With users of your own (a <code>UserDetailsService</code> and the like) but no chain, Spring Boot's default security (every request authenticated) applies, and CONTEXA logs a warning at startup to tell you. With neither a chain nor users of your own, CONTEXA puts an isolation chain that lets every request through in place of Spring Boot's default security, so access stays as it was before CONTEXA came.</li>
-          </ol>
-          <div class="callout callout-info">
-            <strong>An application that does not sign users in with Spring Security.</strong> <code>@EnableAISecurity</code> needs the Spring Security library, so your application declares the dependency (<code>spring-boot-starter-security</code>) itself. Beyond that it needs to declare no chain and fill no <code>SecurityContext</code>: tell CONTEXA the user your existing login verified through a <a href="#resolver">resolver</a>, or put it into a <a href="#request-attribute">request attribute</a> from your existing authentication filter. Under <code>SANDBOX</code>, with neither a chain nor users of your own, CONTEXA puts an isolation chain without filters, so your access rules stay as they are. Spring Security's standard firewall (<code>StrictHttpFirewall</code>), however, applies to every request whatever the chains, so a request whose path holds <code>;jsessionid=</code> or <code>//</code>, for example, is refused with 400. To change that, use the Spring standard way (an <code>HttpFirewall</code> bean).
-          </div>
-
-          <h2 id="does-not">What the bridge does not do</h2>
-          <ul>
-            <li>In <code>SANDBOX</code> it does not interfere with the application's authentication, authorization or session. It saves nothing to the session and writes no headers.</li>
-            <li>It never decides who the user is by guessing at the fields of your application's own objects (a user object in the session, a principal of no standard kind). The user is read only from the <code>ContexaSubject</code> your application hands over and from Spring Security's standard kinds.</li>
-            <li>In either mode the bridge filter is registered as a servlet filter that runs <strong>after your security chain and all of your servlet filters have finished</strong>. CONTEXA's one servlet filter registration <code>contexaFilterSlot</code> is mapped with the servlet standard's "after every other filter mapping", so your filters all run first whatever order you give them, and the bridge is the first inside it (before CONTEXA's enforcement filters). CONTEXA's enforcement filters, controllers and <code>@Protectable</code> methods can read the identity, but URL authorization inside your chain runs before it exists. In <code>FULL</code> the filter also sits in CONTEXA's chain (after <code>SecurityContextHolderFilter</code> for session flows, after <code>BearerTokenAuthenticationFilter</code> for token flows); it runs once per request.</li>
-            <li>The exception: the <a href="#mirror">user copy</a> writes user rows to the CONTEXA database in <code>SANDBOX</code> as well.</li>
-          </ul>
-
-          <h2 id="order">Where and in which order it reads</h2>
-          <p>CONTEXA tries the sources of <code>contexa.bridge.identity-sources</code> in turn, and the first source that names a user gives the request its identity. A source with no user for the request is skipped.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Order (default)</th><th>Source</th><th>What it reads</th><th>Source name recorded</th></tr></thead>
-            <tbody>
-              <tr><td>1</td><td><code>spring-security</code></td><td>The user your Spring Security signed in (an authenticated <code>Authentication</code> in the <code>SecurityContext</code>). One of CONTEXA's own accounts (the admin console's administrator and the like) is read as that account; otherwise your <code>ContexaSubjectMapper</code> comes next, then the standard kinds.</td><td><code>SPRING_SECURITY</code> (a CONTEXA account is <code>CONTEXA_ACCOUNT</code>)</td></tr>
-              <tr><td>2</td><td><code>resolver</code></td><td>Your <code>ContexaSubjectResolver</code> bean. It is called at most once per request, and not at all when an earlier source named the user.</td><td><code>RESOLVER</code></td></tr>
-              <tr><td>3</td><td><code>request-attribute</code></td><td>The <code>ContexaSubject</code> your application put into the request attribute <code>ctxa.subject</code> (<code>ContexaSubject.REQUEST_ATTRIBUTE</code>). It is read even after an earlier source named the user, so two sources naming two different users are reported as a problem (<code>SOURCES_DISAGREE</code>); the earlier source's user is used then.</td><td><code>REQUEST_ATTRIBUTE</code></td></tr>
-            </tbody>
-          </table></div>
-          <p>The identity records its source and outcome, which show in the decision events and on the admin console's <a href="#diagnostics">User bridge status</a> screen. Change the order with <code>contexa.bridge.identity-sources</code>; an unknown name, or no source left, stops the start. A user handed over through a resolver or a request attribute is kept under <code>SANDBOX</code> as CONTEXA's own identity, in the request only, and never put into the <code>SecurityContext</code>. Under <code>FULL</code> the bridge reads the user CONTEXA's main chain signed in.</p>
-          <p>Authorities are read from the <code>Authentication</code>'s authorities (<code>getAuthorities()</code>) in an application that uses Spring Security, and from the <code>ContexaSubject</code>'s <code>authorities</code> through a resolver or a request attribute. Delegation is read from the access token's claims first (<code>act</code> and others, <code>contexa.bridge.delegation.token.*</code>), and from an approved agent's own account when the request comes from one (<a href="../agent/overview.html">Agent security</a>). An application that hands the user over through a resolver or a request attribute puts it in the <code>ContexaSubject</code>'s <code>delegation</code> (<code>ContexaDelegation</code>).</p>
-
-          <h2 id="subject">The value you hand over: <code>ContexaSubject</code></h2>
-          <p>The user a legacy application tells CONTEXA about (package <code>io.contexa.contexacommon.security.bridge.subject</code>). Building it never throws; a value that breaks a rule is reported in <code>getProblems()</code>. Leading and trailing blanks are stripped, and the case of the user ID is kept as given.</p>
-          <pre><code class="language-java">ContexaSubject subject = ContexaSubject.of(userId, email)
-        .displayName(name)
-        .authentication(ContexaAuthentication.of("PASSWORD+OTP").mfa(true).authenticatedAt(loginAt))
-        .build();
-
-// Service clients and autonomous AI agents can declare their subject kind directly without an email
-ContexaSubject service = ContexaSubject.serviceClient("erp-sync-client").build();
-ContexaSubject agent = ContexaSubject.autonomousAgent("nightly-report-bot").build();</code></pre>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Field</th><th>Required</th><th>Rule</th><th>When broken</th></tr></thead>
-            <tbody>
-              <tr><td><code>userId</code></td><td>Required</td><td>Not blank, at most 255 characters, no control character</td><td>The request goes on as your application has it, without a CONTEXA identity (<code>INVALID</code>).</td></tr>
-              <tr><td><code>email</code></td><td>Required for people<br>(optional for service · autonomous agent)</td><td>An address (one <code>@</code>, no blank or control character), at most 255 characters</td><td>For people the identity stands, marked as missing an email (<code>EMAIL_MISSING</code>, <code>EMAIL_MALFORMED</code>, <code>EMAIL_TOO_LONG</code>), and no step-up code can be mailed. For <code>SERVICE_CLIENT</code> and <code>AUTONOMOUS_AGENT</code>, an absent email does not raise <code>EMAIL_MISSING</code>.</td></tr>
-              <tr><td><code>displayName</code></td><td>Optional</td><td>At most 100 characters, no control character</td><td rowspan="7">Only that value is left out; the identity stands. It is recorded as a problem.</td></tr>
-              <tr><td><code>organizationId</code>, <code>tenantId</code></td><td>Optional</td><td>At most 255 characters each, no control character. They tell users apart across organizations and tenants</td></tr>
-              <tr><td><code>authorities</code></td><td>Optional</td><td>At most 256, each at most 255 characters. CONTEXA does not interpret them</td></tr>
-              <tr><td><code>authentication</code></td><td>Optional</td><td><code>ContexaAuthentication</code>: the login method (<code>method</code>, at most 64 characters), MFA (<code>mfa</code>), the authentication time (<code>authenticatedAt</code>) and the assurance level (<code>assurance</code>, at most 64 characters)</td></tr>
-              <tr><td><code>sessionKey</code></td><td>Optional</td><td>At most 255 characters. Names one sign-in and stays the same when a token is renewed (an application without sessions)</td></tr>
-              <tr><td><code>delegation</code></td><td>Optional</td><td><code>ContexaDelegation</code>: the agent ID (without one the delegation is left out), the objective, the allowed operations and resources (at most 64 each), whether approval is required, and the expiry</td></tr>
-              <tr><td><code>subjectKind</code></td><td>Optional</td><td><code>SubjectKind</code> (<code>HUMAN_USER</code>, <code>DELEGATED_AGENT</code>, <code>AUTONOMOUS_AGENT</code>, <code>SERVICE_CLIENT</code>; <code>CONSOLE_ADMIN</code> is ignored). Can also be set with <code>serviceClient()</code> or <code>autonomousAgent()</code>; an <code>AUTONOMOUS_AGENT</code> without a <code>delegation</code> automatically receives an autonomous agent delegation stamp (<code>agentId = userId</code>)</td></tr>
-            </tbody>
-          </table></div>
-          <p>The user ID becomes the key of decisions, blocks and the user copy, so always use the same value for one person (the login ID, for example). Decisions, the user copy and the step-up compare user IDs by the same rule (Unicode NFKC normalization, case ignored; <code>contexa.security.zerotrust.normalize-user-keys=false</code> turns it off).</p>
-
-          <h2 id="spring-security">An application that uses Spring Security</h2>
-          <p>Your Spring Security keeps handling login, and CONTEXA reads the authenticated <code>Authentication</code> in the <code>SecurityContext</code>. The user ID is always <code>Authentication.getName()</code>; the email is looked for in the order of <code>contexa.bridge.email-sources</code> (by default the <code>email</code> claim, then the email provider bean).</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Kind of login</th><th>User ID</th><th>Email</th></tr></thead>
-            <tbody>
-              <tr><td>Form, Basic, remember-me and the like (a <code>UserDetails</code> or text principal)</td><td><code>getName()</code></td><td>A <code>BridgeUserEmailProvider</code> bean</td></tr>
-              <tr><td>A resource server's JWT or opaque token</td><td><code>getName()</code> (<code>sub</code> by default for a JWT)</td><td>The token's <code>email</code> claim, otherwise the email provider</td></tr>
-              <tr><td>OAuth2 or OIDC login</td><td><code>getName()</code></td><td>The user attribute <code>email</code>, otherwise the email provider</td></tr>
-            </tbody>
-          </table></div>
-          <p>When the login information carries no email, as a form login's <code>UserDetails</code> does not, declare one email provider bean. It is called on requests of users without an email, so it should answer quickly. A user handed over through a resolver or a request attribute without an email is asked about through the same bean.</p>
-          <pre><code class="language-java">@Bean
+<h2 id="spring-security">Applications that use Spring Security</h2>
+<p>CONTEXA reads the authenticated <code>Authentication</code> in the <code>SecurityContext</code>, so the sign-in code does not change. The user ID is always <code>Authentication.getName()</code>, and the mail address is looked up in the order of <code>contexa.bridge.email-sources</code>. The default order is the claim <code>email</code>, then the mail provider bean.</p>
+<table>
+<thead><tr><th>Type of sign-in</th><th>User ID</th><th>Mail address</th></tr></thead>
+<tbody>
+<tr><td>Form, Basic, remember-me and similar<br>(the principal is a <code>UserDetails</code> or a string)</td><td><code>getName()</code></td><td><code>BridgeUserEmailProvider</code> bean</td></tr>
+<tr><td>JWT or opaque token of a resource server</td><td><code>getName()</code><br>(<code>sub</code> by default for a JWT)</td><td><code>email</code> claim of the token, otherwise the mail provider</td></tr>
+<tr><td>OAuth2 or OIDC login</td><td><code>getName()</code></td><td><code>email</code> user attribute, otherwise the mail provider</td></tr>
+<tr><td>Passkey (WebAuthn) sign-in<br><em class="since">After 0.3.0</em></td><td><code>getName()</code><br>(username of the passkey)</td><td><code>BridgeUserEmailProvider</code> bean</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Passkey sign-in:</strong> 0.3.0 does not read the user of a passkey sign-in (<code>UNSUPPORTED_PRINCIPAL</code>). From the release after 0.3.0 it does.</li>
+<li><strong>A client's own token:</strong> A token issued with the client credentials grant, whose <code>sub</code> is the client itself. From the release after 0.3.0 it is read as a service client or an autonomous agent, so no mail address is looked up and none is reported as missing.</li>
+<li><strong>A user set later:</strong> Under <code>SANDBOX</code>, an interceptor or a controller may set the user after the bridge has run. CONTEXA then reads the user again when a <code>@Protectable</code> method is called. The resolver is not called again.</li>
+</ul>
+<h3 id="mail-provider">Mail provider</h3>
+<p>When the sign-in information has no mail address, declare one <code>BridgeUserEmailProvider</code> bean. It is called in requests of users without a mail address, so it has to respond quickly. The same bean is called when a user passed by a resolver or a request attribute has no mail address.</p>
+<pre><code class="language-java">@Bean
 BridgeUserEmailProvider contexaEmailProvider(EmployeeRepository employees) {
     return userId -&gt; employees.findEmailByLoginId(userId);
 }</code></pre>
-          <p>When the principal is an object of your own and none of Spring Security's standard kinds (<code>UserDetails</code>, <code>Principal</code>, text, an OAuth2 token or login and the like), CONTEXA does not read its fields, and the request goes on without an identity (<code>UNSUPPORTED_PRINCIPAL</code>). This problem is logged as <code>[Contexa] Bridge: the signed-in Spring Security principal is of none of the kinds Spring Security names a user by ...</code> (ERROR) at most once a minute (<a href="#diagnostics">diagnostics</a>). Map it yourself with a <code>ContexaSubjectMapper</code> bean then. An empty answer leaves the authentication to CONTEXA's reading of the standard kinds.</p>
-          <pre><code class="language-java">@Bean
+<h3 id="subject-mapper">Mapping a principal of the application's own type</h3>
+<p>When the principal is an object of the application's own type, map it with a <code>ContexaSubjectMapper</code> bean. CONTEXA reads only the standard types of Spring Security (<code>UserDetails</code>, <code>Principal</code>, a string, OAuth2 tokens and logins, and so on). Without a mapping, the request is handled without an identity (<code>UNSUPPORTED_PRINCIPAL</code>).</p>
+<pre><code class="language-java">@Bean
 ContexaSubjectMapper contexaSubjectMapper() {
     return authentication -&gt; authentication.getPrincipal() instanceof MyLoginUser user
             ? Optional.of(ContexaSubject.of(user.getEmpNo(), user.getMail()).build())
             : Optional.empty();
 }</code></pre>
-          <ul>
-            <li>Two mapper beans stop the start. A mapper that throws is caught by CONTEXA, and the request goes on without an identity (<code>FAILED</code>).</li>
-            <li>Under <code>SANDBOX</code>, when an interceptor or a controller signs the user in after the bridge filter, the user is read again when a <code>@Protectable</code> method is called (the resolver is not called again).</li>
-          </ul>
+<ul>
+<li>When the mapper returns an empty value, CONTEXA reads the standard types.</li>
+<li>When the mapper throws an exception, CONTEXA handles it and the request continues without an identity (<code>FAILED</code>).</li>
+<li>Startup is refused when there are two or more mapper beans.</li>
+</ul>
 
-          <h2 id="resolver">An application that does not use Spring Security: resolver</h2>
-          <p>Your application implements <code>ContexaSubjectResolver</code> as one bean. The implementation takes the user of the request from your application's login state (a session object, the verification of its own token, the servlet container's user) and returns it.</p>
-          <pre><code class="language-java">@Component
+<h2 id="resolver">Applications that do not use Spring Security</h2>
+<p>Implement one <code>ContexaSubjectResolver</code> bean. The implementation returns the user of the request from the application's own sign-in state, such as a session object, its own token or the user of the servlet container.</p>
+<pre><code class="language-java">@Component
 class SessionLoginResolver implements ContexaSubjectResolver {
 
     @Override
@@ -137,160 +98,309 @@ class SessionLoginResolver implements ContexaSubjectResolver {
                         .build());
     }
 }</code></pre>
-          <ul>
-            <li><strong>When it is called:</strong> once per request, after every servlet filter of your application has run; the forwards, includes, asynchronous and error dispatches of that request reuse the first answer.</li>
-            <li><strong>The request view <code>ContexaRequestView</code> is read-only.</strong> Use <code>method()</code>, <code>path()</code>, <code>header(name)</code>, <code>headers(name)</code>, <code>cookie(name)</code>, <code>attribute(name[, type])</code>, <code>sessionAttribute(name[, type])</code>, <code>sessionId()</code>, <code>remoteUser()</code> and <code>userPrincipal()</code>. It never creates a session, and offers neither the body nor the parameters (this protects an application that reads a multipart or streamed body itself).</li>
-            <li><strong>An empty answer</strong> is a request nobody signed in to. After your application signs the user out, simply answer empty. CONTEXA writes nothing to your application's session, so the identity never outlives your application's sign-in.</li>
-            <li><strong>Failures and slowness:</strong> a resolver that throws is caught by CONTEXA, and the request goes on as your application has it, without an identity (<code>FAILED</code>). The time each call takes is measured and reported when it exceeds <code>contexa.bridge.resolver.slow-threshold</code> (100 ms by default, <code>RESOLVER_SLOW</code>); the call is never cut short.</li>
-            <li><strong>Other ways of signing in:</strong> an application using servlet container authentication uses <code>request.remoteUser()</code>. An application behind a gateway returns only values that passed its own code verifying the gateway. CONTEXA never trusts a header by itself.</li>
-            <li>Paths that need no resolver call, static resources for example, are left out with <code>contexa.bridge.resolver.exclude-paths</code> (Ant patterns on the servlet path). Two resolver beans stop the start.</li>
-          </ul>
+<table>
+<thead><tr><th>Situation</th><th>Handling by CONTEXA</th></tr></thead>
+<tbody>
+<tr><td>Time of the call</td><td>The resolver is called once per request, after all servlet filters of the application. Forward, include, async and error dispatches of the same request use the first result.</td></tr>
+<tr><td>Empty value returned</td><td>The request is handled as not signed in. Return an empty value for a user who has signed out of the application as well.</td></tr>
+<tr><td>Exception</td><td>The request continues without an identity (<code>FAILED</code>).</td></tr>
+<tr><td>Slow response</td><td>A call longer than <code>contexa.bridge.resolver.slow-threshold</code> (100ms by default) is recorded as a problem (<code>RESOLVER_SLOW</code>). The call is not interrupted.</td></tr>
+<tr><td>Paths that need no call</td><td>The resolver is not called on the paths in <code>contexa.bridge.resolver.exclude-paths</code> (Ant patterns on the servlet path). Static resources are an example.</td></tr>
+<tr><td>Two or more resolver beans</td><td>Startup is refused.</td></tr>
+</tbody>
+</table>
+<p>CONTEXA stores nothing in the session of the application, so an identity does not outlive the sign-in of the application.</p>
+<div class="note warn"><b>Dependency and default firewall</b><ul>
+<li><code>@EnableAISecurity</code> requires the Spring Security libraries, so add the <code>spring-boot-starter-security</code> dependency. There is no need to declare a security chain or to set the <code>SecurityContext</code>.</li>
+<li>Under <code>SANDBOX</code>, when the application has neither a chain nor users, CONTEXA creates an isolation chain without filters and the existing access rules are kept.</li>
+<li>The standard firewall of Spring Security (<code>StrictHttpFirewall</code>) applies to every request regardless of the chain. A request with <code>;jsessionid=</code> or <code>//</code> in its path is refused with <code>400</code>. An <code>HttpFirewall</code> bean changes this.</li>
+</ul></div>
+<details class="more"><summary>Request information available to a resolver<small><code>ContexaRequestView</code>, container authentication, gateway headers</small></summary><div>
+<ul>
+<li><strong>Methods:</strong> <code>method()</code>, <code>path()</code>, <code>header(name)</code>, <code>headers(name)</code>, <code>cookie(name)</code>, <code>attribute(name[, type])</code>, <code>sessionAttribute(name[, type])</code>, <code>sessionId()</code>, <code>remoteUser()</code> and <code>userPrincipal()</code>.</li>
+<li><strong>Limits:</strong> The view is read-only and creates no session. The body and the parameters are not available, which protects applications that read a multipart request or a stream themselves.</li>
+<li><strong>Servlet container authentication:</strong> Use <code>request.remoteUser()</code>.</li>
+<li><strong>Gateway headers:</strong> Return only values for which the code of the application has verified the gateway. CONTEXA does not trust headers directly.</li>
+</ul>
+</div></details>
 
-          <h3 id="request-attribute">Handing the user over through a request attribute from your own filter</h3>
-          <p>An application whose authentication filter already runs on every request may put the user into a request attribute from that filter instead. CONTEXA reads after every servlet filter of your application has run, so the order against CONTEXA needs no care. The code that puts it there must run after your application has verified the user.</p>
-          <pre><code class="language-java">request.setAttribute(ContexaSubject.REQUEST_ATTRIBUTE,
+<h3 id="request-attribute">Passing the user in a request attribute</h3>
+<p>An application that already runs its own authentication filter on every request can store the user in a request attribute there. CONTEXA reads it after all servlet filters of the application, so the filter order needs no adjustment. The code has to run after the application has verified the user.</p>
+<pre><code class="language-java">request.setAttribute(ContexaSubject.REQUEST_ATTRIBUTE,
         ContexaSubject.of(user.getLoginId(), user.getEmail()).build());</code></pre>
-          <ul>
-            <li>The value must be a <code>ContexaSubject</code>. Anything else is not read and is reported as a problem (<code>NOT_A_SUBJECT</code>), and the request goes on without an identity (<code>INVALID</code>).</li>
-            <li>A client cannot set request attributes, so only your application's code decides this value.</li>
-            <li>Together with a resolver, the resolver comes first in the default order, and two different users are reported as <code>SOURCES_DISAGREE</code> (<a href="#order">Where and in which order it reads</a>).</li>
-          </ul>
+<ul>
+<li>The value must be of type <code>ContexaSubject</code>. Any other type is recorded as a problem (<code>NOT_A_SUBJECT</code>), and the request continues without an identity (<code>INVALID</code>).</li>
+<li>A client cannot send a request attribute, so only the code of the application can set this value.</li>
+<li>When it is used together with a resolver, the resolver takes precedence in the default order. Different users in the two sources are recorded as <code>SOURCES_DISAGREE</code> (<a href="#order">Lookup order</a>).</li>
+</ul>
 
-          <h2 id="mfa">Telling it about MFA and the login method</h2>
-          <p>The login method, MFA, the authentication time and the assurance level are all optional; only what is stated reaches the decision as a fact. An application that uses Spring Security is read in this order.</p>
-          <ol>
-            <li><strong>A <code>ContexaAuthentication</code> in the <code>Authentication</code>'s details is used when present.</strong> It is how your application states these itself when there are no standard claims, as with form login.</li>
-            <li><strong>Otherwise the token's standard claims are read.</strong> The login method and MFA are derived from <code>amr</code> (RFC 8176), with the source marked <code>DERIVED_FROM_AMR</code>; <code>auth_time</code> is the authentication time and <code>acr</code> the assurance level.</li>
-            <li><strong>Without either, request attributes are read:</strong> the values your filter put into <code>ctxa.context.authenticationType</code> (the login method) and <code>ctxa.context.mfaVerified</code> (<code>true</code> or <code>false</code>).</li>
-          </ol>
-          <p>The login facts the decision prompt carries are looked for in the <code>Authentication</code>'s details and principal under set key names. When your application keeps MFA completion or the login method under another name, add that name to the <a href="#security-context-keys">key name settings</a>.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th><code>amr</code> value</th><th>Login method</th></tr></thead>
-            <tbody>
-              <tr><td><code>pwd</code></td><td>PASSWORD</td></tr>
-              <tr><td><code>otp</code>, <code>sms</code>, <code>tel</code></td><td>ONE_TIME_CODE</td></tr>
-              <tr><td><code>pop</code>, <code>hwk</code>, <code>swk</code></td><td>PASSKEY</td></tr>
-              <tr><td><code>face</code>, <code>fpt</code>, <code>iris</code>, <code>retina</code>, <code>vbm</code></td><td>BIOMETRIC</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li><strong>MFA rule:</strong> MFA is complete when <code>amr</code> holds <code>mfa</code> or two or more different methods. Example: <code>["pwd","otp"]</code> → MFA complete, method <code>PASSWORD+ONE_TIME_CODE</code>. <code>["otp","sms"]</code> → one method, so not MFA.</li>
-            <li><strong>Authentication time</strong> is read from the <code>ContexaAuthentication</code>'s <code>authenticatedAt</code> or the token's <code>auth_time</code>. The token issue time (<code>iat</code>) is deliberately not used because it changes when a token is reissued. An authentication time read from a Spring Security login that lies more than 60 seconds ahead of this server's clock is left out of the decision's input.</li>
-            <li><strong>Assurance level</strong> is read from the <code>ContexaAuthentication</code>'s <code>assurance</code> or the token's <code>acr</code>; it is not derived from <code>amr</code>.</li>
-            <li>An application that hands the user over through a resolver or a request attribute puts a <code>ContexaAuthentication</code> in the <code>ContexaSubject</code>'s <code>authentication</code>. <code>amr</code> is not interpreted there, so state MFA directly with <code>mfa(true)</code>, and only when two or more different factors were verified.</li>
-          </ul>
-
-          <h2 id="api">Optional API: telling it about sign-ins, sign-outs and leavers</h2>
-          <p>Every call is optional. CONTEXA works without them; with them, an application that does not use Spring Security adds to the decisions the moments only it knows (a successful sign-in, a failed one, a sign-out). An application that signs in with Spring Security has nothing to call: CONTEXA listens to Spring Security's sign-in and sign-out events.</p>
-          <pre><code class="language-java">ContexaBridge.signedIn(request, ContexaSubject.of(user.getLoginId(), user.getEmail()).build());
+<h3 id="api">Sign-in, sign-out and deletion notifications (optional)</h3>
+<p>CONTEXA works without calls to this API. When an application without Spring Security calls it, CONTEXA learns of successful and failed sign-ins and of sign-outs. An application that signs users in with Spring Security does not call it, because CONTEXA receives the sign-in and sign-out events.</p>
+<pre><code class="language-java">ContexaBridge.signedIn(request, ContexaSubject.of(user.getLoginId(), user.getEmail()).build());
 ContexaBridge.signInFailed(request, loginId);
 ContexaBridge.signedOut(request, user.getLoginId());
 ContexaUsers.delete(user.getLoginId());</code></pre>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>API</th><th>Where to call it</th><th>What CONTEXA does</th></tr></thead>
-            <tbody>
-              <tr><td><code>ContexaBridge.signedIn(request, subject)</code></td><td>Where the sign-in succeeded, <strong>after</strong> your application changed the session ID</td><td>Makes the user the identity of the request and waits for the user copy (a second at most), which it creates or updates with the sign-in time. Sends the sign-in to the decisions once.</td></tr>
-              <tr><td><code>ContexaBridge.signInFailed(request, userId)</code></td><td>Where a sign-in failed</td><td>Counts it as a failed sign-in of the user (the decisions' failure count).</td></tr>
-              <tr><td><code>ContexaBridge.signedOut(request, userId)</code></td><td>Where the user signed out</td><td>Ends the tracking of the request's session and lets go of what was kept for the sign-in. A block, a step-up or a review restriction stays.</td></tr>
-              <tr><td><code>ContexaUsers.delete(userId)</code></td><td>The user left or was deleted (also outside a request)</td><td>Deletes the user copy and every state kept for the user's decisions. The same user ID coming again is a new user. An administrator can delete the user in the admin console too.</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>No call throws; each reports through the <code>outcome</code> of a <code>ContexaBridgeResult</code>, and your application's request goes on whatever it is.</li>
-            <li><code>DONE</code>: done. <code>NOT_APPLICABLE</code>: nothing to do, in a mode such as <code>FULL</code> where CONTEXA signs the users in and out itself (the three <code>ContexaBridge</code> calls). <code>NOT_INITIALIZED</code>: CONTEXA has not started or is not on in this application. <code>INVALID</code>: no request or no user, or a user ID that breaks its rules. <code>FAILED</code>: CONTEXA could not do it.</li>
-            <li>The result's <code>reason</code> is meant for your application's log; it never holds a user ID or an email.</li>
-          </ul>
+<table>
+<thead><tr><th>API</th><th>Where to call it</th><th>Handling by CONTEXA</th></tr></thead>
+<tbody>
+<tr><td><code>ContexaBridge.signedIn(request, subject)</code></td><td>After a successful sign-in, <strong>after</strong> the application has changed the session ID</td><td>The user becomes the identity of the request. The user copy is created or updated on the spot with the sign-in time, with a wait of at most 1 second.</td></tr>
+<tr><td><code>ContexaBridge.signInFailed(request, userId)</code></td><td>When a sign-in fails</td><td>It counts toward the number of failed sign-ins of the user, which decisions use.</td></tr>
+<tr><td><code>ContexaBridge.signedOut(request, userId)</code></td><td>When a user signs out</td><td>Tracking of the request's session ends, and the information stored at sign-in is deleted. Block, step-up and review remain.</td></tr>
+<tr><td><code>ContexaUsers.delete(userId)</code></td><td>When a person leaves or an account is deleted<br>(also outside a request)</td><td>The user copy and all decision state are deleted. The same ID is handled as a new user when it signs in again. Deletion is also possible in the admin console.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Sign-in and decisions:</strong> <code>signedIn</code> publishes a sign-in event once per request, but the AI does not analyze the sign-in itself. The first decision comes from the first <code>@Protectable</code> method the user calls.</li>
+<li><strong><code>SecurityContext</code>:</strong> <code>signedIn</code> does not set the <code>SecurityContext</code>.</li>
+<li><strong>Error handling:</strong> No call throws an exception. Each returns its result as the <code>outcome</code> of a <code>ContexaBridgeResult</code>. The request of the application continues whatever the result.</li>
+</ul>
+<details class="more"><summary>Types of call results<small>Values of <code>outcome</code>, <code>reason</code></small></summary><div>
+<table>
+<thead><tr><th><code>outcome</code></th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>DONE</code></td><td>The work is complete.</td></tr>
+<tr><td><code>NOT_APPLICABLE</code></td><td>There is nothing to do, because CONTEXA itself handles sign-in and sign-out in this mode, as under <code>FULL</code>. This applies to the three calls of <code>ContexaBridge</code>.</td></tr>
+<tr><td><code>NOT_INITIALIZED</code></td><td>CONTEXA has not started yet, or is not enabled in this application.</td></tr>
+<tr><td><code>INVALID</code></td><td>The request or the user is missing, or the user ID violates the rules.</td></tr>
+<tr><td><code>FAILED</code></td><td>CONTEXA could not do the work.</td></tr>
+</tbody>
+</table>
+<p>The <code>reason</code> of the result is intended for the log of the application and contains neither the user ID nor the mail address.</p>
+</div></details>
 
-          <h2 id="diagnostics">Outcomes and the User bridge status screen</h2>
-          <p>Every time CONTEXA checks the user of a request, it records one of four outcomes. None of them fails your application's request.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Outcome</th><th>Meaning</th><th>The request</th></tr></thead>
-            <tbody>
-              <tr><td><code>RESOLVED</code></td><td>The identity stands, marked as missing an email when there is none</td><td>CONTEXA decides for that user.</td></tr>
-              <tr><td><code>ABSENT</code></td><td>A request nobody signed in to</td><td rowspan="3">Goes on as your application has it, without a CONTEXA identity. A <code>@Protectable</code> method called in it is refused as described in <a href="#host-tasks">What the application must do</a>.</td></tr>
-              <tr><td><code>INVALID</code></td><td>The user your application handed over breaks the standard (a user ID that breaks its rules, a principal CONTEXA does not read, a request attribute value that is no <code>ContexaSubject</code>)</td></tr>
-              <tr><td><code>FAILED</code></td><td>Your resolver or mapper threw</td></tr>
-            </tbody>
-          </table></div>
-          <p>CONTEXA counts the outcomes, sources and problems (<code>SubjectProblem</code>) by kind, and logs each problem as an error at most once a minute (without the user ID or email). In the admin console, the sidebar's <strong>Zero Trust → User bridge status</strong> (<code>/contexa/admin/zero-trust/bridge</code>) shows the outcomes, the sources, the problems met with the recommended action, and the users whose copies are not merged. The numbers are counted on that server (node) since it started.</p>
+<h2 id="subject">The value <code>ContexaSubject</code></h2>
+<p>A <code>ContexaSubject</code> (package <code>io.contexa.contexacommon.security.bridge.subject</code>) is created from a user ID and a mail address, and the other values are added as needed. A value that violates a rule does not cause an exception; it is recorded as a problem in <code>getProblems()</code>. Leading and trailing spaces are removed, and the case of the user ID is kept.</p>
+<pre><code class="language-java">ContexaSubject subject = ContexaSubject.of(userId, email)
+        .displayName(name)
+        .authentication(ContexaAuthentication.of("PASSWORD+OTP").mfa(true).authenticatedAt(loginAt))
+        .build();
 
-          <h2 id="mirror">User copy: keeping the logged-in user in the CONTEXA database</h2>
-          <p>The bridge keeps a copy row of a user who logged in through your application in the CONTEXA database's user table, so the admin console and policies can refer to that user. It works like this.</p>
-          <ul>
-            <li><strong>Key and password:</strong> The key is <code>brg_</code> + SHA-256 (<code>SUBJECT</code> | organization (<code>GLOBAL</code> when none) | user ID). The user ID is taken by the same rule as decisions (NFKC normalization, case ignored). The source of the identity (Spring Security, a resolver, a request attribute) is not part of the key. The row has a random password and cannot be used to log in directly.</li>
-            <li><strong>When it is written:</strong> Only when a value the copy keeps changes (the user ID and its sign-in source, the display name, the login method, the authorities, the email, organization, department and the rest). The request's IP, a renewed token and the request's authorization never write it, and the last sign-in time and IP are written only at a sign-in and when the copy is created. A request of the same user with the same values is answered from memory, without reading the CONTEXA database, for <code>contexa.bridge.sync.min-refresh-interval-seconds</code> (60 seconds by default). With a value of 0 or less nothing is remembered. CONTEXA's own accounts (the accounts the main chain signs in under <code>FULL</code> + <code>CONTEXA_OWNED</code>, the administrator of a console request) get no copy.</li>
-            <li><strong>Email:</strong> It is the <code>ContexaSubject</code>'s email for a user handed over through a resolver or a request attribute, and the <code>email</code> found in the authentication object (<a href="#security-context-keys">key names</a>) for an application that uses Spring Security; without one, the email provider bean is asked. When your application gives none, the copy keeps a real address it already has, and none otherwise; no address is made up. Step-up codes are mailed to this address, so it follows a rule. The first real address your application shows is stored at once. When your application later shows a different address, the copy does not change at once: the new address waits. It replaces the address on record only after the user proves the address on record and then the waiting address, or an administrator enters an address. Anyone who holds a session can change the application's profile, and this keeps codes from going to someone else's address. Several copies may share an email and are still stored, but no step-up code is mailed to a copy whose email another user also has (only CONTEXA's own accounts must have unique emails).</li>
-            <li><strong>Long values:</strong> A value from your application that is longer than its column (a department that is a long directory name, a phone number with an extension, a long avatar URL) is cut to the column, so one long value never fails the copy. An email longer than 255 characters is treated as missing. A user ID longer than 255 characters breaks the user ID rule and gets no copy (one error is logged).</li>
-            <li><strong>A copy an administrator turned off</strong> is not turned on again by synchronization.</li>
-            <li><strong>Turning it off:</strong> <code>contexa.bridge.sync.enabled=false</code>.</li>
-          </ul>
+// From the release after 0.3.0, a service client or an autonomous AI agent can state its subject kind without a mail address
+ContexaSubject service = ContexaSubject.serviceClient("erp-sync-client").build();
+ContexaSubject agent = ContexaSubject.autonomousAgent("nightly-report-bot").build();</code></pre>
+<table>
+<thead><tr><th>Field</th><th>Required</th><th>Rule</th></tr></thead>
+<tbody>
+<tr><td><code>userId</code></td><td>Required</td><td>Not empty, at most 255 characters, no control characters.</td></tr>
+<tr><td><code>email</code></td><td>Required for a person</td><td>An address of at most 255 characters (one <code>@</code>, no spaces or control characters). From the release after 0.3.0, service clients and autonomous agents can omit it.</td></tr>
+<tr><td><code>displayName</code></td><td>Optional</td><td>At most 100 characters, no control characters.</td></tr>
+<tr><td><code>organizationId</code>, <code>tenantId</code></td><td>Optional</td><td>At most 255 characters each, no control characters. They distinguish users across organizations and tenants.</td></tr>
+<tr><td><code>authorities</code></td><td>Optional</td><td>At most 256 entries of at most 255 characters each. CONTEXA does not interpret their meaning.</td></tr>
+<tr><td><code>authentication</code></td><td>Optional</td><td>A <code>ContexaAuthentication</code>. It contains the sign-in method (<code>method</code>, at most 64 characters), the use of MFA (<code>mfa</code>), the authentication time (<code>authenticatedAt</code>) and the assurance level (<code>assurance</code>, at most 64 characters).</td></tr>
+<tr><td><code>sessionKey</code></td><td>Optional</td><td>At most 255 characters. For applications without a session, it identifies one sign-in and stays the same when the token is renewed.</td></tr>
+<tr><td><code>delegation</code></td><td>Optional</td><td>A <code>ContexaDelegation</code>. It contains the agent ID, the purpose, the allowed operations and resources (at most 64 each), whether approval is required, and the expiry time. Without an agent ID, the delegation is left out.</td></tr>
+<tr><td><code>subjectKind</code><br><em class="since">After 0.3.0</em></td><td>Optional</td><td>One of <code>HUMAN_USER</code>, <code>DELEGATED_AGENT</code>, <code>AUTONOMOUS_AGENT</code> and <code>SERVICE_CLIENT</code> of <code>SubjectKind</code>. <code>CONSOLE_ADMIN</code> is ignored.</td></tr>
+</tbody>
+</table>
+<p>Values that violate a rule are handled as follows.</p>
+<table>
+<thead><tr><th>Value in violation</th><th>Handling</th></tr></thead>
+<tbody>
+<tr><td><code>userId</code></td><td>The request continues without a CONTEXA identity (<code>INVALID</code>).</td></tr>
+<tr><td><code>email</code> of a person</td><td>The user is identified, but the mail address is reported as missing (<code>EMAIL_MISSING</code>, <code>EMAIL_MALFORMED</code>, <code>EMAIL_TOO_LONG</code>). No step-up code is sent by mail.</td></tr>
+<tr><td>Any other value</td><td>Only that value is left out and recorded as a problem. The identity stands.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Subject kind:</strong> <code>serviceClient()</code> and <code>autonomousAgent()</code> set it. When <code>AUTONOMOUS_AGENT</code> is passed without a <code>delegation</code>, the delegation of an autonomous agent (<code>agentId = userId</code>) is added automatically. <code>SERVICE_CLIENT</code> and <code>AUTONOMOUS_AGENT</code> without a mail address do not record <code>EMAIL_MISSING</code>.</li>
+<li><strong>Consistent user ID:</strong> The user ID is the key for decisions, blocks and user copies, so always use the same value for one person, such as the login ID.</li>
+<li><strong>Comparison of user IDs:</strong> Unicode NFKC normalization applies, and case is ignored. <code>contexa.security.zerotrust.normalize-user-keys=false</code> disables this.</li>
+</ul>
 
-          <h2 id="settings">Settings you will change most</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th><th>When to change</th></tr></thead>
-            <tbody>
-              <tr><td><code>contexa.bridge.enabled</code></td><td><code>true</code></td><td>Turns the bridge filter on. When off, the user of a request is not checked</td><td>To turn the bridge off (fewer decision facts)</td></tr>
-              <tr><td><code>contexa.bridge.ownership</code></td><td><code>HOST_OWNED</code> (<code>CONTEXA_OWNED</code> with <code>mode=FULL</code>)</td><td>Which of two components of the same kind serves your application when your application brings its own (its <code>UserDetailsService</code>, <code>JwtDecoder</code> and the like) and CONTEXA has one too: <code>HOST_OWNED</code> keeps your application's, <code>CONTEXA_OWNED</code> lets CONTEXA's serve where your application has none. It turns no feature off, and all four combinations are allowed</td><td>Usually left unset. For CONTEXA to own sign-in, use <code>@EnableAISecurity(mode = SecurityMode.FULL)</code> instead of this value</td></tr>
-              <tr><td><code>contexa.bridge.populate-security-context</code></td><td><code>true</code></td><td>Under <code>FULL</code>, fills an empty SecurityContext with the user the bridge found (never under <code>SANDBOX</code>)</td><td><code>false</code> under <code>FULL</code> when your application fills the SecurityContext</td></tr>
-              <tr><td><code>contexa.bridge.identity-sources</code></td><td><code>spring-security, resolver, request-attribute</code></td><td>The sources of the identity and their order. A source with no user is skipped. An unknown name, or an empty list, stops the start</td><td>To change the order, or to use one source only</td></tr>
-              <tr><td><code>contexa.bridge.email-sources</code></td><td><code>claim:email, provider</code></td><td>Where a Spring Security user's email comes from, and the order. <code>claim:&lt;name&gt;</code> is a claim of the token or OAuth2 login, <code>provider</code> the <code>BridgeUserEmailProvider</code> bean. With <code>provider</code> listed, that bean is also asked for a user handed over through a resolver or a request attribute without an email</td><td>When the email is in another claim (for example <code>claim:mail</code>)</td></tr>
-              <tr><td><code>contexa.bridge.resolver.exclude-paths</code></td><td>none</td><td>Paths the resolver is not called for (Ant patterns on the servlet path)</td><td>When many paths, static resources for example, need no user</td></tr>
-              <tr><td><code>contexa.bridge.resolver.slow-threshold</code></td><td><code>100ms</code></td><td>A resolver call taking longer is reported (<code>RESOLVER_SLOW</code>); the call is never cut short. A negative value stops the start</td><td>To fit the threshold to your application</td></tr>
-              <tr><td><code>contexa.bridge.network.trusted-proxies</code></td><td>none</td><td>Proxies (IPs and CIDRs) whose <code>X-Forwarded-For</code> the bridge trusts when it takes the request's client IP</td><td>When your application sits behind a load balancer or proxy</td></tr>
-              <tr><td><code>contexa.bridge.network.trusted-proxy-validation-enabled</code></td><td><code>true</code></td><td>The trusted proxy check. When off, the client IP is taken the legacy way, trusting <code>X-Forwarded-For</code> from anyone</td><td>Leave it on (turning it off lets clients forge their IP)</td></tr>
-              <tr><td><code>contexa.bridge.step-up.reauthentication-url</code></td><td>none</td><td>Under <code>SANDBOX</code>, where the step-up page sends the user to re-authenticate with your application's own MFA or identity provider (for example an OIDC authorization request with <code>prompt=login</code> or <code>max_age=0</code>). Not offered when empty. A completed MFA in the request's login facts, newer than the CHALLENGE, then releases it</td><td>When your application can re-authenticate users itself (<a href="../identity/zero-trust-filters.html#host-step-up">The step-up under SANDBOX</a>)</td></tr>
-              <tr><td><code>contexa.bridge.sync.synthetic-email-domain</code></td><td><code>shadow.contexa.local</code></td><td>The domain of the addresses an older version made up for users without an email. No address is made up now; an address ending in this domain is taken for no real email, gets no step-up code, and is cleared the next time the copy is written</td><td>Set it to the value you used, if you changed it in an older version</td></tr>
-              <tr><td><code>contexa.bridge.sync.enabled</code></td><td><code>true</code></td><td>User copy synchronization</td><td>To turn the user copy sync off</td></tr>
-            </tbody>
-          </table></div>
+<h3 id="mfa">Passing MFA and the sign-in method</h3>
+<p>The sign-in method, the use of MFA, the authentication time and the assurance level are all optional. Only the information that is passed is included in the facts for decisions. In an application that uses Spring Security, CONTEXA reads it in the following order.</p>
+<ol>
+<li><strong>Details of the <code>Authentication</code>:</strong> When they hold a <code>ContexaAuthentication</code>, its values are used. This suits a sign-in without standard claims, such as a form login.</li>
+<li><strong>Standard claims of the token:</strong> The sign-in method and the use of MFA are derived from <code>amr</code> (RFC 8176), with the source <code>DERIVED_FROM_AMR</code>. <code>auth_time</code> is the authentication time and <code>acr</code> the assurance level.</li>
+<li><strong>Request attributes:</strong> The values that a filter of the application stored in <code>ctxa.context.authenticationType</code> (sign-in method) and <code>ctxa.context.mfaVerified</code> (<code>true</code>, <code>false</code>) are used.</li>
+</ol>
+<div class="note warn"><b>Applications that use a resolver or a request attribute</b><p>Set a <code>ContexaAuthentication</code> in the <code>authentication</code> of the <code>ContexaSubject</code>. <code>amr</code> is not interpreted on this path, so state the use of MFA with <code>mfa(true)</code>. Use <code>true</code> only when two or more different means of authentication were verified.</p></div>
+<table>
+<thead><tr><th><code>amr</code> value</th><th>Sign-in method</th></tr></thead>
+<tbody>
+<tr><td><code>pwd</code></td><td>PASSWORD</td></tr>
+<tr><td><code>otp</code>, <code>sms</code>, <code>tel</code></td><td>ONE_TIME_CODE</td></tr>
+<tr><td><code>pop</code>, <code>hwk</code>, <code>swk</code></td><td>PASSKEY</td></tr>
+<tr><td><code>face</code>, <code>fpt</code>, <code>iris</code>, <code>retina</code>, <code>vbm</code></td><td>BIOMETRIC</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>When MFA counts as complete:</strong> <code>amr</code> contains <code>mfa</code>, or two or more different sign-in methods. <code>["pwd","otp"]</code> is complete, with the method <code>PASSWORD+ONE_TIME_CODE</code>. <code>["otp","sms"]</code> is one method twice, so it does not count as MFA.</li>
+<li><strong>Authentication time:</strong> It comes from <code>authenticatedAt</code> of the <code>ContexaAuthentication</code> or <code>auth_time</code> of the token. The issue time (<code>iat</code>) is not used, because it changes when the token is reissued. An authentication time of a Spring Security sign-in more than 60 seconds ahead of the server clock is excluded from the facts for decisions.</li>
+<li><strong>Assurance level:</strong> It comes from <code>assurance</code> of the <code>ContexaAuthentication</code> or <code>acr</code> of the token. It is not derived from <code>amr</code>.</li>
+<li><strong>Key names:</strong> The sign-in information in the decision prompt is looked up by fixed key names in the details and the principal of the <code>Authentication</code>. When the application uses other names, add them to the <a href="#security-context-keys">key name settings</a>.</li>
+</ul>
 
-          <h3 id="security-context-keys">Key names for finding facts in a Spring Security login</h3>
-          <p>The key names looked at when facts such as the login method, MFA, the authentication time and authorities are found in the principal and details of an application that uses Spring Security. The <code>Authentication</code>'s details are read first, then the principal; if the object has a <code>claims</code> or <code>attributes</code> map (JWT claims, OAuth2 user attributes), that map is searched too. A key for one value uses the first value found, from the front of the list; a key that gathers several values (<code>amr</code>, roles, authorities, scopes) gathers them from both the details and the principal. When your application keeps a fact under another name, add that name to the list.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Setting</th><th>Default</th><th>Fact it finds</th></tr></thead>
-            <tbody>
-              <tr><td><code>contexa.bridge.authentication.prefer-security-context</code></td><td><code>true</code></td><td>With <code>false</code>, no login facts are looked for in a Spring Security login (fewer decision facts). <code>contexa.bridge.authentication.security-context.enabled=false</code> does the same</td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.display-name-keys</code></td><td><code>displayName, name, fullName, userName, username, preferred_username</code></td><td>The display name. Without one, the <code>UserDetails</code> username, then the user ID</td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.principal-type-keys</code></td><td><code>principalType, userType, actorType, token_use</code></td><td>The kind of user. Without one, the principal's class name</td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.authentication-type-keys</code></td><td><code>authenticationType, authMethod, loginMethod, method, factorType</code></td><td>The login method. Without one, it is derived from <code>amr</code>, and failing that it is the authentication object's class name</td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.authentication-assurance-keys</code></td><td><code>authenticationAssurance, authLevel, loa, acr</code></td><td>The assurance level</td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.mfa-keys</code></td><td><code>mfa, mfaVerified, mfaCompleted, secondFactorVerified</code></td><td>Whether MFA was completed. Without one, it is derived from <code>amr</code></td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.auth-time-keys</code></td><td><code>authenticationTime, authenticatedAt, loginTime, auth_time</code></td><td>The authentication time. The token issue time (<code>iat</code>) is not among them</td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.amr-keys</code></td><td><code>amr</code></td><td>The RFC 8176 values the login method and MFA are derived from</td></tr>
-              <tr><td><code>contexa.bridge.authentication.security-context.attribute-keys</code></td><td><code>organizationId, orgId, tenantId, department, team, email, loginIp, authenticationType, authenticationAssurance, mfaVerified, mfaCompleted, authenticatedAt, loginTime, iss, aud, azp, scope, scp, amr, acr, challengeVerifiedAt</code></td><td>Values carried with the login facts. The user copy's organization and email come from the values found here too</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.enabled</code></td><td><code>true</code></td><td>With <code>false</code>, no authorization facts are looked for under the key names below; they are made from the login's authorities</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.role-keys</code></td><td><code>effectiveRoles, roles, roleSet, groups</code></td><td>Roles</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.authority-keys</code></td><td><code>effectiveAuthorities, authorities, permissions, grantedAuthorities, scope, scp</code></td><td>Authorities, added to the <code>Authentication</code>'s authorities</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.authorization-effect-keys</code></td><td><code>authorizationEffect, effect, decision, decisionEffect</code></td><td>The authorization result your application reached (allow or deny)</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.privileged-keys</code></td><td><code>privileged, isPrivileged, privilegedFlow</code></td><td>Whether the request is privileged</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.policy-id-keys</code></td><td><code>policyId, policy, decisionPolicy</code></td><td>Your application's policy ID</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.policy-version-keys</code></td><td><code>policyVersion, version</code></td><td>Your application's policy version</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.scope-tag-keys</code></td><td><code>scopeTags, scopes, scope, permissionScopes, scp</code></td><td>Scope tags of the authorities</td></tr>
-              <tr><td><code>contexa.bridge.authorization.security-context.attribute-keys</code></td><td><code>authorizationEffect, effect, privileged, policyId, policyVersion, scopeTags, scopes, scope, scp, roles, effectiveRoles, permissions, effectiveAuthorities</code></td><td>Values carried with the authorization facts</td></tr>
-            </tbody>
-          </table></div>
-          <p>Every <code>contexa.bridge.*</code> setting is in the <a href="../../install/configuration/index-all.html#contexa-bridge">Settings Index</a>.</p>
+<h2 id="order">Lookup order</h2>
+<p>CONTEXA checks the sources in <code>contexa.bridge.identity-sources</code> in order, and the first source that identifies a user provides the identity of the request. A source without a user is skipped.</p>
+<table>
+<thead><tr><th>Default order</th><th>Source</th><th>What is read</th><th>Recorded source name</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>spring-security</code></td><td>The authenticated <code>Authentication</code> in the <code>SecurityContext</code>. It is checked as an account of CONTEXA (such as an administrator of the admin console), then with the <code>ContexaSubjectMapper</code> of the application, then as a standard type.</td><td><code>SPRING_SECURITY</code><br>(<code>CONTEXA_ACCOUNT</code> for a CONTEXA account)</td></tr>
+<tr><td>2</td><td><code>resolver</code></td><td>The return value of the <code>ContexaSubjectResolver</code> bean. It is not called when an earlier source identified the user.</td><td><code>RESOLVER</code></td></tr>
+<tr><td>3</td><td><code>request-attribute</code></td><td>The <code>ContexaSubject</code> in the request attribute <code>ctxa.subject</code> (<code>ContexaSubject.REQUEST_ATTRIBUTE</code>). It is read even when an earlier source identified the user.</td><td><code>REQUEST_ATTRIBUTE</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Sources that disagree:</strong> When the user in the request attribute differs from that of an earlier source, a problem (<code>SOURCES_DISAGREE</code>) is recorded and the user of the earlier source is used.</li>
+<li><strong>Changing the order:</strong> Use <code>contexa.bridge.identity-sources</code>. Startup is refused when a name is unknown or the value is empty.</li>
+<li><strong><code>SANDBOX</code>:</strong> A user passed by a resolver or a request attribute is kept only in the request attributes of CONTEXA and is not added to the <code>SecurityContext</code>.</li>
+<li><strong><code>FULL</code>:</strong> CONTEXA reads the user that its main chain signed in.</li>
+</ul>
+<p>The source and the outcome of the identity are recorded in decision events and on the <a href="#diagnostics">User bridge status</a> page of the admin console.</p>
 
-          <h2 id="extension">Extension points</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Extension point</th><th>When to use it</th></tr></thead>
-            <tbody>
-              <tr><td><code>ContexaSubjectResolver</code></td><td>For an application that does not use Spring Security to tell the user of a request from its own login state (<a href="#resolver">Resolver</a>). Declare one bean only (two stop the start).</td></tr>
-              <tr><td><code>ContexaSubjectMapper</code></td><td>To map an authentication whose Spring Security principal is an object of your own to a <code>ContexaSubject</code> (<a href="#spring-security">An application that uses Spring Security</a>). Declare one bean only (two stop the start).</td></tr>
-              <tr><td><code>BridgeUserEmailProvider</code></td><td>To tell the email of a user ID when the login information carries none. Declare one bean only.</td></tr>
-              <tr><td><code>AuthenticationStampResolver</code> · <code>AuthorizationStampResolver</code> · <code>DelegationStampResolver</code></td><td>To add or replace where the decision facts (login, authorities, delegation) are made (order with <code>@Order</code>)</td></tr>
-              <tr><td><code>BridgeUserMirrorSyncService</code></td><td>To keep the user copy differently</td></tr>
-              <tr><td><code>AgentClientDirectory</code></td><td>To tell which clients and accounts are approved agents (<a href="../agent/overview.html">Agent security</a>)</td></tr>
-            </tbody>
-          </table></div>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="overview.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">Common Contracts: CONTEXA Types in Your Code</span>
-            </a>
-            <a href="../autoconfigure/overview.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">Auto-configuration: What Turns On and How to Turn It Off</span>
-            </a>
-          </div>
+<h3 id="authority">Lookup of authorities and delegation</h3>
+<table>
+<thead><tr><th>Information</th><th>With Spring Security</th><th>With a resolver or a request attribute</th></tr></thead>
+<tbody>
+<tr><td>Authorities</td><td><code>getAuthorities()</code> of the <code>Authentication</code></td><td><code>authorities</code> of the <code>ContexaSubject</code></td></tr>
+<tr><td>Delegation</td><td>The claims of the access token are read first (<code>act</code> and others, <code>contexa.bridge.delegation.token.*</code>). For the account of an approved agent, it is looked up from that account.</td><td><code>delegation</code> of the <code>ContexaSubject</code> (<code>ContexaDelegation</code>)</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>Identifying agents registered in a tenant</b><ul>
+<li><strong>0.3.0:</strong> An account signed in with a session is looked up without a tenant, so an agent registered in a tenant is judged as a person.</li>
+<li><strong>From the release after 0.3.0:</strong> The lookup starts in the tenant of the request, then covers agents registered without a tenant. The tenant of the request is taken from the token, the request attribute <code>ctxa.context.tenantId</code>, <code>tenantId</code> of the <code>ContexaSubject</code>, or the tenant of the signed-in user, in that order.</li>
+</ul></div>
+<p>Registration and identification of agents are in <a href="../agent/overview.html">Agents as Security Subjects</a>.</p>
+
+<h3 id="does-not">Position and scope of the bridge</h3>
+<p>Under both security modes, the bridge runs after the security chain and the servlet filters of the application, and only once per request.</p>
+<ul>
+<li><strong>Where the identity is available:</strong> In the enforcement filters of CONTEXA, in controllers and in <code>@Protectable</code> methods. It is not available yet during URL authorization in the chain of the application.</li>
+<li><strong>What is not changed:</strong> Under <code>SANDBOX</code>, the authentication, authorization and session of the application are unchanged. The bridge stores nothing in the session and adds no headers.</li>
+<li><strong>What is not guessed:</strong> The bridge does not guess the user from the fields of a session object or of a principal that is not a standard type. It reads only the <code>ContexaSubject</code> passed by the application and the standard types of Spring Security.</li>
+<li><strong>Database writes:</strong> <a href="#mirror">User copies</a> are stored in the CONTEXA database under <code>SANDBOX</code> as well.</li>
+</ul>
+<details class="more"><summary>Where the filter is registered<small><code>contexaFilterSlot</code>, position inside the <code>FULL</code> chain</small></summary><div>
+<ul>
+<li>The servlet filter registration <code>contexaFilterSlot</code> of CONTEXA is mapped "after all other filter mappings" as defined by the servlet standard. The filters of the application therefore run first, whatever order they have.</li>
+<li>The bridge is the first filter in this registration and runs before the enforcement filters of CONTEXA.</li>
+<li>From the release after 0.3.0, one filter runs before the bridge: it stops requests of a sign-in that has not completed MFA.</li>
+<li>Under <code>FULL</code>, the bridge is also added inside the chain of CONTEXA. It follows <code>SecurityContextHolderFilter</code> in a session flow and <code>BearerTokenAuthenticationFilter</code> in a token flow.</li>
+</ul>
+</div></details>
+
+<h2 id="diagnostics">Results of user identification</h2>
+<p>CONTEXA records one of the following four results each time it identifies the user of a request. With none of them does the bridge fail the request of the application.</p>
+<table>
+<thead><tr><th>Result</th><th>Meaning</th><th>Handling of the request</th></tr></thead>
+<tbody>
+<tr><td><code>RESOLVED</code></td><td>The user is identified. A missing mail address is reported with it.</td><td>Decisions are made for this user.</td></tr>
+<tr><td><code>ABSENT</code></td><td>The request is not signed in.</td><td rowspan="3">It continues without a CONTEXA identity. A call to a <code>@Protectable</code> method follows the rule for <a href="#host-tasks">requests whose user cannot be identified</a>.</td></tr>
+<tr><td><code>INVALID</code></td><td>The user that was passed violates the rules. Examples are a user ID in violation, a principal that cannot be read and a request attribute that is not a <code>ContexaSubject</code>.</td></tr>
+<tr><td><code>FAILED</code></td><td>The resolver or the mapper of the application threw an exception.</td></tr>
+</tbody>
+</table>
+<p>In the admin console, <strong>Zero Trust → User bridge status</strong> (<code>/contexa/admin/zero-trust/bridge</code>) shows the results, the sources, the problems with recommended actions, and the users that could not be merged. The numbers are totals since that server (node) started.</p>
+<p>The same problem (<code>SubjectProblem</code>) is written to the error log at most once a minute, without the user ID or the mail address. When a principal of the application's own type cannot be read, the entry is <code>[Contexa] Bridge: the signed-in Spring Security principal is of none of the kinds Spring Security names a user by ...</code> (ERROR). Add a <a href="#subject-mapper"><code>ContexaSubjectMapper</code></a> bean in this case.</p>
+
+<h2 id="mirror">User copy</h2>
+<p>CONTEXA stores a copy of each user who signs in through the application in the user table of its own database. The admin console and policies use this data to manage the user. The password is a random value, so the copy cannot be used to sign in.</p>
+<table>
+<thead><tr><th>Item</th><th>Behavior</th></tr></thead>
+<tbody>
+<tr><td>When it is stored</td><td>Only when a stored value changes, such as the user ID, the sign-in source, the display name, the sign-in method, the authorities, the mail address, the organization or the department. The IP address of a request, a renewed token and the authorization result of a request do not cause a write.</td></tr>
+<tr><td>Last sign-in time and IP address</td><td>Stored only at sign-in and when the copy is created.</td></tr>
+<tr><td>Lookup interval</td><td>While the values of a user stay the same, the database is not read for <code>contexa.bridge.sync.min-refresh-interval-seconds</code> (60 seconds by default). With 0 or less, the result is not kept.</td></tr>
+<tr><td>Excluded accounts</td><td>The accounts of CONTEXA. They are the accounts that the main chain signs in under <code>FULL + CONTEXA_OWNED</code>, and the administrators of the admin console.</td></tr>
+<tr><td>Copy disabled by an administrator</td><td>Synchronization does not enable it again.</td></tr>
+<tr><td>Disabling synchronization</td><td><code>contexa.bridge.sync.enabled=false</code></td></tr>
+</tbody>
+</table>
+<h3 id="mirror-mail">Management of the mail address</h3>
+<p>Step-up codes go to the mail address in the copy, so a stored address does not change immediately when the application passes another value. This prevents a person who holds a session from changing the mail address in the profile and receiving the code at another address.</p>
+<table>
+<thead><tr><th>Situation</th><th>Handling</th></tr></thead>
+<tbody>
+<tr><td>A real address is passed for the first time</td><td>It is stored immediately.</td></tr>
+<tr><td>An address other than the stored one is passed</td><td>It is kept as a pending address. It takes effect when the user proves the stored address and then the pending one, or when an administrator enters the address.</td></tr>
+<tr><td>No mail address is passed</td><td>The stored real address is kept, or the field stays empty. No address is made up.</td></tr>
+<tr><td>Same mail address as another user</td><td>The copy is stored, but no step-up code is sent to it. Mail addresses have to be unique only among CONTEXA accounts.</td></tr>
+</tbody>
+</table>
+<p>The mail address comes from the <code>ContexaSubject</code> with a resolver or a request attribute. With Spring Security it is the <code>email</code> in the authentication object (<a href="#security-context-keys">key names</a>). When there is none, the mail provider bean is called.</p>
+<details class="more"><summary>Key of the row and length limits<small>Key formula, handling of long values</small></summary><div>
+<ul>
+<li><strong>Key of the row:</strong> <code>brg_</code> + SHA-256(<code>SUBJECT</code> | organization (<code>GLOBAL</code> when there is none) | user ID). The user ID follows the same rules as decisions (NFKC normalization, case ignored). The source of the identity (Spring Security, resolver, request attribute) is not part of the key.</li>
+<li><strong>Values longer than the column:</strong> They are cut to the column length, so storing does not fail. Examples are a department given as a long organization path, a phone number with an extension and a long profile image address.</li>
+<li><strong>Mail address over 255 characters:</strong> It is handled as missing.</li>
+<li><strong>User ID over 255 characters:</strong> It violates the rules, so no copy is created and one error log entry is written.</li>
+</ul>
+</div></details>
+
+<h2 id="settings">Key settings</h2>
+<p>Most applications use the defaults. Set the trusted proxies when the application runs behind a proxy.</p>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.bridge.enabled</code></td><td><code>true</code></td><td>Whether the authentication bridge, which identifies the user of each request, is enabled. With <code>false</code>, users are not identified and decisions have fewer facts.</td><td>When the authentication bridge is not used</td></tr>
+<tr><td><code>contexa.bridge.ownership</code></td><td><code>HOST_OWNED</code><br>(<code>CONTEXA_OWNED</code> with <code>mode=FULL</code>)</td><td>Selects which component is used when the application and CONTEXA both have one of the same kind (<code>UserDetailsService</code>, <code>JwtDecoder</code> and others). <code>HOST_OWNED</code> uses the components of the application, and <code>CONTEXA_OWNED</code> adds those of CONTEXA where the application has none.</td><td>Usually left unset. To delegate sign-in to CONTEXA, use <code>@EnableAISecurity(mode = SecurityMode.FULL)</code> (<a href="../autoconfigure/ai-security.html#modes">distinction between the three settings</a>).</td></tr>
+<tr><td><code>contexa.bridge.populate-security-context</code></td><td><code>true</code></td><td>Whether the user identified by the bridge is added to an empty <code>SecurityContext</code> under <code>FULL</code>. Under <code>SANDBOX</code> it is never added.</td><td><code>false</code> when the application sets the <code>SecurityContext</code> under <code>FULL</code></td></tr>
+<tr><td><code>contexa.bridge.identity-sources</code></td><td><code>spring-security, resolver, request-attribute</code></td><td>Sets the sources of the identity and their order. A source without a user is skipped, and startup is refused when a name is unknown or the value is empty.</td><td>To change the order or to use a single source</td></tr>
+<tr><td><code>contexa.bridge.email-sources</code></td><td><code>claim:email, provider</code></td><td>Sets where the mail address of a Spring Security user is looked up, and in which order. <code>claim:&lt;name&gt;</code> is a claim of the token or the OAuth2 login, and <code>provider</code> is the <code>BridgeUserEmailProvider</code> bean. With <code>provider</code>, the bean is also called for users without a mail address passed by a resolver or a request attribute.</td><td>When the mail address is in another claim (for example, <code>claim:mail</code>)</td></tr>
+<tr><td><code>contexa.bridge.resolver.exclude-paths</code></td><td>None</td><td>Sets the paths on which the resolver is not called (Ant patterns on the servlet path).</td><td>When many paths need no user, such as static resources</td></tr>
+<tr><td><code>contexa.bridge.resolver.slow-threshold</code></td><td><code>100ms</code></td><td>The time after which a slow resolver is recorded as a problem (<code>RESOLVER_SLOW</code>). The call is not interrupted, and startup is refused for a negative value.</td><td>To match the normal response time of the resolver</td></tr>
+<tr><td><code>contexa.bridge.network.trusted-proxies</code></td><td>None</td><td>Sets the proxies (IP, CIDR) whose <code>X-Forwarded-For</code> is trusted when the client IP is determined.</td><td>When the application is behind a load balancer or a proxy</td></tr>
+<tr><td><code>contexa.bridge.network.trusted-proxy-validation-enabled</code></td><td><code>true</code></td><td>Whether trusted proxy validation is enabled. With <code>false</code>, the client IP is determined in the previous way, which trusts <code>X-Forwarded-For</code> from any sender.</td><td>Do not change it. With <code>false</code>, a client can forge its IP address.</td></tr>
+<tr><td><code>contexa.bridge.step-up.reauthentication-url</code></td><td>None</td><td>Sets the address to which the step-up page under <code>SANDBOX</code> sends the user for the application's own MFA or for re-authentication at the identity provider. An example is an OIDC authorization request with <code>prompt=login</code> or <code>max_age=0</code>. When it is empty, this method is not shown.</td><td>When the application can re-authenticate the user itself. A <code>CHALLENGE</code> is released once a later request shows an MFA completion newer than it (<a href="../identity/zero-trust-filters.html#host-step-up">step-up under <code>SANDBOX</code></a>).</td></tr>
+<tr><td><code>contexa.bridge.sync.synthetic-email-domain</code></td><td><code>shadow.contexa.local</code></td><td>Sets the domain of the addresses that earlier versions created for users without a mail address. Addresses in this domain are not treated as real, so no step-up code is sent to them, and they are cleared the next time the copy is stored. The current version creates no addresses.</td><td>When this value was changed in an earlier version, set the same value</td></tr>
+<tr><td><code>contexa.bridge.sync.enabled</code></td><td><code>true</code></td><td>Whether synchronization of user copies is enabled.</td><td>When user copies are not stored</td></tr>
+</tbody>
+</table>
+<p>All <code>contexa.bridge.*</code> settings are in <a href="../../install/configuration/index-all.html#contexa-bridge">All Settings</a>.</p>
+
+<h3 id="security-context-keys">Key names for sign-in information</h3>
+<p>When the application stores sign-in information under names other than the defaults, add those names to the list of the matching setting. CONTEXA uses these key names to find the sign-in method, MFA, the authentication time, the authorities and more in the details and the principal of the <code>Authentication</code>.</p>
+<ul>
+<li><strong>Where it looks:</strong> In the details, then in the principal. When an object has a <code>claims</code> or <code>attributes</code> map (JWT claims, OAuth2 user attributes), that map is checked too.</li>
+<li><strong>Information with a single value:</strong> The names are checked from the start of the list, and the first value found is used.</li>
+<li><strong>Information with several values:</strong> For <code>amr</code>, roles, authorities and scopes, all values in the details and the principal are collected.</li>
+</ul>
+<details class="more"><summary>List of key name settings<small>9 for sign-in information, 9 for authorization information</small></summary><div>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.bridge.authentication.prefer-security-context</code></td><td><code>true</code></td><td>Whether sign-in information is looked up in the Spring Security sign-in. With <code>false</code>, it is not, and decisions have fewer facts. <code>contexa.bridge.authentication.security-context.enabled=false</code> has the same effect.</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.display-name-keys</code></td><td><code>displayName, name, fullName, userName, username, preferred_username</code></td><td>Key names for the display name. When there is none, the username of the <code>UserDetails</code> is used, then the user ID.</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.principal-type-keys</code></td><td><code>principalType, userType, actorType, token_use</code></td><td>Key names for the type of user. When there is none, the class name of the principal is used.</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.authentication-type-keys</code></td><td><code>authenticationType, authMethod, loginMethod, method, factorType</code></td><td>Key names for the sign-in method. When there is none, it is derived from <code>amr</code>, and without <code>amr</code> the class name of the authentication object is used.</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.authentication-assurance-keys</code></td><td><code>authenticationAssurance, authLevel, loa, acr</code></td><td>Key names for the assurance level.</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.mfa-keys</code></td><td><code>mfa, mfaVerified, mfaCompleted, secondFactorVerified</code></td><td>Key names for the completion of MFA. When there is none, it is derived from <code>amr</code>.</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.auth-time-keys</code></td><td><code>authenticationTime, authenticatedAt, loginTime, auth_time</code></td><td>Key names for the authentication time. Do not add the issue time of a token (<code>iat</code>).</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.amr-keys</code></td><td><code>amr</code></td><td>Key names for the RFC 8176 values from which the sign-in method and the use of MFA are derived.</td></tr>
+<tr><td><code>contexa.bridge.authentication.security-context.attribute-keys</code></td><td><code>organizationId, orgId, tenantId, department, team, email, loginIp, authenticationType, authenticationAssurance, mfaVerified, mfaCompleted, authenticatedAt, loginTime, iss, aud, azp, scope, scp, amr, acr, challengeVerifiedAt</code></td><td>Key names for values included with the sign-in information. The organization and the mail address of the user copy also come from here.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.enabled</code></td><td><code>true</code></td><td>Whether authorization information is looked up by the key names below. With <code>false</code>, it is built from the authorities of the sign-in.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.role-keys</code></td><td><code>effectiveRoles, roles, roleSet, groups</code></td><td>Key names for roles.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.authority-keys</code></td><td><code>effectiveAuthorities, authorities, permissions, grantedAuthorities, scope, scp</code></td><td>Key names for authorities. The values found are added to the authorities of the <code>Authentication</code>.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.authorization-effect-keys</code></td><td><code>authorizationEffect, effect, decision, decisionEffect</code></td><td>Key names for the authorization result of the application (allowed, denied).</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.privileged-keys</code></td><td><code>privileged, isPrivileged, privilegedFlow</code></td><td>Key names that show whether a request is privileged.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.policy-id-keys</code></td><td><code>policyId, policy, decisionPolicy</code></td><td>Key names for the policy ID of the application.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.policy-version-keys</code></td><td><code>policyVersion, version</code></td><td>Key names for the policy version of the application.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.scope-tag-keys</code></td><td><code>scopeTags, scopes, scope, permissionScopes, scp</code></td><td>Key names for the tags of the authority scope.</td></tr>
+<tr><td><code>contexa.bridge.authorization.security-context.attribute-keys</code></td><td><code>authorizationEffect, effect, privileged, policyId, policyVersion, scopeTags, scopes, scope, scp, roles, effectiveRoles, permissions, effectiveAuthorities</code></td><td>Key names for values included with the authorization information.</td></tr>
+</tbody>
+</table>
+</div></details>
+
+<h2 id="extension">Extension points</h2>
+<p>CONTEXA uses beans of the following types when the application declares them.</p>
+<table>
+<thead><tr><th>Type</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>ContexaSubjectResolver</code></td><td>Returns the user of a request from the application's own sign-in state (<a href="#resolver">resolver</a>). Declare only one bean; startup is refused with two or more.</td></tr>
+<tr><td><code>ContexaSubjectMapper</code></td><td>Maps a principal of the application's own type to a <code>ContexaSubject</code> (<a href="#subject-mapper">principal mapping</a>). Declare only one bean; startup is refused with two or more.</td></tr>
+<tr><td><code>BridgeUserEmailProvider</code></td><td>Provides the mail address for a user ID when the sign-in information has none (<a href="#mail-provider">mail provider</a>). Declare only one bean.</td></tr>
+<tr><td><code>AuthenticationStampResolver</code>, <code>AuthorizationStampResolver</code>, <code>DelegationStampResolver</code></td><td>Add or change the components that create the facts for decisions (sign-in, authorities, delegation). Set the order with <code>@Order</code>.</td></tr>
+<tr><td><code>BridgeUserMirrorSyncService</code></td><td>Changes how user copies are stored.</td></tr>
+<tr><td><code>AgentClientDirectory</code></td><td>Provides the clients and accounts that belong to approved agents (<a href="../agent/overview.html">Agents as Security Subjects</a>).</td></tr>
+</tbody>
+</table>
+
+<h2 id="related">Related documents</h2>
+<ul class="links">
+<li><a href="../../install/spring-boot.html">Integrating with Existing Spring Security</a><span>Integration procedure, behavior that changes, comparison of the two security modes</span></li>
+<li><a href="../autoconfigure/ai-security.html">Enabling CONTEXA and Security Modes</a><span>Selection criteria and verification of activation</span></li>
+<li><a href="../identity/zero-trust-filters.html">Applying Stored Decisions</a><span>How decisions apply to the identified user</span></li>
+<li><a href="../agent/overview.html">Agents as Security Subjects</a><span>Registration of agents and delegation</span></li>
+<li><a href="overview.html">Common Contracts</a><span>Types and terms shared by the modules</span></li>
+</ul>

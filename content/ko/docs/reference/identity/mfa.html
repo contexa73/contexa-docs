@@ -1,185 +1,134 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">홈</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">레퍼런스</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">적응형 MFA</span>
-          </nav>
+<h1>적응형 MFA</h1>
+<p class="lead">1차 로그인 다음에 메일 일회용 코드나 패스키를 추가로 확인하는 다단계 인증(MFA)입니다. 사용자에게 저장된 판정에 따라 MFA를 요구하거나 로그인을 차단하고, 로그인 후에도 위험이 감지되면 다시 요구합니다.</p>
+<div class="learn"><b>이 문서에서 확인할 내용</b><ul><li>MFA를 요구하는 시점과 결정 기준</li><li>2차 요소, 화면, 흐름의 구성 방법</li><li>응답 형식과 자바스크립트 SDK</li></ul></div>
+<div class="note"><b>보안 모드 <code>FULL</code>에 적용됩니다</b><p>기본 보안 모드 <code>SANDBOX</code>에서는 애플리케이션이 로그인을 담당하고, 애플리케이션 사용자를 위한 CONTEXA MFA 흐름을 생성하지 않습니다. 추가 인증 판정은 <a href="zero-trust-filters.html#host-step-up"><code>SANDBOX</code>의 추가 인증</a>으로 처리합니다. 기존 로그인과 MFA의 결과를 CONTEXA에 전달하는 방법은 <a href="../common/bridge.html#mfa">MFA와 로그인 방식의 전달</a>에 있습니다.</p></div>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-info">contexa-identity</span>
-            </div>
-            <h1>적응형 MFA</h1>
-            <p class="lead">1차 로그인(폼 · REST) 뒤에 2차 요소(메일 일회용 코드 · 패스키)를 요구하는 MFA 흐름을 켜는 방법입니다. MFA가 필요한지를 무엇이 정하는지, 화면과 주소, 응답 형식, 로그인 뒤 추가 인증, 자바스크립트 SDK, 설정을 설명합니다.</p>
-          </div>
+<h2 id="overview">MFA의 요구 시점</h2>
+<p>CONTEXA는 새로 로그인할 때와 로그인한 사용자가 추가 인증 판정을 받았을 때 MFA를 요구합니다.</p>
+<table>
+<thead><tr><th>시점</th><th>요구 조건</th><th>시작 방법</th><th>완료 후</th></tr></thead>
+<tbody>
+<tr><td>새 로그인</td><td>1차 로그인에 성공하고 <a href="#policy">MFA 정책</a>이 MFA가 필요하다고 결정</td><td>첫 2차 요소의 화면을 자동으로 표시</td><td>로그인 완료</td></tr>
+<tr><td>로그인 후의 요청<br>(<a href="#step-up">로그인 후 추가 인증</a>)</td><td>저장된 판정이 <span class="st challenge">추가 인증</span></td><td>요청을 중단하고 안내 화면이나 401 응답으로 MFA 시작</td><td>판정이 허용으로 변경</td></tr>
+</tbody>
+</table>
+<figure class="dia">
+<figcaption><strong>새 로그인의 처리 결과</strong>1차 로그인에 성공한 후 MFA 정책의 결정에 따라 네 가지로 나뉩니다.</figcaption>
+<ol class="flow">
+<li class="request"><b>1차 로그인</b><span><code>POST /mfa/login</code>(폼) 또는 <code>POST /api/mfa/login</code>(REST)</span></li>
+<li class="contexa"><b>MFA 정책의 결정</b><span>MFA 정책 공급자(<code>MfaPolicyProvider</code>)와 평가기</span></li>
+</ol>
+<p class="then">결정에 따라</p>
+<ul class="outcomes">
+<li class="challenge"><b>MFA 필요</b><span>첫 요소의 화면을 자동으로 표시</span></li>
+<li class="allow"><b>MFA 필요 없음</b><span>즉시 로그인 완료</span></li>
+<li class="escalate"><b>검토 보류</b><span>차단과 같은 응답(403)</span></li>
+<li class="block"><b>차단</b><span>403 <code>AUTHENTICATION_BLOCKED</code></span></li>
+</ul>
+</figure>
+<p>2차 요소는 메일 <strong>일회용 코드</strong>(<code>.ott()</code>)와 <strong>패스키</strong>(<code>.passkey()</code>) 두 가지입니다. 인증 애플리케이션 코드(TOTP)와 문자 메시지(SMS)는 제공하지 않습니다.</p>
 
-          <div class="callout callout-info">
-            <strong>CONTEXA가 로그인을 맡는 <code>FULL</code>(주 흐름)의 기능입니다.</strong> 기본 <code>SANDBOX</code>에서는 앱의 Spring Security가 앱 사용자의 로그인을 맡고, 기본 구성은 앱 사용자를 위한 CONTEXA MFA 흐름을 만들지 않습니다. 이때 CHALLENGE는 CONTEXA의 확인 전용 추가 인증으로 처리됩니다(<a href="zero-trust-filters.html#host-step-up">SANDBOX의 추가 인증</a>). 앱의 기존 로그인 · MFA를 쓰면서 그 결과를 CONTEXA에 알리려면 <a href="../common/bridge.html#mfa">기존 로그인과 연결하기</a>를 참고합니다. <code>@EnableAISecurity(mode = SecurityMode.FULL)</code>이고 <code>PlatformConfig</code>를 정의하지 않으면 MFA 흐름 하나(폼 + 패스키 + 일회용 코드)가 기본으로 켜집니다. CONTEXA 관리 콘솔(<code>/contexa/admin</code>)의 관리자는 <code>FULL</code> + <code>CONTEXA_OWNED</code>가 아닌 세 조합(<code>SANDBOX</code> 포함)에서 앱 사용자와 따로 관리 흐름으로 로그인하며, 이 흐름도 비밀번호 다음에 패스키 또는 메일 코드를 요구하는 CONTEXA MFA입니다.
-          </div>
-
-          <div class="callout callout-info">
-            <strong>이 페이지의 용어.</strong> <strong>MFA</strong>(다단계 인증)는 비밀번호 뒤에 확인을 한 가지 이상 더 요구하는 로그인입니다. <strong>1차 로그인</strong>은 폼이나 REST로 하는 첫 로그인이고, <strong>2차 요소</strong>(factor)는 그 뒤에 확인하는 방법(메일 일회용 코드, 패스키)입니다. <strong>MFA 정책</strong>은 이 로그인에 MFA가 필요한지 정하는 규칙이고, <strong>평가기</strong>는 그 규칙을 계산하는 코드입니다. <strong>챌린지</strong>(<code>CHALLENGE</code>)는 CONTEXA 판정 가운데 "추가 인증을 요구함"이고, <strong>단계 상승</strong>(step-up)은 이미 로그인한 사용자에게 MFA를 다시 요구하는 것입니다. <strong>SDK</strong>는 화면의 스크립트가 MFA 서버 주소를 부를 때 쓰는 자바스크립트 라이브러리입니다. 흐름 · 체인 · 상태 같은 용어는 <a href="authentication.html">로그인 방법</a>에 있습니다.
-          </div>
-
-          <h2 id="overview">개요</h2>
-          <p>1차 로그인이 성공하면 MFA 정책이 이 사용자에게 MFA가 필요한지 정합니다. 필요하면 CONTEXA가 첫 2차 요소의 화면을 바로 열고, 사용자는 "다른 방법"으로 남은 요소를 고를 수도 있습니다. 필요한 개수만큼 요소를 마치면 로그인이 끝납니다.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>1차 로그인 뒤 MFA 정책의 네 갈래</strong>정책은 이 사용자에게 저장된 Zero Trust 판정을 보고 정합니다(<a href="#policy">정책</a>).</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-node dg-request"><span class="dg-node-title">1차 로그인</span><span class="dg-node-desc"><code>POST /mfa/login</code>(폼) 또는 <code>POST /api/mfa/login</code>(REST)</span></li>
-              <li class="dg-node"><span class="dg-node-tag">CONTEXA</span><span class="dg-node-title">MFA 정책 판정</span><span class="dg-node-desc">MFA 정책 공급자(<code>MfaPolicyProvider</code>)와 평가기</span></li>
-            </ol>
-            <p class="dg-outcomes-title">판정에 따라</p>
-            <ul class="dg-outcomes">
-              <li class="dg-node dg-allow"><span class="dg-node-title">MFA 필요 없음</span><span class="dg-node-desc">바로 로그인 완료</span></li>
-              <li class="dg-node dg-challenge"><span class="dg-node-title">MFA 필요</span><span class="dg-node-desc">첫 요소 화면을 자동으로 엶</span></li>
-              <li class="dg-node dg-block"><span class="dg-node-title">차단</span><span class="dg-node-desc">403 <code>AUTHENTICATION_BLOCKED</code></span></li>
-              <li class="dg-node dg-escalate"><span class="dg-node-title">검토 보류</span><span class="dg-node-desc">차단과 같은 응답(403)</span></li>
-            </ul>
-          </figure>
-          <p>2차 요소는 메일 <strong>일회용 코드</strong>(<code>.ott()</code>)와 <strong>패스키</strong>(<code>.passkey()</code>) 두 가지입니다. 인증 앱 코드(TOTP)와 문자 메시지(SMS) 요소는 없습니다.</p>
-
-          <h2 id="quick-start">가장 간단한 MFA</h2>
-          <pre><code class="language-java">registry
+<h2 id="quick-start">기본 구성</h2>
+<p><code>@EnableAISecurity(mode = SecurityMode.FULL)</code>을 지정하고 <code>PlatformConfig</code>를 정의하지 않으면 MFA 흐름 하나가 기본으로 활성화됩니다. 이 흐름은 폼 로그인, 패스키, 일회용 코드로 구성됩니다. 직접 구성할 때는 다음과 같이 작성합니다.</p>
+<pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
                 .passkey(Customizer.withDefaults())
                 .ott(Customizer.withDefaults()))
         .session(Customizer.withDefaults())
         .build();</code></pre>
-          <ul>
-            <li>CONTEXA가 로그인 화면 <code>GET /mfa/login</code>과 요소 화면을 만들어 줍니다. 1차 로그인 처리는 <code>POST /mfa/login</code>입니다.</li>
-            <li>흐름 이름은 <code>mfa</code>, 기본 order는 200, 체인 빈은 <code>contexamfaSecurityFilterChain1</code>처럼 붙습니다(순번은 흐름 전체에서 센 값).</li>
-            <li>1차 로그인은 <code>formLogin</code>과 <code>restLogin</code> 가운데 하나입니다(<code>.primaryAuthentication(...)</code> 필수).</li>
-            <li>2차 요소가 하나도 없으면 시작이 실패합니다. <code>.mfa()</code> 안에서 <code>.form()</code> · <code>.rest()</code>를 부르면 <code>UnsupportedOperationException</code>이 납니다. 같은 요소를 두 번 적으면(<code>.ott(...)</code> 두 번 등) 애플리케이션이 시작하지 않습니다.</li>
-          </ul>
-          <div class="callout callout-warning">
-            <strong>일회용 코드 요소에는 메일 발송 설정이 필요합니다.</strong> 코드는 Spring 메일(<code>spring.mail.*</code>)로 보내며, 발송기가 없으면 <code>contexa.auth.ott.fail-on-email-error</code>(기본 <code>true</code>)에 따라 코드 발급이 실패합니다. MFA 안의 코드는 6자리이며 <code>contexa.auth.mfa.otp-token-validity-seconds</code>(기본 300초) 동안 유효합니다. 같은 주소로는 <code>contexa.auth.mfa.email-resend-interval-seconds</code>(기본 120초)에 메일 한 통만 보내므로, 그 안에 다시 요청하면 먼저 받은 코드를 씁니다. 개발 프로파일에서는 코드가 로그에도 남습니다(<a href="authentication.html#ott">일회용 코드</a>).
-          </div>
-          <h3 id="mfa-verify">확인하기</h3>
-          <ul>
-            <li>보호된 주소를 열면 <code>/mfa/login</code> 화면으로 갑니다.</li>
-            <li>1차 로그인 뒤 MFA가 필요하면 첫 요소 화면(예: <code>/mfa/challenge/passkey</code>)이 열립니다. 처음 로그인하는 사용자는 저장된 판정이 없으므로 MFA를 거칩니다.</li>
-          </ul>
+<ul>
+<li><strong>화면:</strong> CONTEXA가 로그인 화면 <code>GET /mfa/login</code>과 요소별 화면을 생성합니다. 1차 로그인은 <code>POST /mfa/login</code>에서 처리합니다.</li>
+<li><strong>1차 로그인(필수):</strong> <code>.primaryAuthentication(...)</code>에 <code>formLogin</code>과 <code>restLogin</code> 중 하나를 지정합니다.</li>
+<li><strong>2차 요소(필수):</strong> 하나 이상 지정합니다. 요소가 없거나 같은 요소를 두 번 지정하면 기동을 중단합니다.</li>
+<li><strong>이름과 순서:</strong> 흐름 이름은 <code>mfa</code>, 기본 <code>order</code>는 200입니다. 체인 빈의 이름은 <code>contexamfaSecurityFilterChain1</code>과 같으며, 순번은 전체 흐름에서 센 값입니다.</li>
+<li><strong>사용할 수 없는 메서드:</strong> <code>.mfa()</code> 안에서 <code>.form()</code>이나 <code>.rest()</code>를 호출하면 <code>UnsupportedOperationException</code>이 발생합니다.</li>
+</ul>
+<div class="note warn"><b>일회용 코드에는 메일 서버가 필요합니다</b><ul>
+<li>코드는 Spring 메일(<code>spring.mail.*</code>)로 전송합니다. 메일 발송기가 없으면 <code>contexa.auth.ott.fail-on-email-error</code>(기본 <code>true</code>)에 따라 코드 발급이 실패합니다.</li>
+<li>개발 프로파일에서는 코드를 로그에도 기록합니다(<a href="authentication.html#ott">일회용 코드</a>).</li>
+<li>MFA의 코드는 6자리이며 기본 300초 동안 유효합니다. 같은 주소로는 기본 120초에 한 통만 전송하므로, 그 안에 다시 요청하면 먼저 받은 코드를 사용합니다(<a href="#settings">주요 설정</a>).</li>
+</ul></div>
+<h3 id="mfa-verify">동작 확인</h3>
+<ol>
+<li>보호된 주소를 열면 <code>/mfa/login</code> 화면으로 이동합니다.</li>
+<li>1차 로그인에 성공하면 첫 요소의 화면(예: <code>/mfa/challenge/passkey</code>)이 표시됩니다. 처음 로그인하는 사용자는 저장된 판정이 없으므로 MFA를 수행합니다.</li>
+</ol>
 
-          <h2 id="factors">2차 요소와 필요한 개수</h2>
-          <p>1차 로그인은 0번, 2차 요소는 적은 순서대로 1번, 2번, …이 됩니다. <code>requiredFactors(n)</code>로 마쳐야 하는 요소 개수를 정합니다.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th><code>requiredFactors</code></th><th>동작</th></tr></thead>
-            <tbody>
-              <tr><td>정하지 않음</td><td>등록한 요소를 모두 마쳐야 합니다</td></tr>
-              <tr><td>1</td><td>아무 요소 하나. 첫 요소가 자동으로 열리고 "다른 방법" 링크로 남은 요소를 고를 수 있습니다(마친 요소는 목록에서 빠짐)</td></tr>
-              <tr><td>N</td><td>N개를 마쳐야 합니다. 하나를 마치면 다음 요소가 자동으로 이어집니다</td></tr>
-              <tr><td>요소 수보다 큼</td><td>끝까지 완료할 수 없습니다. 시작할 때 검사하지 않으므로 주의해야 합니다. 예외로, 패스키 라이브러리(webauthn4j)가 없어 패스키 요소가 빠지고 남은 요소로 개수를 채울 수 없으면 시작이 멈춥니다</td></tr>
-            </tbody>
-          </table></div>
-          <pre><code class="language-java">registry
+<h2 id="factors">2차 요소와 필요한 개수</h2>
+<p>기본 동작은 등록한 요소를 모두 확인하는 것입니다. <code>requiredFactors(n)</code>으로 확인해야 하는 요소의 개수를 지정합니다. 요소는 지정한 순서대로 1번, 2번이 되며, 1차 로그인은 0번입니다.</p>
+<table>
+<thead><tr><th><code>requiredFactors</code></th><th>동작</th></tr></thead>
+<tbody>
+<tr><td>지정하지 않음</td><td>등록한 요소를 모두 확인합니다.</td></tr>
+<tr><td>1</td><td>요소 하나만 확인합니다. 첫 요소의 화면이 자동으로 표시되며, "다른 방법" 링크로 남은 요소를 선택할 수 있습니다. 완료한 요소는 목록에서 제외합니다.</td></tr>
+<tr><td>N</td><td>요소 N개를 확인합니다. 하나를 완료하면 다음 요소로 자동 진행합니다.</td></tr>
+<tr><td>등록한 요소 수보다 큰 값</td><td>로그인을 완료할 수 없습니다. 기동 시 검사하지 않으므로 값을 직접 확인해야 합니다.</td></tr>
+</tbody>
+</table>
+<p>다음 구성은 패스키를 먼저 요구하고, 패스키가 없는 사용자는 일회용 코드로 인증하도록 허용합니다.</p>
+<pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
                 .passkey(Customizer.withDefaults())
                 .ott(Customizer.withDefaults())
-                .requiredFactors(1))   // 패스키를 먼저 열고, 패스키가 없는 기기는 일회용 코드로
+                .requiredFactors(1))   // 패스키를 먼저 표시하고, 패스키가 없는 단말은 일회용 코드를 사용
         .session(Customizer.withDefaults())
         .build();</code></pre>
+<ul>
+<li><strong>패스키 라이브러리가 없는 경우:</strong> webauthn4j가 없으면 패스키 요소를 제외합니다. 남은 요소로 필요한 개수를 채울 수 없으면 기동을 중단합니다.</li>
+<li><strong>다른 계정의 패스키:</strong> <em class="since">0.3.0 다음 배포</em>부터 로그인하거나 인증하는 계정의 패스키만 허용합니다. 다른 계정의 패스키는 정보를 저장하기 전에 401로 거부하고 실패한 시도로 계산합니다.</li>
+</ul>
 
-          <p><strong>다른 계정의 패스키.</strong> 0.3.0 다음 배포부터 패스키 단계는 지금 로그인하거나 인증하는 계정의 패스키만 받습니다. 다른 계정의 패스키는 아무것도 저장하기 전에 401로 거부하고, 실패한 시도로 셉니다.</p>
-
-          <h2 id="pages">화면과 주소</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>화면 · 주소</th><th>기본값</th><th>설정</th></tr></thead>
-            <tbody>
-              <tr><td>1차 로그인 화면 · 처리(폼)</td><td><code>/mfa/login</code></td><td><code>contexa.auth.urls.primary.form-login-page</code> · <code>form-login-processing</code></td></tr>
-              <tr><td>1차 로그인 처리(REST)</td><td><code>/api/mfa/login</code></td><td><code>contexa.auth.urls.primary.rest-login-processing</code></td></tr>
-              <tr><td>요소 선택 화면</td><td><code>/mfa/select-factor</code></td><td><code>contexa.auth.urls.mfa.select-factor</code></td></tr>
-              <tr><td>일회용 코드 요청 화면</td><td><code>/mfa/ott/request-code-ui</code></td><td><code>contexa.auth.urls.factors.ott.request-code-ui</code></td></tr>
-              <tr><td>일회용 코드 발급</td><td><code>POST /mfa/ott/generate-code</code></td><td><code>contexa.auth.urls.factors.ott.code-generation</code></td></tr>
-              <tr><td>일회용 코드 입력 화면</td><td><code>/mfa/challenge/ott</code></td><td><code>contexa.auth.urls.factors.ott.challenge-ui</code></td></tr>
-              <tr><td>일회용 코드 확인</td><td><code>POST /login/mfa-ott</code></td><td><code>contexa.auth.urls.factors.ott.login-processing</code></td></tr>
-              <tr><td>패스키 화면</td><td><code>/mfa/challenge/passkey</code></td><td><code>contexa.auth.urls.factors.passkey.challenge-ui</code></td></tr>
-              <tr><td>패스키 확인</td><td><code>POST /login/mfa-webauthn</code></td><td><code>contexa.auth.urls.factors.passkey.login-processing</code></td></tr>
-            </tbody>
-          </table></div>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>요소별 화면 이동</strong>1차 로그인 뒤 열린 요소에서 시작하고, 선택 화면에서 다른 요소로 바꿀 수 있습니다.</figcaption>
-            <div class="dg-compare">
-              <div class="dg-side"><p class="dg-side-title">일회용 코드</p><ul><li>요청 화면 <code>/mfa/ott/request-code-ui</code></li><li>코드 발급 <code>POST /mfa/ott/generate-code</code> → 메일</li><li>입력 화면 <code>/mfa/challenge/ott</code></li><li>확인 <code>POST /login/mfa-ott</code></li></ul></div>
-              <div class="dg-side"><p class="dg-side-title">패스키</p><ul><li>화면 <code>/mfa/challenge/passkey</code></li><li>브라우저 <code>navigator.credentials.get()</code></li><li>확인 <code>POST /login/mfa-webauthn</code></li></ul></div>
-            </div>
-          </figure>
-          <h3 id="mfa-page">화면 주소 바꾸기</h3>
-          <p><code>mfaPage(...)</code>로 화면 주소를 바꾸면 CONTEXA는 그 주소의 화면을 만들지 않고 요청을 앱으로 넘깁니다. 그 화면은 앱이 만들어야 합니다.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>메서드</th><th>바꾸는 화면</th></tr></thead>
-            <tbody>
-              <tr><td><code>selectFactorPage(String)</code></td><td>요소 선택 화면</td></tr>
-              <tr><td><code>ottPages(String requestUrl, String verifyUrl)</code></td><td>일회용 코드 요청 · 입력 화면을 함께</td></tr>
-              <tr><td><code>ottRequestPage(String)</code></td><td>일회용 코드 요청 화면</td></tr>
-              <tr><td><code>ottVerifyPage(String)</code></td><td>일회용 코드 입력 화면</td></tr>
-              <tr><td><code>passkeyChallengePages(String)</code></td><td>패스키 화면</td></tr>
-              <tr><td><code>configurePageUrl(String)</code></td><td>MFA 설정 화면</td></tr>
-              <tr><td><code>failurePageUrl(String)</code></td><td>MFA 실패 화면</td></tr>
-            </tbody>
-          </table></div>
-          <pre><code class="language-java">registry
-        .mfa(mfa -&gt; mfa
-                .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
-                .ott(Customizer.withDefaults())
-                .mfaPage(page -&gt; page
-                        .selectFactorPage("/mfa/select")
-                        .ottPages("/mfa/ott/request", "/mfa/ott/verify")
-                        .failurePageUrl("/mfa/failed")))
-        .session(Customizer.withDefaults())
-        .build();</code></pre>
-          <h3 id="custom-login">직접 만든 1차 로그인 화면</h3>
-          <ul>
-            <li><code>formLogin(form -&gt; form.loginPage("/login"))</code>처럼 <code>loginPage</code>를 주면 CONTEXA는 로그인 화면을 만들지 않습니다. 앱이 그 화면을 만들고, 화면은 <code>POST /mfa/login</code>으로 보내야 합니다.</li>
-            <li><code>defaultLoginUrl("/signin")</code>은 처리 주소만 바꿉니다. CONTEXA가 만든 화면은 <code>/mfa/login</code>에 그대로 있고 <code>POST /signin</code>으로 제출합니다.</li>
-            <li><code>restLogin</code>이면 CONTEXA가 1차 로그인 화면을 언제나 <code>contexa.auth.urls.primary.form-login-page</code>(기본 <code>/mfa/login</code>, 흐름의 접두사 아래)에 만들고, 그 화면은 REST 처리 주소로 JSON을 보냅니다.</li>
-            <li>MFA 1차 <code>formLogin</code>에는 <code>rawFormLogin(...)</code>을 쓸 수 없습니다. 1차 로그인은 CONTEXA 자체 필터가 처리하므로 기동이 멈춥니다. form 옵션을 씁니다.</li>
-          </ul>
-          <h3 id="custom-pages">직접 만든 MFA 화면의 규칙</h3>
-          <p>모양(CSS · 배치 · 로고 · 문구)은 자유롭게 바꿀 수 있습니다. 다만 CONTEXA 스크립트가 아래 요소를 찾으므로 그대로 두어야 합니다.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>필수 요소</th><th>값</th></tr></thead>
-            <tbody>
-              <tr><td>스크립트</td><td><code>/js/contexa-mfa-sdk.js</code>(모든 화면)와 화면별 <code>/js/contexa-login-page.js</code> · <code>/js/contexa-ott-request-page.js</code> · <code>/js/contexa-ott-verify-page.js</code> · <code>/js/contexa-passkey-page.js</code></td></tr>
-              <tr><td>CSRF 메타 태그</td><td><code>&lt;meta name="_csrf"&gt;</code>와 <code>&lt;meta name="_csrf_header"&gt;</code>에 Spring Security의 CSRF 토큰 값 · 헤더 이름</td></tr>
-              <tr><td>화면 설정 요소</td><td><code>id="contexa-page-config"</code>와 그 <code>data-*</code> 속성(<code>data-token-persistence</code>, <code>data-select-factor-url</code>, <code>data-failure-url</code>, <code>data-max-attempts</code>, <code>data-attempts-made</code>)</td></tr>
-              <tr><td>입력 id</td><td>로그인 화면 <code>username</code> · <code>password</code>, 코드 입력 화면 <code>token</code>, 안내 영역 <code>message-area</code> · <code>errorMessage</code></td></tr>
-              <tr><td>숨은 입력 이름</td><td><code>_csrf</code>(CSRF 토큰), <code>mfaSessionId</code>(MFA 세션). CONTEXA가 만든 화면은 이 둘을 자동으로 넣습니다</td></tr>
-              <tr><td>폼 id</td><td><code>ottRequestForm</code>, <code>verifyForm</code>, <code>resendForm</code></td></tr>
-              <tr><td>버튼 id</td><td><code>loginButton</code>, <code>sendCodeButton</code>, <code>verifyButton</code>, <code>resendButton</code>, <code>authButton</code></td></tr>
-              <tr><td>요소 선택 화면</td><td>화면 스크립트가 따로 없습니다. 화면은 SDK를 올리고 <code>mfa.selectFactor('MFA_OTT')</code> 또는 <code>mfa.selectFactor('MFA_PASSKEY')</code>(1차 로그인 응답의 <code>availableFactors</code>에 있는 이름)를 부른 뒤, 화면 스크립트가 응답의 <code>nextStepUrl</code>로 직접 이동합니다. SDK의 <code>selectFactor</code>는 결과만 돌려주고 화면을 옮기지 않습니다</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li><strong>계정 이름과 MFA 세션.</strong> SDK로 1차 로그인을 하면 SDK가 둘 다 <code>sessionStorage</code>(<code>mfaUsername</code>, <code>mfaSessionId</code>)에 둡니다. 코드 요청 form은 <code>username</code>과 <code>_csrf</code>를 보내며, 화면은 <code>username</code>을 <code>sessionStorage.getItem('mfaUsername')</code>으로 채웁니다. CONTEXA가 만드는 화면은 둘 다 스스로 채웁니다.</li>
-            <li>화면 설정 요소가 없으면 화면 스크립트는 그 요소가 없다고 메시지 영역에 알리고 멈춥니다(버튼이 동작하지 않음).</li>
-            <li>코드 입력 스크립트는 틀린 코드(<code>MFA_FACTOR_VERIFICATION_FAILED</code>)만 시도로 셉니다. 시도 한도에 이르면 입력을 막고, 같은 세션의 다른 요청이 처리 중이면(429 <code>MFA_BUSY_RETRY</code>) 다시 시도하라고 알리며, 로그인이 끝났으면(제한 시간, 세션 없음) 그렇게 알리고 응답의 <code>redirectUrl</code>로 이동합니다.</li>
-            <li>패스키를 쓸 수 없으면 패스키 스크립트는 <code>data-failure-url</code>에 <code>?error=passkey_failed</code>를 붙여 이동합니다. 브라우저의 원문 메시지는 콘솔에만 남깁니다.</li>
-            <li>비밀번호가 만료됐으면 로그인 스크립트는 응답의 <code>nextStepUrl</code>(비밀번호 변경 화면)로 이동합니다.</li>
-          </ul>
-
-          <h2 id="policy">MFA가 필요한지 정하는 정책</h2>
-          <p>1차 로그인이 성공하면 MFA 정책 공급자가 판정합니다. 기본 공급자는 AI 적응형 공급자(<code>AIAdaptiveMfaPolicyProvider</code>)이고, 등록된 <strong>평가기</strong> 가운데 우선순위가 가장 높고 이 사용자를 맡는 평가기 하나가 결정합니다.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>평가기</th><th>우선순위</th><th>맡는 사용자</th><th>결정</th></tr></thead>
-            <tbody>
-              <tr><td><code>AgentAccountMfaPolicyEvaluator</code></td><td>1000</td><td>승인된 에이전트의 계정</td><td>사람용 요소로 보내지 않고 CONTEXA 판정만 따릅니다</td></tr>
-              <tr><td><code>ZeroTrustPolicyEvaluator</code></td><td>100</td><td>그 밖의 모든 사용자</td><td>저장된 판정이 ALLOW여도 새 로그인에는 MFA를 요구합니다. 저장된 허용은 다른 요청의 맥락(세션 · IP · 브라우저)에서 만든 것이라 지금 비밀번호를 쥔 사람을 보증하지 않기 때문입니다. CHALLENGE → MFA(계정을 찾지 못하거나 쓸 수 있는 요소가 없으면 차단). BLOCK → 차단. ESCALATE → 검토 보류(차단). 판정 없음(PENDING_ANALYSIS) → 마지막 확인 판정이 ALLOW여도 MFA(그 값은 감사 기록에만 남음). 판정 기록이 없거나 오래되면(<code>contexa.security.zerotrust.analysis.max-age-ms</code>, 1시간) MFA. 차단 · 검토 보류는 오래돼도 그대로 적용합니다</td></tr>
-              <tr><td><code>DefaultMfaPolicyEvaluator</code></td><td>-100</td><td>앞의 평가기가 예외를 던졌을 때의 대비용</td><td>MFA 흐름이면 MFA를 요구합니다. 내장 평가기는 평가 중 오류를 스스로 "MFA 필요"로 바꾸므로 보통은 쓰이지 않습니다</td></tr>
-            </tbody>
-          </table></div>
-          <p>정책의 결정은 네 가지입니다: <code>NO_MFA_REQUIRED</code>(필요 없음), <code>CHALLENGED</code>(필요), <code>BLOCKED</code>(차단), <code>ESCALATED</code>(검토 보류, 접근 차단). 차단과 검토 보류는 1차 로그인에 403 <code>AUTHENTICATION_BLOCKED</code>로 답합니다.</p>
-          <p>AI 적응형 공급자는 평가기의 결정에 AI 분석 결과(차단 표시, 결정 종류, 위험도)를 더해 조정합니다. AI 기능(<code>AICoreOperations</code>)이 없으면 이 조정 없이 평가기의 결정을 그대로 씁니다. 승인된 에이전트 계정의 결정은 조정하지 않습니다.</p>
-          <h3 id="custom-policy">정책 바꾸기</h3>
-          <ul>
-            <li><strong>평가기 더하기:</strong> <code>MfaPolicyEvaluator</code> 빈을 두면 내장 평가기와 함께 우선순위 순으로 고려됩니다. <code>supports(...)</code>로 맡을 사용자를 좁힙니다. 모든 사용자를 맡는 평가기를 100보다 높게 두면 Zero Trust 판정에 따른 결정을 대신하게 됩니다.</li>
-            <li><strong>흐름 하나만:</strong> <code>.mfa(mfa -&gt; mfa.policyProvider(myProvider))</code>로 그 흐름의 공급자를 바꿉니다.</li>
-            <li><strong>공급자 전체:</strong> 빈 이름을 <code>contexaAiAdaptiveMfaPolicyProvider</code>로 한 <code>MfaPolicyProvider</code> 빈을 두면 기본 공급자를 대신합니다. 다른 이름으로 같은 타입 빈을 더하면 <code>@Primary</code>인 기본 공급자가 그대로 쓰입니다. 공급자는 <code>evaluateInitialMfaRequirement</code>, <code>evaluateNextFactor</code>, <code>isFactorAvailableForUser</code>, <code>getRequiredFactorCount</code> 네 메서드를 구현합니다.</li>
-          </ul>
-          <pre><code class="language-java">@Bean
+<h2 id="policy">MFA 정책</h2>
+<p>MFA 정책은 1차 로그인에 성공한 사용자에게 MFA가 필요한지 결정합니다. 기본 정책은 저장된 판정이 허용이어도 새 로그인에는 MFA를 요구합니다. 저장된 허용은 다른 요청의 세션, IP, 브라우저에서 생성되었으므로 현재 비밀번호를 입력한 사용자를 보증하지 않기 때문입니다.</p>
+<table>
+<thead><tr><th>저장된 판정</th><th>새 로그인의 결정</th></tr></thead>
+<tbody>
+<tr><td><span class="st allow">허용</span></td><td>MFA를 요구합니다.</td></tr>
+<tr><td><span class="st challenge">추가 인증</span></td><td>MFA를 요구합니다.</td></tr>
+<tr><td><span class="st pending">분석 대기</span> 또는 기록 없음</td><td>MFA를 요구합니다. 마지막 확인 판정이 허용이어도 같으며, 그 값은 감사 기록에만 저장합니다.</td></tr>
+<tr><td>오래된 판정(기본 1시간 초과)</td><td>MFA를 요구합니다. 기준 시간은 <code>contexa.security.zerotrust.analysis.max-age-ms</code>입니다. 차단과 검토 보류에는 적용하지 않습니다.</td></tr>
+<tr><td><span class="st block">차단</span></td><td>로그인을 차단합니다. 판정이 오래되어도 유지합니다.</td></tr>
+<tr><td><span class="st escalate">검토 보류</span></td><td>검토가 끝날 때까지 접근을 차단합니다. 판정이 오래되어도 유지합니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>MFA 대신 차단하는 경우:</strong> 흐름에 사용할 수 있는 요소가 없거나 CONTEXA 계정에서 사용자를 찾지 못하면 차단합니다. <em class="since">0.3.0 다음 배포</em>부터 애플리케이션 사용자가 로그인하는 흐름은 CONTEXA 계정에 없는 사용자에게도 MFA를 요구합니다.</li>
+<li><strong>승인된 에이전트의 계정:</strong> 사용자용 2차 요소를 요구하지 않고 CONTEXA 판정만 적용합니다.</li>
+<li><strong>관리 콘솔(<code>/contexa/admin</code>) 로그인:</strong> 관리자는 애플리케이션 사용자와 별도의 관리 흐름으로 로그인합니다. 이 흐름도 비밀번호 다음에 패스키나 메일 코드를 요구하는 CONTEXA MFA이며, <code>SANDBOX</code>에서도 사용합니다. <code>FULL</code>과 <code>CONTEXA_OWNED</code>를 함께 사용하는 경우에는 별도의 관리 흐름이 없습니다.</li>
+<li><strong>콘솔 관리자의 판정:</strong> <em class="since">0.3.0 다음 배포</em>부터 이름이 같은 애플리케이션 사용자의 판정이 아니라 콘솔 관리자 계정의 판정을 적용합니다.</li>
+</ul>
+<p>차단과 검토 보류는 1차 로그인에 403 <code>AUTHENTICATION_BLOCKED</code>로 응답합니다.</p>
+<details class="more" id="evaluators"><summary>정책 공급자와 평가기<small>우선순위, 담당 사용자, 결정 이름, AI 결과에 따른 조정</small></summary><div>
+<p>기본 공급자는 AI 적응형 공급자(<code>AIAdaptiveMfaPolicyProvider</code>)입니다. 등록된 평가기 중 해당 사용자를 담당하고 우선순위가 가장 높은 평가기 하나가 결정합니다.</p>
+<table>
+<thead><tr><th>평가기</th><th>우선순위</th><th>담당</th><th>동작</th></tr></thead>
+<tbody>
+<tr><td><code>AgentAccountMfaPolicyEvaluator</code></td><td>1000</td><td>승인된 에이전트의 계정</td><td>CONTEXA 판정만 적용합니다. 0.3.0 다음 배포에서 변경된 동작은 아래에 있습니다.</td></tr>
+<tr><td><code>ZeroTrustPolicyEvaluator</code></td><td>100</td><td>그 밖의 모든 사용자</td><td>위 표에 따라 결정합니다.</td></tr>
+<tr><td><code>DefaultMfaPolicyEvaluator</code></td><td>-100</td><td>앞의 평가기에서 예외가 발생한 경우</td><td>MFA 흐름이면 MFA를 요구합니다. 내장 평가기는 평가 오류를 MFA 필요로 처리하므로 보통 사용되지 않습니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>결정 이름:</strong> <code>NO_MFA_REQUIRED</code>(필요 없음), <code>CHALLENGED</code>(필요), <code>BLOCKED</code>(차단), <code>ESCALATED</code>(검토 보류)입니다.</li>
+<li><strong>에이전트 계정(0.3.0 다음 배포부터):</strong> 요청의 테넌트에 등록된 에이전트도 식별합니다. 계정 이름과 에이전트 ID에 저장된 판정 중 더 엄격한 판정을 적용합니다. 관리 콘솔의 관리 흐름에는 적용하지 않고 사용자용 정책을 사용합니다.</li>
+<li><strong>AI 결과에 따른 조정:</strong> 공급자는 로그인 과정에 기록된 차단 표시와 결정 종류로 평가기의 결정을 조정합니다. 승인된 에이전트 계정에는 차단 표시만 적용합니다. 위험도는 결정을 변경하지 않으며, 로그인을 차단할 때 로그와 감사 기록에 사용합니다.</li>
+<li><strong>조정하지 않는 경우:</strong> AI 기능(<code>AICoreOperations</code>)이 없거나 흐름에 별도 공급자를 지정한 경우입니다.</li>
+</ul>
+</div></details>
+<h3 id="custom-policy">정책 변경</h3>
+<table>
+<thead><tr><th>변경 범위</th><th>방법</th></tr></thead>
+<tbody>
+<tr><td>일부 사용자나 조건</td><td><code>MfaPolicyEvaluator</code> 빈을 추가합니다. 내장 평가기와 함께 우선순위 순으로 적용되며, <code>supports(...)</code>로 담당 사용자를 제한합니다.</td></tr>
+<tr><td>흐름 하나</td><td><code>.mfa(mfa -&gt; mfa.policyProvider(myProvider))</code>로 해당 흐름의 공급자를 지정합니다.</td></tr>
+<tr><td>전체 공급자</td><td>이름이 <code>contexaAiAdaptiveMfaPolicyProvider</code>인 <code>MfaPolicyProvider</code> 빈을 등록합니다. 다른 이름으로 등록하면 <code>@Primary</code>인 기본 공급자를 계속 사용합니다.</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>우선순위가 100보다 높은 평가기</b><p>모든 사용자를 담당하는 평가기의 우선순위를 100보다 높게 지정하면 저장된 판정에 따른 결정이 적용되지 않습니다.</p></div>
+<p>다음 평가기는 <code>admin</code> 흐름에 항상 MFA를 요구합니다.</p>
+<pre><code class="language-java">@Bean
 public MfaPolicyEvaluator adminFlowAlwaysMfa() {
     return new MfaPolicyEvaluator() {
         @Override
@@ -198,78 +147,132 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
         }
     };
 }</code></pre>
-          <p>평가기 안에서는 <code>FactorContext</code>의 속성으로 요청 정보를 읽습니다. 예: 1차 로그인 요청의 IP는 <code>context.getAttribute(FactorContextAttributes.DeviceAndSession.CLIENT_IP)</code>.</p>
+<ul>
+<li>요청 정보는 <code>FactorContext</code>의 속성으로 조회합니다. 예를 들어 1차 로그인 요청의 IP는 <code>context.getAttribute(FactorContextAttributes.DeviceAndSession.CLIENT_IP)</code>입니다.</li>
+<li>공급자는 <code>evaluateInitialMfaRequirement</code>, <code>evaluateNextFactor</code>, <code>isFactorAvailableForUser</code>, <code>getRequiredFactorCount</code>를 구현합니다.</li>
+</ul>
 
-          <h2 id="step-up">로그인 뒤 추가 인증</h2>
-          <p>로그인한 사용자의 다음 요청에 저장된 판정이 CHALLENGE이면, 요청 시점 챌린지 필터가 MFA를 다시 시작합니다(단계 상승). 브라우저는 <code>/contexa/zero-trust/challenge-required?mfaUrl=…</code> 안내 화면으로, API는 401 <code>MFA_CHALLENGE_REQUIRED</code>(본문 <code>mfaUrl</code> · <code>challengeNoticeUrl</code>)를 받습니다. 이 MFA가 성공하면 판정이 ALLOW로 바뀝니다. 결정 뒤에 요소를 거쳐 끝난 새 로그인도 그 로그인이 여는 세션에 대해 판정을 풉니다. 자세한 응답은 <a href="zero-trust-filters.html#responses">요청 시점 적용</a>에 있습니다.</p>
-          <p>자바스크립트 SDK를 올린 화면에서는 SDK가 <code>fetch</code>와 <code>XMLHttpRequest</code> 응답을 보고 아래처럼 처리합니다.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>응답</th><th>SDK 동작</th></tr></thead>
-            <tbody>
-              <tr><td>401 <code>MFA_CHALLENGE_REQUIRED</code> · <code>BLOCK_MFA_REQUIRED</code></td><td><code>challengeNoticeUrl</code>(없으면 <code>mfaUrl</code>)로 이동</td></tr>
-              <tr><td>그 밖의 401(접근 토큰 만료)</td><td><code>fetch</code>: 토큰을 한 번 갱신하고 같은 요청을 다시 보냄. <code>XMLHttpRequest</code>: 토큰이 끝난 것을 알고 보내는 요청은 먼저 갱신을 기다림. 이미 401을 받은 요청은 그 응답 그대로이며(앱 모르게 다시 보낼 수 없음), 다음 요청이 통하도록 토큰을 갱신함</td></tr>
-              <tr><td>403 <code>ACCOUNT_BLOCKED</code> · <code>BLOCK_MFA_FAILED</code></td><td><code>redirectUrl</code>(차단 화면)로 이동</td></tr>
-              <tr><td>423 <code>SECURITY_REVIEW_IN_PROGRESS</code></td><td><code>redirectUrl</code>(분석 대기 화면)로 이동</td></tr>
-              <tr><td>403 + 응답 끊김 표식</td><td>차단 화면으로 이동</td></tr>
-            </tbody>
-          </table></div>
-          <p>MFA를 마친 뒤 원래 요청을 자동으로 다시 보내지는 않습니다. 다시 보내는 것은 만료된 토큰을 갱신한 경우뿐입니다.</p>
+<h2 id="step-up">로그인 후 추가 인증</h2>
+<p>로그인한 사용자에게 추가 인증 판정이 저장되어 있으면 요청 시점 필터가 다음 요청을 중단하고 MFA를 다시 시작합니다. MFA를 완료하면 판정이 허용으로 변경됩니다.</p>
+<div class="seq">
+<div><b>로그인 후 요청</b><p>저장된 판정이 추가 인증이면 필터가 요청을 중단합니다.</p><span class="st challenge">추가 인증</span></div>
+<div><b>안내</b><p>브라우저는 <code>/contexa/zero-trust/challenge-required?mfaUrl=…</code>로 이동합니다. API는 401 <code>MFA_CHALLENGE_REQUIRED</code>와 <code>mfaUrl</code>, <code>challengeNoticeUrl</code>을 받습니다.</p></div>
+<div><b>MFA 완료</b><p>해당 세션의 판정을 변경합니다.</p><span class="st allow">허용</span></div>
+</div>
+<ul>
+<li>판정이 저장된 후 2차 요소를 확인하여 새로 로그인해도, 그 로그인이 생성한 세션의 판정이 해제됩니다(<a href="zero-trust-filters.html#challenge-release">추가 인증의 해제 조건</a>).</li>
+<li>MFA를 완료해도 중단된 원래 요청은 자동으로 다시 전송하지 않습니다.</li>
+<li>응답의 전체 형식은 <a href="zero-trust-filters.html#responses">저장된 판정의 적용</a>에 있습니다.</li>
+</ul>
+<h3 id="sdk-responses">SDK의 응답 처리</h3>
+<p><a href="#sdk">자바스크립트 SDK</a>를 사용하는 화면에서는 SDK가 <code>fetch</code>와 <code>XMLHttpRequest</code>의 응답을 확인하여 안내 화면으로 이동합니다.</p>
+<table>
+<thead><tr><th>응답</th><th>SDK의 동작</th></tr></thead>
+<tbody>
+<tr><td>401 <code>MFA_CHALLENGE_REQUIRED</code>, <code>BLOCK_MFA_REQUIRED</code></td><td><code>challengeNoticeUrl</code>로 이동합니다. 없으면 <code>mfaUrl</code>로 이동합니다.</td></tr>
+<tr><td>그 밖의 401(접근 토큰 만료)</td><td><code>fetch</code>는 토큰을 한 번 갱신하고 같은 요청을 다시 전송합니다. <code>XMLHttpRequest</code>의 동작은 아래에 있습니다.</td></tr>
+<tr><td>403 <code>ACCOUNT_BLOCKED</code>, <code>BLOCK_MFA_FAILED</code></td><td><code>redirectUrl</code>(차단 화면)로 이동합니다. <code>BLOCK_MFA_FAILED</code>는 <code>fetch</code>에서만 처리합니다.</td></tr>
+<tr><td>423 <code>SECURITY_REVIEW_IN_PROGRESS</code></td><td><code>redirectUrl</code>(분석 대기 화면)로 이동합니다.</td></tr>
+<tr><td>응답 중단 표시가 있는 403</td><td>차단 화면으로 이동합니다.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>토큰 갱신과 0.3.0 다음 배포의 변경 사항<small><code>XMLHttpRequest</code>, 처리 대상 출처, MFA 흐름이 없을 때의 응답</small></summary><div>
+<ul>
+<li><strong><code>XMLHttpRequest</code>:</strong> 토큰이 만료된 상태에서 전송하는 요청은 갱신이 끝날 때까지 기다립니다. 이미 401을 받은 요청은 애플리케이션에 알리지 않고 다시 전송할 수 없으므로 응답을 그대로 전달합니다. 이 경우에도 다음 요청을 위해 토큰을 갱신합니다.</li>
+<li><strong>처리 대상(0.3.0 다음 배포부터):</strong> 화면과 출처가 같은 요청의 401, 403, 423 응답만 처리하고, 같은 출처의 주소로만 이동합니다.</li>
+</ul>
+<p>0.3.0 다음 배포부터 <code>fetch</code>는 시작할 MFA 흐름이 없을 때의 응답도 처리합니다.</p>
+<table>
+<thead><tr><th>응답</th><th>이동할 주소</th><th>주소가 없을 때</th></tr></thead>
+<tbody>
+<tr><td>401 <code>ZERO_TRUST_CHALLENGE</code></td><td><code>challengeNoticeUrl</code></td><td><code>/contexa/zero-trust/challenge-required?stepUp=none</code></td></tr>
+<tr><td>403 <code>ZERO_TRUST_BLOCK</code></td><td><code>redirectUrl</code></td><td><code>/contexa/zero-trust/blocked</code></td></tr>
+<tr><td>423 <code>ZERO_TRUST_ESCALATE</code></td><td><code>redirectUrl</code></td><td><code>/contexa/zero-trust/analysis-pending</code></td></tr>
+</tbody>
+</table>
+</div></details>
 
-          <h2 id="responses">응답 형식과 엔드포인트</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>언제</th><th>응답 본문(JSON)</th></tr></thead>
-            <tbody>
-              <tr><td>1차 로그인 뒤 MFA 필요</td><td><code>status</code>(<code>MFA_REQUIRED</code>), <code>message</code>, <code>mfaSessionId</code>, <code>nextStepUrl</code>, <code>progress</code>, <code>nextFactorType</code>, <code>nextStepId</code>. 요소를 골라야 할 때는 <code>status</code>가 <code>MFA_REQUIRED_SELECT_FACTOR</code>이고 <code>availableFactors</code>가 붙습니다</td></tr>
-              <tr><td>MFA 완료</td><td><code>authenticated</code>(<code>true</code>), <code>status</code>(<code>MFA_COMPLETED</code>), <code>message</code>, <code>redirectUrl</code>, <code>stateType</code>. 토큰 상태면 토큰 칸이 더해지고, 패스키 등록을 안내할 때는 <code>nextAction</code>이 붙습니다. 체인이 CSRF를 쓰면 로그인으로 바뀐 토큰도 붙습니다: <code>csrfToken</code>, <code>csrfHeader</code>, <code>csrfParameter</code>(SDK가 다음 요청부터 이 값을 씀)</td></tr>
-              <tr><td>비밀번호는 맞고 만료됨</td><td>브라우저는 <code>/contexa/password-change?expired=true</code>로 이동합니다. 스크립트는 401 <code>CREDENTIALS_EXPIRED</code>와 <code>nextStepUrl</code>(그 화면)을 받습니다. 계정 이름은 주소가 아니라 세션에 담아 그 화면에 넘깁니다</td></tr>
-              <tr><td>1차 로그인 차단</td><td>403 <code>AUTHENTICATION_BLOCKED</code></td></tr>
-              <tr><td>1차 로그인 실패</td><td>401 <code>PRIMARY_AUTH_FAILED</code>(API). 브라우저는 그 흐름의 로그인 화면에 <code>?error=primary_auth_failed</code>를 붙인 주소로 이동합니다(기본 <code>/mfa/login?error=primary_auth_failed</code>, 접두사가 있으면 그 아래). 1차 로그인에 <code>failureUrl</code>을 주었으면 그 주소로 이동합니다</td></tr>
-              <tr><td>요소 확인 실패</td><td>401 <code>MFA_FACTOR_VERIFICATION_FAILED</code>: <code>timestamp</code>, <code>status</code>, <code>error</code>, <code>message</code>, <code>path</code> + <code>mfaSessionId</code>, <code>failedFactor</code>, <code>attemptsMade</code>, <code>maxAttempts</code>, <code>currentState</code></td></tr>
-              <tr><td>제한 시간이나 시도 한도를 넘긴 뒤 요소 제출</td><td>403 <code>MFA_SESSION_EXPIRED</code> · <code>MFA_RETRY_LIMIT_EXCEEDED</code>: <code>message</code>, <code>mfaSessionId</code>, <code>currentState</code>, <code>redirectUrl</code>(그 흐름의 로그인 화면). 로그인은 끝났고 1차 로그인부터 다시 합니다</td></tr>
-              <tr><td>요소를 받지 않는 상태에서 요소 제출</td><td>400 <code>MFA_INVALID_STATE</code></td></tr>
-              <tr><td>제출한 요소를 처리할 필터가 구성되지 않음</td><td>500 <code>MFA_FACTOR_MISCONFIGURED</code></td></tr>
-              <tr><td>다른 MFA 흐름의 주소로 보낸 요청</td><td>400 <code>MFA_FLOW_MISMATCH</code>: <code>flowInProgress</code>, <code>flowOfTheAddress</code>. 진행 중인 로그인은 건드리지 않으며 자기 주소에서 계속됩니다</td></tr>
-              <tr><td>같은 MFA 세션의 다른 요청을 처리하는 중</td><td>429 <code>MFA_BUSY_RETRY</code>, <code>Retry-After</code> 헤더와 <code>retryAfterMs</code>. 그 시간 뒤에 요청을 다시 보냅니다</td></tr>
-            </tbody>
-          </table></div>
-          <p>완료 응답의 <code>redirectUrl</code>은 브라우저가 로그인으로 보내지기 전에 요청했던 페이지입니다(같은 사이트 안의 경로와 쿼리). 그런 페이지가 없으면 1차 로그인의 <code>defaultSuccessUrl</code>입니다. <code>formLogin</code>과 <code>restLogin</code> 모두 같고, 기본값은 <code>contexa.auth.urls.primary.login-success</code>(<code>/</code>)입니다. <code>defaultSuccessUrl(url, true)</code>면 항상 <code>url</code>입니다.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>엔드포인트</th><th>하는 일</th></tr></thead>
-            <tbody>
-              <tr><td><code>GET /contexa/api/mfa/config</code></td><td>MFA 주소 · 설정 조회(SDK가 씀). 주소에는 컨텍스트 경로가 붙습니다. 진행 중인 로그인이 있으면 그 로그인의 MFA 흐름 주소, 없으면 <code>?flow=</code>로 지정한 흐름(이름 <code>admin</code> 또는 타입 이름 <code>mfa_admin</code>)의 주소, 그것도 없으면 MFA 흐름이 하나일 때 그 흐름의 주소, 그 밖에는 기본 주소입니다</td></tr>
-              <tr><td><code>POST /mfa/select-factor</code></td><td>요소 선택</td></tr>
-              <tr><td><code>POST /mfa/ott/generate-code</code></td><td>일회용 코드 발급</td></tr>
-              <tr><td><code>POST /login/mfa-ott</code></td><td>일회용 코드 확인</td></tr>
-              <tr><td><code>POST /mfa/challenge/passkey</code></td><td>패스키 확인 시작</td></tr>
-              <tr><td><code>POST /login/mfa-webauthn</code></td><td>패스키 확인</td></tr>
-              <tr><td><code>POST /mfa/cancel</code></td><td>MFA 취소</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>설정 <code>contexa.auth.urls.mfa.status</code>(기본 <code>/mfa/status</code>)는 주소만 있고 처리하는 곳이 없습니다.</li>
-            <li><code>urlPrefix</code>를 주면 SDK에 <code>/접두사/contexa/api/mfa/config</code>를 알려 주지만, 그 주소를 받는 곳은 없고 <code>/contexa/api/mfa/config</code>만 응답합니다. 로그인이 진행 중이면 그 로그인의 흐름으로 답합니다. 1차 로그인 전에는 여러 MFA 흐름 중 하나의 화면이 자기 흐름을 지정합니다: 첫 호출 전에 <code>await mfa.init({ configUrl: '/contexa/api/mfa/config?flow=admin' })</code>.</li>
-            <li>이 API의 옛 주소는 <code>/api/mfa/config</code>입니다. 앱에 그 주소를 받는 컨트롤러 · 라우터 함수 · 서블릿이 없으면 옛 주소로 온 요청도 새 주소의 요청으로 처리합니다. 앱에 있으면 앱이 응답하고 Contexa는 관여하지 않습니다. 직접 만든 로그인 화면에 옛 주소가 적혀 있으면 새 주소로 바꿉니다.</li>
-            <li>토큰 상태에 접두사가 있으면 토큰 갱신 주소도 접두사 아래(<code>/접두사/api/refresh</code>)이고, 설정 응답은 그 주소를 <code>api.refresh</code>로 알려 줍니다.</li>
-          </ul>
+<h2 id="pages">화면과 주소</h2>
+<p>CONTEXA는 다음 주소에 MFA 화면을 생성합니다. 주소는 설정으로 변경할 수 있습니다.</p>
+<table>
+<thead><tr><th>화면과 처리</th><th>기본 주소</th><th>설정</th></tr></thead>
+<tbody>
+<tr><td>1차 로그인 화면</td><td><code>/mfa/login</code></td><td><code>contexa.auth.urls.primary.form-login-page</code></td></tr>
+<tr><td>1차 로그인 처리(폼)</td><td><code>POST /mfa/login</code></td><td><code>contexa.auth.urls.primary.form-login-processing</code></td></tr>
+<tr><td>1차 로그인 처리(REST)</td><td><code>/api/mfa/login</code></td><td><code>contexa.auth.urls.primary.rest-login-processing</code></td></tr>
+<tr><td>요소 선택 화면</td><td><code>/mfa/select-factor</code></td><td><code>contexa.auth.urls.mfa.select-factor</code></td></tr>
+<tr><td>일회용 코드 1. 요청 화면</td><td><code>/mfa/ott/request-code-ui</code></td><td><code>contexa.auth.urls.factors.ott.request-code-ui</code></td></tr>
+<tr><td>일회용 코드 2. 발급과 메일 전송</td><td><code>POST /mfa/ott/generate-code</code></td><td><code>contexa.auth.urls.factors.ott.code-generation</code></td></tr>
+<tr><td>일회용 코드 3. 입력 화면</td><td><code>/mfa/challenge/ott</code></td><td><code>contexa.auth.urls.factors.ott.challenge-ui</code></td></tr>
+<tr><td>일회용 코드 4. 확인</td><td><code>POST /login/mfa-ott</code></td><td><code>contexa.auth.urls.factors.ott.login-processing</code></td></tr>
+<tr><td>패스키 1. 화면</td><td><code>/mfa/challenge/passkey</code></td><td><code>contexa.auth.urls.factors.passkey.challenge-ui</code></td></tr>
+<tr><td>패스키 2. 확인</td><td><code>POST /login/mfa-webauthn</code></td><td><code>contexa.auth.urls.factors.passkey.login-processing</code></td></tr>
+</tbody>
+</table>
+<h3 id="mfa-page">화면 주소 변경</h3>
+<p><code>mfaPage(...)</code>로 주소를 지정한 화면은 애플리케이션이 제공해야 합니다. CONTEXA는 해당 화면을 생성하지 않고 요청을 애플리케이션으로 전달합니다.</p>
+<table>
+<thead><tr><th>메서드</th><th>변경하는 화면</th></tr></thead>
+<tbody>
+<tr><td><code>selectFactorPage(String)</code></td><td>요소 선택</td></tr>
+<tr><td><code>ottPages(String requestUrl, String verifyUrl)</code></td><td>일회용 코드 요청과 입력을 함께 지정</td></tr>
+<tr><td><code>ottRequestPage(String)</code></td><td>일회용 코드 요청</td></tr>
+<tr><td><code>ottVerifyPage(String)</code></td><td>일회용 코드 입력</td></tr>
+<tr><td><code>passkeyChallengePages(String)</code></td><td>패스키</td></tr>
+<tr><td><code>configurePageUrl(String)</code></td><td>MFA 설정</td></tr>
+<tr><td><code>failurePageUrl(String)</code></td><td>MFA 실패</td></tr>
+</tbody>
+</table>
+<pre><code class="language-java">registry
+        .mfa(mfa -&gt; mfa
+                .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
+                .ott(Customizer.withDefaults())
+                .mfaPage(page -&gt; page
+                        .selectFactorPage("/mfa/select")
+                        .ottPages("/mfa/ott/request", "/mfa/ott/verify")
+                        .failurePageUrl("/mfa/failed")))
+        .session(Customizer.withDefaults())
+        .build();</code></pre>
+<h3 id="custom-login">직접 구현한 1차 로그인 화면</h3>
+<table>
+<thead><tr><th>구성</th><th>로그인 화면</th><th>전송 주소</th></tr></thead>
+<tbody>
+<tr><td><code>formLogin(form -&gt; form.loginPage("/login"))</code></td><td>애플리케이션이 제공합니다. CONTEXA는 생성하지 않습니다.</td><td>화면이 <code>POST /mfa/login</code>으로 전송해야 합니다.</td></tr>
+<tr><td><code>defaultLoginUrl("/signin")</code></td><td>CONTEXA가 <code>/mfa/login</code>에 생성합니다.</td><td><code>POST /signin</code>. 처리 주소만 변경합니다.</td></tr>
+<tr><td><code>restLogin</code></td><td>CONTEXA가 항상 <code>contexa.auth.urls.primary.form-login-page</code>의 주소에 생성합니다. 기본값은 <code>/mfa/login</code>이며 흐름의 접두사를 적용합니다.</td><td>REST 처리 주소로 JSON을 전송합니다.</td></tr>
+</tbody>
+</table>
+<p>1차 <code>formLogin</code>에 <code>rawFormLogin(...)</code>을 지정하면 기동을 중단합니다. 1차 로그인은 CONTEXA의 필터가 처리하므로 폼 옵션을 사용합니다.</p>
+<h3 id="custom-pages">직접 구현한 MFA 화면</h3>
+<p>스타일, 배치, 로고, 문구는 자유롭게 변경할 수 있습니다. 다만 CONTEXA 스크립트가 조회하는 다음 요소는 유지해야 합니다.</p>
+<details class="more"><summary>화면의 필수 요소<small>스크립트, CSRF 태그, 화면 설정, 입력과 버튼의 id</small></summary><div>
+<table>
+<thead><tr><th>필수 요소</th><th>값</th></tr></thead>
+<tbody>
+<tr><td>스크립트</td><td>모든 화면에 <code>/js/contexa-mfa-sdk.js</code>를 포함합니다. 화면별 스크립트는 <code>/js/contexa-login-page.js</code>, <code>/js/contexa-ott-request-page.js</code>, <code>/js/contexa-ott-verify-page.js</code>, <code>/js/contexa-passkey-page.js</code>입니다.</td></tr>
+<tr><td>CSRF 메타 태그</td><td><code>&lt;meta name="_csrf"&gt;</code>에 Spring Security의 CSRF 토큰 값, <code>&lt;meta name="_csrf_header"&gt;</code>에 헤더 이름을 지정합니다.</td></tr>
+<tr><td>화면 설정 요소</td><td><code>id="contexa-page-config"</code>인 요소에 <code>data-*</code> 속성을 지정합니다: <code>data-token-persistence</code>, <code>data-select-factor-url</code>, <code>data-failure-url</code>, <code>data-max-attempts</code>, <code>data-attempts-made</code></td></tr>
+<tr><td>입력 id</td><td>로그인 화면은 <code>username</code>과 <code>password</code>, 코드 입력 화면은 <code>token</code>, 안내 영역은 <code>message-area</code>와 <code>errorMessage</code>입니다.</td></tr>
+<tr><td>숨은 입력의 이름</td><td><code>_csrf</code>(CSRF 토큰), <code>mfaSessionId</code>(MFA 세션). CONTEXA가 생성한 화면에는 자동으로 포함됩니다.</td></tr>
+<tr><td>폼 id</td><td><code>ottRequestForm</code>, <code>verifyForm</code>, <code>resendForm</code></td></tr>
+<tr><td>버튼 id</td><td><code>loginButton</code>, <code>sendCodeButton</code>, <code>verifyButton</code>, <code>resendButton</code>, <code>authButton</code></td></tr>
+</tbody>
+</table>
+</div></details>
+<details class="more"><summary>화면 스크립트의 동작<small>요소 선택, 계정 이름 전달, 시도 횟수, 실패 시 이동</small></summary><div>
+<ul>
+<li><strong>요소 선택 화면:</strong> 전용 스크립트가 없습니다. 화면에서 <code>mfa.selectFactor('MFA_OTT')</code> 또는 <code>mfa.selectFactor('MFA_PASSKEY')</code>를 호출합니다. 이름은 1차 로그인 응답의 <code>availableFactors</code>에 있습니다. SDK는 결과만 반환하므로 화면이 응답의 <code>nextStepUrl</code>로 이동해야 합니다.</li>
+<li><strong>계정 이름과 MFA 세션:</strong> SDK로 1차 로그인을 하면 <code>sessionStorage</code>에 <code>mfaUsername</code>과 <code>mfaSessionId</code>를 저장합니다. 코드 요청 폼은 <code>username</code>과 <code>_csrf</code>를 전송하며, 화면은 <code>username</code>을 <code>sessionStorage.getItem('mfaUsername')</code>으로 채웁니다. CONTEXA가 생성한 화면은 두 값을 자동으로 채웁니다.</li>
+<li><strong>화면 설정 요소가 없는 경우:</strong> 스크립트가 메시지 영역에 누락을 알리고 중단하므로 버튼이 동작하지 않습니다. 코드 요청 화면은 브라우저 콘솔에만 기록하며 폼은 전송됩니다.</li>
+<li><strong>코드 입력:</strong> 잘못된 코드(<code>MFA_FACTOR_VERIFICATION_FAILED</code>)만 시도 횟수로 계산하고, 한도에 도달하면 입력을 비활성화합니다. 같은 세션의 다른 요청을 처리 중이면(429 <code>MFA_BUSY_RETRY</code>) 다시 시도하도록 안내합니다. 제한 시간이나 세션 만료로 로그인이 종료되었으면 이를 안내하고 <code>redirectUrl</code>로 이동합니다.</li>
+<li><strong>패스키를 사용할 수 없는 경우:</strong> <code>data-failure-url</code>에 <code>?error=passkey_failed</code>를 추가한 주소로 이동합니다. 브라우저의 원문 메시지는 콘솔에만 기록합니다.</li>
+<li><strong>비밀번호 만료:</strong> 로그인 스크립트가 응답의 <code>nextStepUrl</code>(비밀번호 변경 화면)로 이동합니다.</li>
+</ul>
+</div></details>
 
-          <h2 id="multiple">여러 MFA 흐름</h2>
-          <p>MFA 흐름마다 자기 체인 · 요소 · 주소를 가질 수 있습니다. <code>urlPrefix("/admin")</code>를 주면 그 흐름의 모든 MFA 주소 앞에 접두사가 붙고, 체인 범위가 <code>/admin/**</code>가 됩니다(<code>securityMatcher</code> 자동). 접두사는 영문 · 숫자 · <code>_</code> · <code>-</code>로 된 <code>/segment</code> 하나 이상입니다(예: <code>/admin</code>, <code>/admin/area</code>). 끝 슬래시, 연속 슬래시, <code>/</code>만 쓴 값은 기동을 멈춥니다. 같은 상태의 다른 흐름에서 한 로그인은 이 흐름의 요구를 채울 때만 접두사 아래에서 인정됩니다(<a href="dsl.html#shared-login">같은 상태의 흐름은 로그인을 함께 씁니다</a>).</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>기본 주소</th><th><code>urlPrefix("/admin")</code></th></tr></thead>
-            <tbody>
-              <tr><td><code>/mfa/login</code></td><td><code>/admin/mfa/login</code></td></tr>
-              <tr><td><code>/mfa/select-factor</code></td><td><code>/admin/mfa/select-factor</code></td></tr>
-              <tr><td><code>/login/mfa-ott</code></td><td><code>/admin/login/mfa-ott</code></td></tr>
-              <tr><td><code>/login/mfa-webauthn</code></td><td><code>/admin/login/mfa-webauthn</code></td></tr>
-              <tr><td><code>/mfa/cancel</code></td><td><code>/admin/mfa/cancel</code></td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>흐름 이름: <code>name("admin")</code>을 주면 <code>mfa_admin</code>, 주지 않으면 <code>mfa</code>, <code>mfa_2</code>, <code>mfa_3</code> 순으로 붙습니다.</li>
-            <li>접두사 없는 MFA 흐름은 모든 요청을 받으므로 맨 뒤에 둡니다. 그 뒤의 흐름은 도달하지 못하며 시작 로그에 오류가 남습니다.</li>
-            <li><code>.mfa()</code>에는 <code>rawHttp</code>가 없습니다. 범위는 <code>urlPrefix</code>로 정합니다.</li>
-          </ul>
-          <pre><code class="language-java">registry
+<h2 id="multiple">여러 MFA 흐름</h2>
+<p>MFA 흐름마다 보안 체인, 요소, 주소를 따로 구성할 수 있습니다. <code>urlPrefix("/admin")</code>을 지정하면 해당 흐름의 모든 MFA 주소 앞에 접두사가 추가되고, 체인은 <code>/admin/**</code>만 처리합니다(<code>securityMatcher</code> 자동 지정). 예를 들어 <code>/mfa/login</code>은 <code>/admin/mfa/login</code>, <code>/login/mfa-ott</code>는 <code>/admin/login/mfa-ott</code>가 됩니다.</p>
+<pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa.name("admin").urlPrefix("/admin").order(50)
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
                 .passkey(Customizer.withDefaults())
@@ -280,9 +283,16 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
                 .ott(Customizer.withDefaults()))
         .session(Customizer.withDefaults())
         .build();</code></pre>
-          <h3 id="with-single">단일 로그인과 함께 쓰기</h3>
-          <p>MFA 흐름과 단일 로그인 흐름을 함께 둘 수 있습니다. 순서(order)와 범위로 요청을 나누고, 흐름마다 상태를 따로 고릅니다.</p>
-          <pre><code class="language-java">registry
+<ul>
+<li><strong>접두사 형식:</strong> 영문, 숫자, <code>_</code>, <code>-</code>로 구성한 <code>/segment</code>를 하나 이상 지정합니다(예: <code>/admin</code>, <code>/admin/area</code>). 끝 슬래시, 연속 슬래시, <code>/</code>만 지정한 값은 기동을 중단합니다.</li>
+<li><strong>흐름 이름:</strong> <code>name("admin")</code>은 <code>mfa_admin</code>이 됩니다. 지정하지 않으면 <code>mfa</code>, <code>mfa_2</code>, <code>mfa_3</code> 순으로 부여합니다.</li>
+<li><strong>접두사가 없는 흐름:</strong> 모든 요청을 대상으로 하므로 <code>order</code>와 관계없이 범위를 지정한 흐름 다음에 배치합니다. 범위를 지정하지 않은 흐름이 둘이면 두 번째 흐름은 요청을 받지 못하며 기동 로그에 오류를 기록합니다.</li>
+<li><strong>범위 지정:</strong> <code>.mfa()</code>에는 <code>rawHttp</code>가 없으므로 <code>urlPrefix</code>로 지정합니다.</li>
+<li><strong>로그인 공유:</strong> 인증 상태가 같은 다른 흐름의 로그인은 이 흐름의 요구를 충족할 때만 접두사 아래에서 인정합니다(<a href="dsl.html#shared-login">흐름 간 로그인 공유</a>).</li>
+</ul>
+<h3 id="with-single">단일 로그인과 함께 구성</h3>
+<p>MFA 흐름과 단일 로그인 흐름을 함께 구성할 수 있습니다. <code>order</code>와 범위로 요청을 분배하고, 흐름마다 인증 상태를 따로 선택합니다.</p>
+<pre><code class="language-java">registry
         .mfa(mfa -&gt; mfa.urlPrefix("/admin").order(50)
                 .primaryAuthentication(primary -&gt; primary.formLogin(Customizer.withDefaults()))
                 .passkey(Customizer.withDefaults()))
@@ -290,119 +300,187 @@ public MfaPolicyEvaluator adminFlowAlwaysMfa() {
         .rest(rest -&gt; rest.order(100))
         .oauth2(Customizer.withDefaults())
         .build();</code></pre>
-          <h3 id="mfa-options"><code>.mfa()</code> 옵션</h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>옵션</th><th>뜻</th></tr></thead>
-            <tbody>
-              <tr><td><code>primaryAuthentication(...)</code></td><td>1차 로그인(<code>formLogin</code> 또는 <code>restLogin</code> 중 하나. 둘 다 쓰면 기동이 멈춤)</td></tr>
-              <tr><td><code>ott(...)</code> · <code>passkey(...)</code></td><td>2차 요소. 흐름마다 요소당 한 번(<code>ott(...)</code>를 두 번 쓰면 기동이 멈춤)</td></tr>
-              <tr><td><code>requiredFactors(int)</code></td><td>마쳐야 하는 요소 개수</td></tr>
-              <tr><td><code>name(String)</code> · <code>urlPrefix(String)</code> · <code>order(int)</code></td><td>흐름 이름 · 주소 접두사와 범위 · 순서(기본 200)</td></tr>
-              <tr><td><code>policyProvider(...)</code></td><td>이 흐름의 MFA 정책 공급자</td></tr>
-              <tr><td><code>mfaPage(...)</code></td><td>화면 주소</td></tr>
-              <tr><td><code>mfaSuccessHandler(...)</code> · <code>mfaFailureHandler(...)</code> · <code>defaultDeviceTrustEnabled(boolean)</code> · <code>asep(...)</code></td><td>값을 받기만 하고 현재 버전에서는 쓰이지 않습니다</td></tr>
-            </tbody>
-          </table></div>
+<h3 id="mfa-options"><code>.mfa()</code> 옵션</h3>
+<table>
+<thead><tr><th>옵션</th><th>용도</th></tr></thead>
+<tbody>
+<tr><td><code>primaryAuthentication(...)</code></td><td>1차 로그인입니다. <code>formLogin</code>과 <code>restLogin</code> 중 하나를 지정하며, 둘 다 지정하면 기동을 중단합니다.</td></tr>
+<tr><td><code>ott(...)</code>, <code>passkey(...)</code></td><td>2차 요소입니다. 흐름마다 한 번씩만 지정합니다.</td></tr>
+<tr><td><code>requiredFactors(int)</code></td><td>확인해야 하는 요소의 개수입니다.</td></tr>
+<tr><td><code>name(String)</code></td><td>흐름의 이름입니다.</td></tr>
+<tr><td><code>urlPrefix(String)</code></td><td>주소의 접두사와 체인의 범위입니다.</td></tr>
+<tr><td><code>order(int)</code></td><td>체인의 순서입니다. 기본값은 200입니다.</td></tr>
+<tr><td><code>policyProvider(...)</code></td><td>해당 흐름의 MFA 정책 공급자입니다.</td></tr>
+<tr><td><code>mfaPage(...)</code></td><td>화면의 주소입니다.</td></tr>
+<tr><td><code>mfaSuccessHandler(...)</code>, <code>mfaFailureHandler(...)</code></td><td><em class="since">0.3.0 다음 배포</em> 흐름 전체의 성공과 실패를 처리합니다(<a href="#results">MFA 결과 처리</a>). 0.3.0에서는 효과가 없습니다.</td></tr>
+<tr><td><code>asep(...)</code></td><td><em class="since">0.3.0 다음 배포</em> 해당 체인의 예외를 처리합니다(<a href="asep.html">ASEP 보안 예외 처리</a>). 0.3.0에서는 효과가 없습니다.</td></tr>
+<tr><td><code>defaultDeviceTrustEnabled(boolean)</code></td><td><em class="off">효과 없음</em> 0.3.0 다음 배포부터 <code>true</code>를 지정하면 기동 시 경고 로그를 기록합니다.</td></tr>
+</tbody>
+</table>
 
-          <h2 id="sdk">자바스크립트 SDK</h2>
-          <p><code>/js/contexa-mfa-sdk.js</code>를 올리면 <code>window.ContexaMFA</code>(버전 2.2.0)가 생깁니다. CONTEXA가 만든 MFA 화면은 이 SDK를 씁니다. 직접 만든 화면이나 SPA에서는 <code>new ContexaMFA.Client(options)</code>로 씁니다.</p>
-          <pre><code class="language-html">&lt;script src="/js/contexa-mfa-sdk.js"&gt;&lt;/script&gt;
+<h2 id="responses">응답 형식과 엔드포인트</h2>
+<p>MFA 응답은 JSON이며, 화면은 응답의 <code>nextStepUrl</code>이나 <code>redirectUrl</code>로 이동합니다. 정상 진행 응답은 다음과 같습니다.</p>
+<table>
+<thead><tr><th>상황</th><th><code>status</code></th><th>함께 포함하는 필드</th></tr></thead>
+<tbody>
+<tr><td>1차 로그인 후 MFA 필요</td><td><code>MFA_REQUIRED</code></td><td><code>message</code>, <code>mfaSessionId</code>, <code>nextStepUrl</code>, <code>progress</code>, <code>nextFactorType</code>, <code>nextStepId</code></td></tr>
+<tr><td>요소 선택 필요</td><td><code>MFA_REQUIRED_SELECT_FACTOR</code></td><td><code>message</code>, <code>mfaSessionId</code>, <code>nextStepUrl</code>, <code>progress</code>, <code>availableFactors</code></td></tr>
+<tr><td>MFA 완료</td><td><code>MFA_COMPLETED</code></td><td><ul><li><code>authenticated</code>(<code>true</code>), <code>message</code>, <code>redirectUrl</code>, <code>stateType</code></li><li>토큰 상태이면 토큰 필드</li><li>패스키 등록을 안내할 때는 <code>nextAction</code></li><li>체인이 CSRF를 사용하면 로그인으로 변경된 토큰인 <code>csrfToken</code>, <code>csrfHeader</code>, <code>csrfParameter</code>. SDK는 다음 요청부터 이 값을 사용합니다.</li></ul></td></tr>
+</tbody>
+</table>
+<p>완료 응답의 <code>redirectUrl</code>은 로그인으로 이동하기 전에 브라우저가 요청한 페이지입니다(같은 사이트의 경로와 쿼리). 요청한 페이지가 없으면 1차 로그인의 <code>defaultSuccessUrl</code>이며, 기본값은 <code>contexa.auth.urls.primary.login-success</code>(<code>/</code>)입니다. <code>defaultSuccessUrl(url, true)</code>를 지정하면 항상 <code>url</code>입니다. <code>formLogin</code>과 <code>restLogin</code>의 동작은 같습니다.</p>
+<p>오류 응답은 다음과 같습니다.</p>
+<table>
+<thead><tr><th>상황</th><th>상태와 코드</th><th>본문과 이동</th></tr></thead>
+<tbody>
+<tr><td>1차 로그인 실패</td><td>401 <code>PRIMARY_AUTH_FAILED</code></td><td>브라우저는 해당 흐름의 로그인 화면에 <code>?error=primary_auth_failed</code>를 추가한 주소로 이동합니다(기본 <code>/mfa/login?error=primary_auth_failed</code>). 1차 로그인에 <code>failureUrl</code>을 지정했으면 그 주소로 이동합니다.</td></tr>
+<tr><td>1차 로그인 차단</td><td>403 <code>AUTHENTICATION_BLOCKED</code></td><td>정책의 결정이 차단 또는 검토 보류입니다.</td></tr>
+<tr><td>비밀번호 만료(비밀번호는 일치)</td><td>401 <code>CREDENTIALS_EXPIRED</code></td><td><code>nextStepUrl</code>은 비밀번호 변경 화면입니다. 브라우저는 <code>/contexa/password-change?expired=true</code>로 이동합니다. 계정 이름은 주소가 아니라 세션으로 전달합니다.</td></tr>
+<tr><td>요소 확인 실패</td><td>401 <code>MFA_FACTOR_VERIFICATION_FAILED</code></td><td><code>timestamp</code>, <code>status</code>, <code>error</code>, <code>message</code>, <code>path</code>, <code>mfaSessionId</code>, <code>failedFactor</code>, <code>attemptsMade</code>, <code>maxAttempts</code>, <code>currentState</code></td></tr>
+<tr><td>제한 시간이나 시도 한도를 초과한 후 요소 제출</td><td>403 <code>MFA_SESSION_EXPIRED</code>, <code>MFA_RETRY_LIMIT_EXCEEDED</code></td><td><code>message</code>, <code>mfaSessionId</code>, <code>currentState</code>, <code>redirectUrl</code>(해당 흐름의 로그인 화면). 로그인이 종료되었으므로 1차 로그인부터 다시 진행합니다.</td></tr>
+<tr><td>요소를 받지 않는 상태에서 요소 제출</td><td>400 <code>MFA_INVALID_STATE</code></td><td>없음</td></tr>
+<tr><td>다른 MFA 흐름의 주소로 전송</td><td>400 <code>MFA_FLOW_MISMATCH</code></td><td><code>flowInProgress</code>, <code>flowOfTheAddress</code>. 진행 중인 로그인은 원래 주소에서 계속할 수 있습니다.</td></tr>
+<tr><td>같은 MFA 세션의 다른 요청을 처리 중</td><td>429 <code>MFA_BUSY_RETRY</code></td><td><code>Retry-After</code> 헤더와 <code>retryAfterMs</code>. 이 시간이 지난 후 다시 요청합니다.</td></tr>
+<tr><td>제출한 요소를 처리할 필터가 없음</td><td>500 <code>MFA_FACTOR_MISCONFIGURED</code></td><td>흐름의 구성을 확인합니다.</td></tr>
+</tbody>
+</table>
+<h3 id="endpoints">엔드포인트</h3>
+<p>일회용 코드와 패스키의 발급, 확인 주소는 <a href="#pages">화면과 주소</a>에 있습니다. 그 밖의 엔드포인트는 다음과 같습니다.</p>
+<table>
+<thead><tr><th>엔드포인트</th><th>용도</th></tr></thead>
+<tbody>
+<tr><td><code>GET /contexa/api/mfa/config</code></td><td>MFA 주소와 설정을 조회합니다. SDK가 사용하며 주소에는 컨텍스트 경로를 포함합니다.</td></tr>
+<tr><td><code>POST /mfa/select-factor</code></td><td>요소를 선택합니다.</td></tr>
+<tr><td><code>POST /mfa/challenge/passkey</code></td><td>패스키 확인을 시작합니다.</td></tr>
+<tr><td><code>POST /mfa/cancel</code></td><td>MFA를 취소합니다.</td></tr>
+<tr><td><code>GET /mfa/status</code></td><td><em class="since">0.3.0 다음 배포</em> 진행 중인 로그인의 상태를 조회합니다. 필드는 <code>active</code>, <code>mfaSessionActive</code>, <code>status</code>, <code>flowType</code>, <code>completedFactorCount</code>, <code>availableFactors</code>, <code>remainingFactors</code>입니다.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>설정 조회 API와 상태 조회의 세부 동작<small>흐름 선택 순서, 접두사, 0.3.0의 이전 주소</small></summary><div>
+<ul>
+<li><strong>흐름 선택 순서:</strong> 진행 중인 로그인의 흐름, <code>?flow=</code>로 지정한 흐름, 하나뿐인 MFA 흐름 순으로 선택하여 그 주소를 응답합니다. 해당하는 흐름이 없으면 기본 주소를 응답합니다. <code>?flow=</code>에는 이름(<code>admin</code>)이나 타입 이름(<code>mfa_admin</code>)을 지정합니다.</li>
+<li><strong>접두사를 지정한 흐름:</strong> SDK에 <code>/접두사/contexa/api/mfa/config</code>를 전달하지만 이 주소를 처리하는 구성 요소는 없으며, <code>/contexa/api/mfa/config</code>만 응답합니다. MFA 흐름이 여러 개이면 1차 로그인 전에 화면이 흐름을 지정해야 합니다. SDK를 처음 호출하기 전에 <code>await mfa.init({ configUrl: '/contexa/api/mfa/config?flow=admin' })</code>을 실행합니다.</li>
+<li><strong>이전 주소:</strong> 0.3.0의 주소는 <code>/api/mfa/config</code>이고, 0.3.0 다음 배포부터 <code>/contexa/api/mfa/config</code>입니다. 이전 주소의 요청도 새 주소의 요청으로 처리합니다. 애플리케이션에 이전 주소를 처리하는 컨트롤러, 라우터 함수, 서블릿이 있으면 애플리케이션이 응답합니다. 직접 구현한 로그인 화면은 새 주소로 변경합니다.</li>
+<li><strong>토큰 갱신 주소:</strong> 토큰 상태에 접두사를 지정하면 <code>/접두사/api/refresh</code>입니다. 설정 조회 응답의 <code>api.refresh</code>에 포함됩니다.</li>
+<li><strong>상태 조회:</strong> 진행 중인 로그인이 없으면 <code>status</code>는 <code>NONE</code>이고, 있으면 <a href="#states">진행 상태</a>의 이름입니다. 주소는 <code>contexa.auth.urls.mfa.status</code>(기본 <code>/mfa/status</code>)로 변경합니다. 0.3.0에는 이 설정만 있고 요청을 처리하는 구성 요소가 없습니다.</li>
+</ul>
+</div></details>
+<h3 id="states">진행 상태</h3>
+<p>MFA의 진행은 상태 머신(<code>MfaState</code>)이 관리합니다. 상태 변경 이벤트는 발행하지 않습니다.</p>
+<details class="more"><summary>종료 상태와 이벤트 클래스<small>종료 상태 8개의 의미, <code>MfaStateMachineEvents</code></small></summary><div>
+<table>
+<thead><tr><th>상태</th><th>의미</th></tr></thead>
+<tbody>
+<tr><td><code>MFA_SUCCESSFUL</code></td><td>MFA 성공</td></tr>
+<tr><td><code>MFA_NOT_REQUIRED</code></td><td>MFA 필요 없음</td></tr>
+<tr><td><code>MFA_FAILED_TERMINAL</code></td><td>최종 실패</td></tr>
+<tr><td><code>MFA_CANCELLED</code></td><td>사용자가 취소</td></tr>
+<tr><td><code>MFA_SESSION_EXPIRED</code></td><td>MFA 세션 만료</td></tr>
+<tr><td><code>MFA_SESSION_INVALIDATED</code></td><td>MFA 세션 무효화</td></tr>
+<tr><td><code>MFA_RETRY_LIMIT_EXCEEDED</code></td><td>시도 한도(<code>contexa.auth.mfa.max-retry-attempts</code>) 초과</td></tr>
+<tr><td><code>MFA_SYSTEM_ERROR</code></td><td>시스템 오류</td></tr>
+</tbody>
+</table>
+<p>이벤트 클래스(<code>MfaStateMachineEvents</code>)는 코드에 있지만 현재 버전에서는 발행하지 않으므로 <code>@EventListener</code>로 수신할 수 없습니다.</p>
+</div></details>
+<h3 id="results">MFA 결과 처리</h3>
+<p>MFA의 결과는 처리기를 지정하여 서버에서 처리하거나, 위의 JSON 응답과 이동 주소를 받아 화면에서 처리합니다. 단일 로그인의 처리기는 <a href="authentication.html#handlers">성공과 실패 처리</a>에 있습니다.</p>
+<table>
+<thead><tr><th>처리기</th><th>지정 위치</th><th>호출 시점</th></tr></thead>
+<tbody>
+<tr><td><code>successHandler</code>, <code>failureHandler</code></td><td>1차 로그인 또는 2차 요소</td><td>해당 흐름의 해당 단계에서 호출합니다.</td></tr>
+<tr><td><code>mfaSuccessHandler</code></td><td><code>.mfa()</code></td><td><em class="since">0.3.0 다음 배포</em> 로그인을 완료한 단계에 <code>successHandler</code>가 없을 때 호출합니다.</td></tr>
+<tr><td><code>mfaFailureHandler</code></td><td><code>.mfa()</code></td><td><em class="since">0.3.0 다음 배포</em> <code>failureHandler</code>가 없는 단계가 실패했을 때 호출합니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li>처리기가 응답을 전송하지 않으면 CONTEXA의 기본 응답을 전송합니다.</li>
+<li>0.3.0에서 <code>mfaSuccessHandler</code>와 <code>mfaFailureHandler</code>는 지정할 수 있으나 호출되지 않습니다.</li>
+<li>기본 응답을 생성하는 <code>PrimaryAuthenticationSuccessHandler</code>, <code>MfaFactorProcessingSuccessHandler</code>, <code>UnifiedAuthenticationFailureHandler</code>는 상속할 수 없는(<code>final</code>) 클래스입니다.</li>
+</ul>
+
+<h2 id="sdk">자바스크립트 SDK</h2>
+<p>SDK는 화면의 스크립트가 MFA 서버를 호출할 때 사용하는 라이브러리입니다. <code>/js/contexa-mfa-sdk.js</code>를 포함하면 <code>window.ContexaMFA</code>(버전 2.2.0)를 사용할 수 있습니다. CONTEXA가 생성한 MFA 화면도 이 SDK를 사용하며, 직접 구현한 화면이나 SPA에서는 <code>new ContexaMFA.Client(options)</code>로 생성합니다.</p>
+<pre><code class="language-html">&lt;script src="/js/contexa-mfa-sdk.js"&gt;&lt;/script&gt;
 &lt;script&gt;
   const mfa = new ContexaMFA.Client({ tokenPersistence: 'sessionStorage' });
 
   async function signIn(username, password) {
-    // 1차 로그인은 apiClient로 보냅니다. 응답에 따라 selectFactor · verifyOtt · verifyPasskey를 이어서 부릅니다.
+    // 1차 로그인은 apiClient로 전송합니다. 응답에 따라 selectFactor, verifyOtt, verifyPasskey를 이어서 호출합니다.
     const result = await mfa.apiClient.loginForm(username, password);
     console.log(result);
   }
 &lt;/script&gt;</code></pre>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>생성자 옵션</th><th>기본값</th><th>뜻</th></tr></thead>
-            <tbody>
-              <tr><td><code>autoInit</code></td><td><code>true</code></td><td>저장된 MFA 진행 상태와 토큰을 되살림</td></tr>
-              <tr><td><code>autoRedirect</code></td><td><code>true</code></td><td>현재 버전에서는 읽히지 않습니다. MFA 단계 사이의 화면 이동은 호출한 화면이 응답의 <code>nextStepUrl</code> · <code>redirectUrl</code>로 직접 합니다</td></tr>
-              <tr><td><code>tokenPersistence</code></td><td><code>'memory'</code></td><td>토큰 보관: <code>'memory'</code>(새로 고치면 사라짐) · <code>'sessionStorage'</code> · <code>'localStorage'</code></td></tr>
-              <tr><td><code>attachAuthorization</code></td><td>없음</td><td>켜면 SDK가 <code>fetch</code>와 <code>XMLHttpRequest</code> 요청에 접근 토큰을 붙임</td></tr>
-            </tbody>
-          </table></div>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>메서드</th><th>뜻</th></tr></thead>
-            <tbody>
-              <tr><td><code>init(options)</code></td><td>서버 설정을 읽어 초기화</td></tr>
-              <tr><td><code>selectFactor(factorType)</code></td><td>요소 고르기</td></tr>
-              <tr><td><code>verifyOtt(code, username)</code></td><td>일회용 코드 확인(<code>username</code>을 빼면 SDK가 가진 값)</td></tr>
-              <tr><td><code>verifyPasskey()</code></td><td>패스키 확인: 옵션 받기 → <code>navigator.credentials.get()</code> → 서버 확인을 차례로 함</td></tr>
-              <tr><td><code>performWebAuthnAuthentication(headers, contextPath)</code></td><td>화면에 넣은 패스키 확인의 낮은 단계 흐름</td></tr>
-              <tr><td><code>handleAuthenticationResult(result)</code></td><td>응답의 CSRF 토큰을 화면에 반영하고, 토큰을 보관하고, 완료 응답이면 진행 상태를 초기화합니다. 화면을 옮기지는 않습니다</td></tr>
-              <tr><td><code>persistTokensToStorage(result)</code></td><td><code>tokenPersistence</code>에 따라 토큰 보관</td></tr>
-              <tr><td><code>logout()</code></td><td>로그아웃하고 클라이언트 상태 · 토큰 정리</td></tr>
-              <tr><td><code>clearClientState()</code> · <code>clearPersistedTokens()</code></td><td>서버 호출 없이 메모리 상태 · 보관한 토큰 지우기</td></tr>
-              <tr><td><code>apiClient.login(username, password)</code> · <code>apiClient.loginForm(username, password)</code></td><td>1차 로그인(REST JSON · 폼). 응답이 이미 완료면(정책이 요소를 요구하지 않음) 요소를 거친 뒤처럼 토큰을 보관함</td></tr>
-              <tr><td><code>apiClient.init(options)</code> · <code>apiClient.selectFactor(factorType)</code> · <code>apiClient.verifyOtt(code, username)</code> · <code>apiClient.logout()</code></td><td><code>init</code> · <code>selectFactor</code> · <code>verifyOtt</code> · <code>logout</code> 뒤의 서버 호출만 함(클라이언트 상태 처리와 화면 이동 없음)</td></tr>
-              <tr><td><code>apiClient.requestOttCode()</code></td><td>일회용 코드 다시 받기</td></tr>
-              <tr><td><code>apiClient.getPasskeyOptions()</code> · <code>apiClient.verifyPasskey(credential)</code></td><td>패스키 옵션 받기 · 확인</td></tr>
-              <tr><td><code>window.ContexaMFA.refreshTokens()</code></td><td>접근 토큰 갱신</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li>로그인은 CSRF 토큰을 바꿉니다. 로그인 응답에 새 토큰(<code>csrfToken</code>, <code>csrfHeader</code>)이 있으면 SDK가 화면의 <code>_csrf</code> · <code>_csrf_header</code> 메타 태그에 써 두므로, 스크립트로 로그인한 뒤 그대로 열려 있는 화면도 로그아웃과 토큰 갱신을 할 수 있습니다.</li>
-            <li><code>HEADER</code>나 <code>HEADER_COOKIE</code> 전송에서는 <code>attachAuthorization: true</code>일 때만 화면의 요청에 접근 토큰이 붙습니다. 위 예제는 이 값을 켜지 않으므로 로그인 뒤 그 요청은 익명입니다. 화면 이동에는 언제나 붙지 않습니다.</li>
-            <li>SDK의 콘솔 메시지는 토큰 칸을 가립니다.</li>
-          </ul>
+<table>
+<thead><tr><th>생성자 옵션</th><th>기본값</th><th>용도</th></tr></thead>
+<tbody>
+<tr><td><code>autoInit</code></td><td><code>true</code></td><td>저장된 MFA 진행 상태와 토큰을 복원합니다.</td></tr>
+<tr><td><code>autoRedirect</code></td><td><code>true</code></td><td><em class="off">효과 없음</em> MFA 단계 사이의 이동은 화면이 응답의 <code>nextStepUrl</code>과 <code>redirectUrl</code>로 직접 수행합니다.</td></tr>
+<tr><td><code>tokenPersistence</code></td><td><code>'memory'</code></td><td>토큰의 보관 위치입니다. <code>'memory'</code>에 보관한 토큰은 페이지를 다시 로드하면 삭제됩니다. <code>'sessionStorage'</code>와 <code>'localStorage'</code>도 선택할 수 있습니다.</td></tr>
+<tr><td><code>attachAuthorization</code></td><td>없음</td><td><code>true</code>이면 <code>fetch</code>와 <code>XMLHttpRequest</code> 요청에 접근 토큰을 추가합니다.</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>토큰을 헤더로 전송하는 구성</b><p><code>HEADER</code>나 <code>HEADER_COOKIE</code> 전송에서는 <code>attachAuthorization: true</code>를 지정해야 화면의 요청에 접근 토큰을 추가합니다. 위 예제는 이 값을 지정하지 않으므로 로그인 후의 요청은 익명입니다. 화면 이동 요청에는 항상 추가하지 않습니다.</p></div>
+<table>
+<thead><tr><th>주요 메서드</th><th>용도</th></tr></thead>
+<tbody>
+<tr><td><code>init(options)</code></td><td>서버 설정을 조회하여 초기화합니다.</td></tr>
+<tr><td><code>apiClient.loginForm(username, password)</code>, <code>apiClient.login(username, password)</code></td><td>1차 로그인을 폼 또는 REST JSON으로 전송합니다. 정책이 요소를 요구하지 않아 응답이 완료이면 토큰도 보관합니다.</td></tr>
+<tr><td><code>selectFactor(factorType)</code></td><td>요소를 선택합니다.</td></tr>
+<tr><td><code>apiClient.requestOttCode()</code></td><td>일회용 코드를 다시 요청합니다.</td></tr>
+<tr><td><code>verifyOtt(code, username)</code></td><td>일회용 코드를 확인합니다. <code>username</code>을 생략하면 SDK가 보관한 값을 사용합니다.</td></tr>
+<tr><td><code>verifyPasskey()</code></td><td>패스키를 확인합니다. 옵션 조회, <code>navigator.credentials.get()</code>, 서버 확인을 차례로 수행합니다.</td></tr>
+<tr><td><code>window.ContexaMFA.refreshTokens()</code></td><td>접근 토큰을 갱신합니다.</td></tr>
+<tr><td><code>logout()</code></td><td>로그아웃하고 클라이언트 상태와 토큰을 삭제합니다.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>세부 메서드와 동작<small>서버 호출만 수행하는 <code>apiClient</code>, 토큰 보관, CSRF 토큰 반영</small></summary><div>
+<table>
+<thead><tr><th>메서드</th><th>용도</th></tr></thead>
+<tbody>
+<tr><td><code>performWebAuthnAuthentication(headers, contextPath)</code></td><td>화면에 포함한 패스키 확인의 저수준 절차입니다.</td></tr>
+<tr><td><code>handleAuthenticationResult(result)</code></td><td>응답의 CSRF 토큰을 화면에 반영하고 토큰을 보관합니다. 완료 응답이면 진행 상태를 초기화하며, 화면은 이동하지 않습니다.</td></tr>
+<tr><td><code>persistTokensToStorage(result)</code></td><td><code>tokenPersistence</code>에 따라 토큰을 보관합니다.</td></tr>
+<tr><td><code>clearClientState()</code>, <code>clearPersistedTokens()</code></td><td>서버를 호출하지 않고 메모리의 상태 또는 보관한 토큰을 삭제합니다.</td></tr>
+<tr><td><code>apiClient.init(options)</code>, <code>apiClient.selectFactor(factorType)</code>, <code>apiClient.verifyOtt(code, username)</code>, <code>apiClient.logout()</code></td><td>같은 이름의 메서드에서 서버 호출만 수행합니다. 클라이언트 상태 처리와 화면 이동은 하지 않습니다.</td></tr>
+<tr><td><code>apiClient.getPasskeyOptions()</code>, <code>apiClient.verifyPasskey(credential)</code></td><td>패스키 옵션을 조회하고 확인합니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>CSRF 토큰:</strong> 로그인하면 CSRF 토큰이 변경됩니다. 응답에 새 토큰(<code>csrfToken</code>, <code>csrfHeader</code>)이 있으면 SDK가 화면의 <code>_csrf</code>와 <code>_csrf_header</code> 메타 태그에 반영합니다. 따라서 스크립트로 로그인한 후 열려 있는 화면에서도 로그아웃과 토큰 갱신을 할 수 있습니다.</li>
+<li><strong>콘솔 메시지:</strong> 토큰 필드를 마스킹합니다.</li>
+</ul>
+</div></details>
 
-          <h2 id="states">진행 상태</h2>
-          <p>MFA 진행은 상태 기계(<code>MfaState</code>)가 관리합니다. 끝나는 상태는 다음과 같습니다.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>상태</th><th>뜻</th></tr></thead>
-            <tbody>
-              <tr><td><code>MFA_SUCCESSFUL</code></td><td>MFA 성공</td></tr>
-              <tr><td><code>MFA_NOT_REQUIRED</code></td><td>MFA 필요 없음</td></tr>
-              <tr><td><code>MFA_FAILED_TERMINAL</code></td><td>최종 실패</td></tr>
-              <tr><td><code>MFA_CANCELLED</code></td><td>사용자가 취소</td></tr>
-              <tr><td><code>MFA_SESSION_EXPIRED</code></td><td>MFA 세션 만료</td></tr>
-              <tr><td><code>MFA_SESSION_INVALIDATED</code></td><td>MFA 세션 무효화</td></tr>
-              <tr><td><code>MFA_RETRY_LIMIT_EXCEEDED</code></td><td>시도 한도(<code>contexa.auth.mfa.max-retry-attempts</code>) 초과</td></tr>
-              <tr><td><code>MFA_SYSTEM_ERROR</code></td><td>시스템 오류</td></tr>
-            </tbody>
-          </table></div>
-          <div class="callout callout-info">
-            <strong>상태 변경 이벤트는 발행되지 않습니다.</strong> 상태 기계 이벤트 클래스(<code>MfaStateMachineEvents</code>)는 코드에 있지만 현재 버전에서는 아무 곳에서도 발행하지 않으므로 <code>@EventListener</code>로 받을 수 없습니다.
-          </div>
+<h2 id="settings">주요 설정</h2>
+<table>
+<thead><tr><th>설정</th><th>기본값</th><th>용도</th><th>변경 기준</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.auth.mfa.session-timeout-ms</code></td><td><code>600000</code></td><td>MFA 세션을 생성하거나 마지막 MFA 단계를 완료한 후 세션을 유지하는 시간(ms)입니다. 기본값은 10분입니다.</td><td>MFA를 완료할 시간이 부족하면 늘립니다.</td></tr>
+<tr><td><code>contexa.auth.mfa.challenge-timeout-ms</code></td><td><code>300000</code></td><td>요소 확인을 시작한 후 완료해야 하는 시간(ms)입니다. 기본값은 5분이며, 초과하면 403 <code>MFA_SESSION_EXPIRED</code>로 거부합니다. 응답의 만료 시각에도 사용합니다.</td><td>요소를 확인할 시간이 부족하면 늘립니다.</td></tr>
+<tr><td><code>contexa.auth.mfa.max-retry-attempts</code></td><td><code>5</code></td><td>인증 요소마다 허용하는 확인 실패 횟수입니다. 실패 응답의 <code>maxAttempts</code>이며, 1보다 작으면 기동을 중단합니다.</td><td>조직의 보안 정책에 맞춰 조정합니다.</td></tr>
+<tr><td><code>contexa.auth.mfa.minimum-delay-ms</code></td><td><code>500</code></td><td>로그인과 요소 확인의 응답을 전송하기까지의 최소 시간(ms)입니다.</td><td>보통 변경하지 않습니다.</td></tr>
+<tr><td><code>contexa.auth.mfa.otp-token-validity-seconds</code></td><td><code>300</code></td><td>MFA가 메일로 발송하는 여섯 자리 일회용 코드의 유효 시간(초)입니다.</td><td>메일이 늦게 도착하여 코드가 자주 만료되면 늘립니다.</td></tr>
+<tr><td><code>contexa.auth.mfa.email-resend-interval-seconds</code></td><td><code>120</code></td><td>같은 주소로 코드 메일을 다시 전송하기까지의 최소 간격(초)입니다.</td><td>메일 발송량과 사용자의 재요청 시간에 맞춰 조정합니다.</td></tr>
+<tr><td><code>contexa.identity.mfa.enabled</code></td><td><code>true</code></td><td>MFA 정책과 화면 자동 구성의 활성화 여부입니다. <code>false</code>이면 MFA 정책 평가기, 정책 공급자, MFA 화면을 생성하지 않습니다.</td><td>MFA 정책과 화면을 직접 등록할 때만 <code>false</code>로 지정합니다.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>MFA 세션의 저장 위치:</strong> <code>contexa.infrastructure.mode</code>에 따라 결정됩니다. <code>standalone</code>(기본)은 HTTP 세션, Redis가 있는 <code>distributed</code>는 Redis를 사용합니다. Redis 키 접두사 <code>mfa:session:v2:</code>와 쿠키 이름 <code>MFA_SID</code>는 변경할 수 없습니다.</li>
+<li><strong>효과가 없는 설정:</strong> <code>contexa.auth.mfa</code> 아래의 저장소 선택과 Redis 설정은 사용하지 않습니다.</li>
+</ul>
+<p>전체 설정은 <a href="../../install/configuration/identity.html">인증과 로그인 설정</a>에 있습니다.</p>
 
-          <h2 id="results">결과 처리 바꾸기</h2>
-          <ul>
-            <li><code>.mfa()</code>의 <code>mfaSuccessHandler</code> · <code>mfaFailureHandler</code>는 값을 받기만 하고 쓰이지 않습니다.</li>
-            <li>1차 로그인이나 요소에 준 <code>successHandler</code> · <code>failureHandler</code>는 그 흐름의 그 단계에서 호출됩니다(<a href="authentication.html#handlers">성공 · 실패 처리</a>).</li>
-            <li>MFA 응답을 만드는 처리기(<code>PrimaryAuthenticationSuccessHandler</code>, <code>MfaFactorProcessingSuccessHandler</code>, <code>UnifiedAuthenticationFailureHandler</code>)는 상속할 수 없는(final) 클래스입니다.</li>
-            <li>그래서 MFA 결과는 위 <a href="#responses">응답 형식</a>의 JSON · 이동을 받아 화면이나 SDK에서 처리합니다. 단일 로그인 흐름의 처리기는 <a href="authentication.html#handlers">성공 · 실패 처리</a>를 참고합니다.</li>
-          </ul>
+<h2 id="summary">핵심 정리</h2>
+<ul>
+<li>기본 정책은 새 로그인마다 MFA를 요구하고, 저장된 차단과 검토 보류는 로그인을 차단합니다.</li>
+<li>2차 요소는 메일 일회용 코드와 패스키이며, <code>requiredFactors</code>를 지정하지 않으면 등록한 요소를 모두 확인합니다.</li>
+<li>로그인한 후에도 추가 인증 판정을 받으면 MFA를 다시 수행하며, 완료하면 해당 세션의 판정이 허용으로 변경됩니다.</li>
+</ul>
 
-          <h2 id="settings">설정</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>설정</th><th>기본값</th><th>뜻 · 언제 바꾸나</th></tr></thead>
-            <tbody>
-              <tr><td><code>contexa.auth.mfa.session-timeout-ms</code></td><td><code>600000</code></td><td>MFA 세션 유지 시간(ms). 요소를 마치는 데 시간이 더 필요할 때</td></tr>
-              <tr><td><code>contexa.auth.mfa.challenge-timeout-ms</code></td><td><code>300000</code></td><td>요소 하나의 확인 제한 시간(ms). 응답의 만료 시각에 쓰이고, 이 시간이 지난 뒤 제출한 요소는 403 <code>MFA_SESSION_EXPIRED</code>로 거부됩니다</td></tr>
-              <tr><td><code>contexa.auth.mfa.max-retry-attempts</code></td><td><code>5</code></td><td>요소 확인 시도 한도. 실패 응답의 <code>maxAttempts</code>. 1보다 작으면 기동이 멈춤</td></tr>
-              <tr><td><code>contexa.auth.mfa.minimum-delay-ms</code></td><td><code>500</code></td><td>로그인 실패 응답의 최소 지연(ms)</td></tr>
-              <tr><td><code>contexa.auth.mfa.otp-token-validity-seconds</code></td><td><code>300</code></td><td>MFA 안의 일회용 코드가 유효한 시간(초)</td></tr>
-              <tr><td><code>contexa.auth.mfa.email-resend-interval-seconds</code></td><td><code>120</code></td><td>같은 주소로 코드 메일을 다시 보내기까지 기다리는 시간(초)</td></tr>
-              <tr><td><code>contexa.identity.mfa.enabled</code></td><td><code>true</code></td><td>끄면 MFA 정책 자동 구성이 꺼집니다</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li><strong>MFA 세션 저장 위치</strong>는 <code>contexa.infrastructure.mode</code>가 정합니다. <code>standalone</code>(기본)은 HTTP 세션, <code>distributed</code>(Redis 있음)는 Redis이며, Redis 키 접두사 <code>mfa:session:v2:</code>와 쿠키 이름 <code>MFA_SID</code>는 고정입니다. <code>contexa.auth.mfa</code> 아래의 저장소 선택 · Redis 설정은 읽히지 않습니다.</li>
-            <li>MFA를 마친 뒤 패스키 등록이 필요한 사용자에게는 완료 응답의 <code>nextAction</code>으로 등록 화면을 안내합니다.</li>
-          </ul>
-          <p>설정 전체는 <a href="../../install/configuration/identity.html">인증과 로그인 설정</a>에 있습니다.</p>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="authentication.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">이전</span>
-              <span class="docs-nav-title">로그인 방법</span>
-            </a>
-            <a href="asep.html" class="docs-nav-link next">
-              <span class="docs-nav-label">다음</span>
-              <span class="docs-nav-title">ASEP 보안 예외 처리</span>
-            </a>
-          </div>
+<h2 id="related">관련 문서</h2>
+<ul class="links">
+<li><a href="authentication.html">로그인 방식</a><span>1차 로그인, 일회용 코드, 패스키의 상세 옵션</span></li>
+<li><a href="zero-trust-filters.html">저장된 판정의 적용</a><span>추가 인증을 요구하는 필터와 응답</span></li>
+<li><a href="dsl.html">인증 DSL</a><span>인증 흐름의 선언과 여러 체인의 구성</span></li>
+</ul>

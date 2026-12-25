@@ -1,9 +1,12 @@
 /**
- * Contexa Website i18n Build Script
+ * Builds docs.ctxa.ai: one static site per language.
  *
- * Builds multi-language static site from templates.
- * Input:  src/ (templates), includes/ (shared components), locale/ (translations), content/ (body text)
- * Output: dist/en/, dist/ko/ (complete HTML), dist/assets/ (shared static resources)
+ * Input:  site.json (contents and order of the documents), templates/page.html, locale/ (interface texts),
+ *         content/{en,ko}/ (the documents), assets/
+ * Output: dist/en, dist/ko, dist/assets, sitemap.xml, robots.txt, llms.txt
+ *
+ * A document holds its own text only. The build adds what follows from the whole site: the contents on the left, the
+ * headings on the right, the previous and next documents, the frame of code samples and the labels of table cells.
  *
  * Usage: node build.js
  */
@@ -11,20 +14,19 @@
 const fs = require('fs');
 const path = require('path');
 const cheerio = require('cheerio');
+const Prism = require('prismjs');
+require('prismjs/components/')(['java', 'yaml', 'bash', 'json', 'properties', 'powershell', 'groovy', 'kotlin', 'sql', 'http']);
 
 const ROOT = __dirname;
-const SRC_DIR = path.join(ROOT, 'src');
-const INCLUDES_DIR = path.join(ROOT, 'includes');
-const LOCALE_DIR = path.join(ROOT, 'locale');
 const CONTENT_DIR = path.join(ROOT, 'content');
 const ASSETS_DIR = path.join(ROOT, 'assets');
 const DIST_DIR = path.join(ROOT, 'dist');
 
 const LANGUAGES = ['en', 'ko'];
 const CACHE_BUST = '?v=' + Date.now();
-// The released version of CONTEXA these pages describe. Every {{contexa.version}} marker of the templates,
-// includes, locales and content is replaced with it, so a release changes this one line.
-const CONTEXA_VERSION = '0.3.0';
+const SITE = JSON.parse(readUtf8(path.join(ROOT, 'site.json')));
+// The released version of CONTEXA these documents describe. Every {{contexa.version}} marker is replaced with it.
+const CONTEXA_VERSION = SITE.version;
 const DOCS_BASE_URL = 'https://docs.ctxa.ai';
 const SITE_BASE_URL = 'https://ctxa.ai';
 const DEMO_BASE_URL = 'https://demo.ctxa.ai';
@@ -32,695 +34,429 @@ const GITHUB_ORGANIZATION_URL = 'https://github.com/contexa-security';
 const SOURCE_REPOSITORY_URL = 'https://github.com/contexa-security/contexa';
 const MAVEN_CENTRAL_URL = 'https://central.sonatype.com/artifact/ai.ctxa/spring-boot-starter-contexa';
 // The key search engines of the IndexNow protocol read at /indexnow-key.txt to accept the addresses submitted after a
-// deployment (scripts/indexnow.js). It is public by design: it proves only that the submitter can publish on this host.
+// deployment. It is public by design: it proves only that the submitter can publish on this host.
 const INDEXNOW_KEY = '3f10a6a874e4efdce78f199df9701b0d';
 
-// ?? Utilities ??????????????????????????????????????????????
+const ALL_SETTINGS = 'docs/install/configuration/index-all';
+const LANGUAGE_NAMES = {
+  java: 'Java', yaml: 'YAML', bash: 'Bash', json: 'JSON', properties: 'Properties', powershell: 'PowerShell',
+  groovy: 'Gradle (Groovy)', kotlin: 'Gradle (Kotlin)', xml: 'XML', html: 'HTML', sql: 'SQL', http: 'HTTP',
+  javascript: 'JavaScript', text: ''
+};
 
-function findHtmlFiles(dir) {
-  let results = [];
-  for (const item of fs.readdirSync(dir)) {
-    const full = path.join(dir, item);
-    if (fs.statSync(full).isDirectory()) {
-      results = results.concat(findHtmlFiles(full));
-    } else if (item.endsWith('.html')) {
-      results.push(full);
-    }
-  }
-  return results;
-}
-
-function copyDirSync(src, dest) {
-  fs.mkdirSync(dest, { recursive: true });
-  for (const item of fs.readdirSync(src)) {
-    const srcPath = path.join(src, item);
-    const destPath = path.join(dest, item);
-    if (fs.statSync(srcPath).isDirectory()) {
-      copyDirSync(srcPath, destPath);
-    } else {
-      fs.copyFileSync(srcPath, destPath);
-    }
-  }
-}
-
-function cleanDir(dir) {
-  if (fs.existsSync(dir)) {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-  fs.mkdirSync(dir, { recursive: true });
-}
+// -- Utilities ------------------------------------------------------------------------------------------------------
 
 function readUtf8(filePath) {
   return fs.readFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '');
 }
 
-function getRelativeRoot(filePath, langDir) {
-  const rel = path.relative(path.dirname(filePath), langDir);
-  if (!rel) return './';
-  return rel.replace(/\\/g, '/') + '/';
+function writeFile(filePath, text) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, text, 'utf-8');
 }
 
-// The address a page is served at, after the language: the host serves /en/docs/x and redirects /en/docs/x.html to
-// it, so every address the site states about itself (canonical, hreflang, Open Graph, sitemap, search index) names
-// the served one. 'index.html' gives '', 'docs/install/index.html' gives '/docs/install'.
+function copyDirSync(src, dest) {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const item of fs.readdirSync(src, { withFileTypes: true })) {
+    const from = path.join(src, item.name), to = path.join(dest, item.name);
+    if (item.isDirectory()) copyDirSync(from, to);
+    else fs.copyFileSync(from, to);
+  }
+}
+
+const escapeHtml = (text) => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const oneLine = (text) => text.replace(/\s+/g, ' ').trim();
+const shorten = (text, length) => (text.length > length ? text.slice(0, length - 1).trimEnd() + '…' : text);
+const parse = (html) => cheerio.load(html, { xml: { xmlMode: false, decodeEntities: false, recognizeSelfClosing: true } }, false);
+// The text of an element as a reader sees it, with its entities decoded.
+const plain = (html) => oneLine(cheerio.load('<i>' + html + '</i>')('i').text());
+
+// The address a document is served at, after the language: 'index' gives '', 'docs/install/index' gives '/docs/install'.
 function servedPath(pagePath) {
-  let p = '/' + pagePath.replace(/\\/g, '/').replace(/^\/+/, '');
-  p = p.replace(/\.html$/, '');
+  const p = '/' + pagePath.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\.html$/, '');
   if (p === '/index') return '';
-  if (p.endsWith('/index')) p = p.slice(0, -'/index'.length);
-  return p;
+  return p.endsWith('/index') ? p.slice(0, -'/index'.length) : p;
 }
 
-// A root-absolute internal link as the host serves it: /en/docs/x.html becomes /en/docs/x and /en/index.html becomes
-// /en. Assets and links that are not pages are left as they are.
-function servedLink(absolutePath) {
-  if (absolutePath.startsWith('/assets/') || !absolutePath.endsWith('.html')) return absolutePath;
-  let p = absolutePath.slice(0, -'.html'.length);
-  if (p.endsWith('/index')) p = p.slice(0, -'/index'.length);
-  return p || '/';
+// A link as it is served, from the document that holds it. External links, anchors and assets stay as they are.
+function servedLink(href, pagePath, lang) {
+  if (!href || /^(#|\/\/|[a-z]+:)/i.test(href)) return href;
+  const cut = href.search(/[?#]/);
+  const target = cut >= 0 ? href.slice(0, cut) : href, suffix = cut >= 0 ? href.slice(cut) : '';
+  const absolute = target.startsWith('/')
+    ? (/^\/(en|ko|assets)(\/|$)/.test(target) ? target : '/' + lang + target)
+    : path.posix.join('/', lang, path.posix.dirname(pagePath), target);
+  if (absolute.startsWith('/assets/')) return absolute + suffix;
+  const language = absolute.slice(1, 3);
+  return '/' + language + servedPath(absolute.slice(4) || 'index') + suffix;
 }
 
-// The text of a title or a description taken from the HTML, with its entities decoded, for places that are not HTML.
-function decodeEntities(text) {
-  return cheerio.load('<i>' + text + '</i>')('i').text();
+// -- The site: groups and documents ---------------------------------------------------------------------------------
+
+const GROUPED = SITE.groups.flatMap((group) => group.pages.map((page) => ({ ...page, group })));
+const PAGES = [...GROUPED, ...SITE.other];
+
+function sidebar(lang, current) {
+  const group = GROUPED.find((page) => page.path === current)?.group || (current === 'index' ? SITE.groups[0] : null);
+  return SITE.groups.map((g) =>
+    `<details${g === group ? ' open' : ''}><summary>${g[lang]}</summary><ul>` +
+    g.pages.map((page) => `<li><a href="/${lang}${servedPath(page.path)}"${page.path === current ? ' aria-current="page"' : ''}>${page[lang]}</a></li>`).join('') +
+    '</ul></details>').join('\n');
 }
 
-// What a page is, stated for search engines: the organization, the software the documentation describes, the site in
-// this language and the page itself. Only values the build knows are stated; no dates or authors are made up.
-function structuredDataTag(lang, pagePath, canonicalUrl, title, description) {
+function neighbours(lang, current, texts) {
+  const at = GROUPED.findIndex((page) => page.path === current);
+  if (at < 0) return '';
+  const link = (page, label, rel) => (page
+    ? `<a href="/${lang}${servedPath(page.path)}" rel="${rel}"><small>${label}</small>${page[lang]}</a>` : '<span></span>');
+  return `<nav class="next" aria-label="${texts.neighbours}">` +
+    link(GROUPED[at - 1], texts.previous, 'prev') + link(GROUPED[at + 1], texts.next, 'next') + '</nav>';
+}
+
+// -- A document -----------------------------------------------------------------------------------------------------
+
+function highlight(code, language) {
+  const grammar = Prism.languages[{ html: 'markup', xml: 'markup' }[language] || language];
+  if (!grammar || code.includes('<')) return code;
+  return Prism.highlight(cheerio.load('<i>' + code + '</i>')('i').text(), grammar, language);
+}
+
+// The frame of a code sample: what it is, and a button that copies it. Samples in <div class="tabs"> share one frame.
+function frameCode($, texts) {
+  const label = (pre) => $(pre).attr('data-title') ?? '';
+  const copy = `<button type="button" data-copy>${texts.copy}</button>`;
+  $('pre > code').each((i, code) => {
+    const language = /language-([a-z]+)/.exec($(code).attr('class') || '')?.[1];
+    if (language) $(code).html(highlight($(code).html(), language));
+    $(code).removeAttr('class');
+    const pre = $(code).parent().attr('tabindex', '0');
+    if (!pre.attr('data-title') && LANGUAGE_NAMES[language]) pre.attr('data-title', LANGUAGE_NAMES[language]);
+  });
+  $('div.tabs').each((i, tabs) => {
+    const samples = $(tabs).children('pre').get();
+    const buttons = samples.map((pre, n) => {
+      const button = `<button type="button" role="tab" aria-selected="${n === 0}">${label(pre)}</button>`;
+      $(pre).removeAttr('data-title');
+      if (n > 0) $(pre).attr('hidden', '');
+      return button;
+    });
+    $(tabs).attr('class', 'code').prepend(`<header><div role="tablist">${buttons.join('')}</div>${copy}</header>`);
+  });
+  $('pre').each((i, pre) => {
+    if ($(pre).parent().hasClass('code')) return;
+    const title = label(pre);
+    $(pre).removeAttr('data-title').wrap('<div class="code"></div>');
+    $(pre).before(`<header>${title || ''}${title ? '' : '<span></span>'}${copy}</header>`);
+  });
+}
+
+// A long name in a narrow column breaks after a separator or at a capital letter, never in the middle of a word.
+const BREAK_AFTER = /([._/\-:?=&](?=[\p{L}\p{N}{<]))/gu;
+const LONG_WORD = /[A-Za-z]{21,}/g;
+const NARROW_WORD = /[A-Za-z]{12,}/g;            // the boxes of a row of steps are narrower than a table cell
+
+function breakLongNames($) {
+  $('td code, th code, .dia code, .steps code, .gate code').each((i, code) => {
+    const narrow = $(code).closest('.flow.row, .outcomes, .gate').length > 0;
+    if ($(code).children().length || $(code).text().length < (narrow ? 12 : 15)) return;
+    const html = $(code).html().split(/(&[a-z#0-9]+;)/).map((part, n) => n % 2 ? part : part
+      .replace(BREAK_AFTER, '$1<wbr>')
+      .replace(narrow ? NARROW_WORD : LONG_WORD, (word) => word.replace(/([a-z])([A-Z])/g, '$1<wbr>$2'))).join('');
+    $(code).html(html);
+  });
+}
+
+// Tables scroll inside their own frame, and each cell carries the heading of its column, which a phone shows beside it.
+// A table of settings is drawn as a list: the name and the default on one line, the meaning below.
+function frameTables($, lang) {
+  $('table').each((i, table) => {
+    const heads = $(table).find('thead th').map((n, th) => oneLine($(th).text())).get();
+    const isSettings = heads.length >= 3 && /^(설정|Setting)/.test(heads[0]) && /^(기본값|Default)/.test(heads[1]);
+    $(table).find('tbody tr').each((n, row) => {
+      let column = 0;
+      $(row).children('td').each((c, cell) => {
+        if (heads[column]) $(cell).attr('data-l', escapeHtml(heads[column]));
+        column += Number($(cell).attr('colspan') || 1);
+      });
+    });
+    if (isSettings) $(table).addClass('keys');
+    $(table).wrap('<div class="scroll"></div>');
+  });
+}
+
+function headings($) {
+  const used = new Set($('[id]').map((i, e) => $(e).attr('id')).get());
+  return $('h2').map((i, h2) => {
+    if (!$(h2).attr('id')) {
+      let id = 'section-' + (i + 1);
+      while (used.has(id)) id += '-1';
+      $(h2).attr('id', id);
+    }
+    return { id: $(h2).attr('id'), html: $(h2).html().replace(/<\/?a\b[^>]*>/g, '') };
+  }).get();
+}
+
+// What a page is, stated for search engines. Only values the build knows are stated; no dates or authors are made up.
+function structuredData(lang, pagePath, url, title, description) {
   const organization = {
-    '@type': 'Organization',
-    '@id': SITE_BASE_URL + '/#organization',
-    name: 'CONTEXA',
-    url: SITE_BASE_URL,
-    logo: DOCS_BASE_URL + '/assets/img/contexa.png',
-    sameAs: [GITHUB_ORGANIZATION_URL]
+    '@type': 'Organization', '@id': SITE_BASE_URL + '/#organization', name: 'CONTEXA', url: SITE_BASE_URL,
+    logo: DOCS_BASE_URL + '/assets/img/contexa.png', sameAs: [GITHUB_ORGANIZATION_URL]
   };
   const software = {
-    '@type': 'SoftwareSourceCode',
-    '@id': SITE_BASE_URL + '/#software',
-    name: 'Contexa',
-    description: 'Open-source post-authentication runtime security for Spring Boot.',
-    url: SITE_BASE_URL,
-    codeRepository: SOURCE_REPOSITORY_URL,
-    programmingLanguage: 'Java',
-    runtimePlatform: 'Spring Boot',
-    license: 'https://www.apache.org/licenses/LICENSE-2.0',
-    version: CONTEXA_VERSION
+    '@type': 'SoftwareSourceCode', '@id': SITE_BASE_URL + '/#software', name: 'Contexa',
+    description: 'Open-source post-authentication runtime security for Spring Boot.', url: SITE_BASE_URL,
+    codeRepository: SOURCE_REPOSITORY_URL, programmingLanguage: 'Java', runtimePlatform: 'Spring Boot',
+    license: 'https://www.apache.org/licenses/LICENSE-2.0', version: CONTEXA_VERSION
   };
   const website = {
-    '@type': 'WebSite',
-    '@id': DOCS_BASE_URL + '/' + lang + '#website',
-    name: 'CONTEXA Docs',
-    url: DOCS_BASE_URL + '/' + lang,
-    inLanguage: lang,
-    publisher: { '@id': organization['@id'] }
+    '@type': 'WebSite', '@id': DOCS_BASE_URL + '/' + lang + '#website', name: 'CONTEXA Docs',
+    url: DOCS_BASE_URL + '/' + lang, inLanguage: lang, publisher: { '@id': organization['@id'] }
   };
-  const isDocsPage = pagePath.replace(/\\/g, '/').startsWith('docs/');
-  const plainTitle = decodeEntities(title).replace(/\s*\|\s*CONTEXA Docs$/, '');
+  const article = pagePath.startsWith('docs/') || pagePath === 'get-started';
   const page = {
-    '@type': isDocsPage ? 'TechArticle' : 'WebPage',
-    '@id': canonicalUrl + '#page',
-    url: canonicalUrl,
-    [isDocsPage ? 'headline' : 'name']: plainTitle,
-    description: decodeEntities(description),
-    inLanguage: lang,
-    isPartOf: { '@id': website['@id'] },
-    about: { '@id': software['@id'] },
+    '@type': article ? 'TechArticle' : 'WebPage', '@id': url + '#page', url, [article ? 'headline' : 'name']: title,
+    description, inLanguage: lang, isPartOf: { '@id': website['@id'] }, about: { '@id': software['@id'] },
     publisher: { '@id': organization['@id'] }
   };
   const json = JSON.stringify({ '@context': 'https://schema.org', '@graph': [organization, software, website, page] });
   return '<script type="application/ld+json">' + json.replace(/</g, '\\u003c') + '</script>';
 }
 
-function absolutizeInternalPath(rawPath, relPath, lang) {
-  if (!rawPath) return rawPath;
-  const normalized = rawPath.replace(/\\/g, '/');
-  if (
-    normalized.startsWith('#') ||
-    normalized.startsWith('http://') ||
-    normalized.startsWith('https://') ||
-    normalized.startsWith('//') ||
-    normalized.startsWith('mailto:') ||
-    normalized.startsWith('tel:') ||
-    normalized.startsWith('javascript:') ||
-    normalized.startsWith('data:')
-  ) {
-    return rawPath;
-  }
-
-  const suffixIndex = normalized.search(/[?#]/);
-  const pathPart = suffixIndex >= 0 ? normalized.slice(0, suffixIndex) : normalized;
-  const suffix = suffixIndex >= 0 ? normalized.slice(suffixIndex) : '';
-
-  if (!pathPart) return rawPath;
-
-  if (pathPart.startsWith('/')) {
-    const internal = pathPart.slice(1);
-    if (internal.startsWith('assets/')) return '/' + internal + suffix;
-    if (/^(en|ko)\//.test(internal)) return servedLink('/' + internal) + suffix;
-    return servedLink('/' + lang + '/' + internal) + suffix;
-  }
-
-  const currentPage = '/' + lang + '/' + relPath.replace(/\\/g, '/');
-  const baseDir = path.posix.dirname(currentPage);
-  const resolved = path.posix.normalize(path.posix.join(baseDir, pathPart));
-  return servedLink(resolved) + suffix;
+function headTags(lang, pagePath, title, description) {
+  const url = `${DOCS_BASE_URL}/${lang}${servedPath(pagePath)}`;
+  if (pagePath === '404') return '<meta name="robots" content="noindex">';
+  return [
+    `<link rel="canonical" href="${url}">`,
+    `<link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en${servedPath(pagePath)}">`,
+    ...LANGUAGES.map((l) => `<link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l}${servedPath(pagePath)}">`),
+    `<meta property="og:type" content="article">`,
+    `<meta property="og:site_name" content="CONTEXA Docs">`,
+    `<meta property="og:title" content="${escapeHtml(title)}">`,
+    `<meta property="og:description" content="${escapeHtml(description)}">`,
+    `<meta property="og:url" content="${url}">`,
+    `<meta property="og:image" content="${DOCS_BASE_URL}/assets/img/contexa.png">`,
+    `<meta name="twitter:card" content="summary">`,
+    pagePath === 'index' ? '<meta name="google-site-verification" content="GDv0cwaKmqP7-7X26N4uB5a47P9DuOg7jXbEFh4X1_4">' : '',
+    structuredData(lang, pagePath, url, title, description)
+  ].filter(Boolean).join('\n');
 }
 
-function rewriteInternalAttributesToAbsolute(html, relPath, lang) {
-  return html.replace(/(href|src|action)="([^"]*?)"/g, (match, attr, value) => {
-    const rewritten = absolutizeInternalPath(value, relPath, lang);
-    return attr + '="' + rewritten + '"';
+const fill = (template, values) => template.replace(/\{\{([\w.]+)\}\}/g, (marker, key) => {
+  if (values[key] === undefined) throw new Error('no value for ' + marker);
+  return values[key];
+});
+
+function buildPage(page, lang, texts, template, settings) {
+  const file = [lang, 'en'].map((l) => path.join(CONTENT_DIR, l, page.path + '.html')).find((f) => fs.existsSync(f));
+  if (!file) throw new Error('no content for ' + page.path);
+  const $ = parse(readUtf8(file).split('{{contexa.version}}').join(CONTEXA_VERSION));
+  $('[href]').each((i, e) => { $(e).attr('href', servedLink($(e).attr('href'), page.path, lang)); });
+  $('[src]').each((i, e) => { $(e).attr('src', servedLink($(e).attr('src'), page.path, lang)); });
+  if (page.path === ALL_SETTINGS) fillSettings($, settings, lang);
+
+  const h1 = plain($('h1').first().html() || page[lang]);
+  const lead = shorten(plain($('.lead').first().html() || ''), 200);
+  const title = page.path === 'index' ? texts.homeTitle : `${h1} | CONTEXA Docs`;
+  const toc = headings($);
+  const sections = searchSections($);
+  frameTables($, lang);
+  breakLongNames($);
+  frameCode($, texts);
+
+  const other = lang === 'en' ? 'ko' : 'en';
+  const html = fill(template, {
+    ...Object.fromEntries(Object.entries(texts).map(([key, value]) => ['t.' + key, value])),
+    lang, title: escapeHtml(title), description: escapeHtml(lead), v: CACHE_BUST,
+    head: headTags(lang, page.path, h1, lead),
+    layout: page.path === ALL_SETTINGS ? ' wide' : '',
+    version: CONTEXA_VERSION,
+    source: SOURCE_REPOSITORY_URL,
+    other, otherHref: `/${other}${servedPath(page.path)}`,
+    sidebar: sidebar(lang, page.path),
+    crumb: page.group ? `<p class="crumb">${page.group[lang]}</p>` : '',
+    content: $.root().html().trim(),
+    module: page.modules ? `<span>${texts.module}: ${page.modules.map((m) => `<code>${m}</code>`).join(' ')}</span>` : '',
+    neighbours: neighbours(lang, page.path, texts),
+    toc: toc.length > 1 ? `<b>${texts.toc}</b>` + toc.map((h) => `<a href="#${h.id}">${h.html}</a>`).join('') : ''
   });
+  writeFile(path.join(DIST_DIR, lang, page.path + '.html'), html);
+  return { path: page.path, title: h1, name: page[lang], group: page.group?.[lang] || '', description: lead, sections };
 }
 
-function appendInsideFirstElementByClass(html, className, insertion) {
-  const classPattern = new RegExp(`<([a-zA-Z][\\w:-]*)\\b[^>]*class="[^"]*\\b${className}\\b[^"]*"[^>]*>`, 'i');
-  const openMatch = classPattern.exec(html);
-  if (!openMatch) return html;
+// -- Search ---------------------------------------------------------------------------------------------------------
 
-  const tagName = openMatch[1].toLowerCase();
-  const startIndex = openMatch.index;
-  const openEndIndex = startIndex + openMatch[0].length;
-  const tagPattern = new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'gi');
-  tagPattern.lastIndex = startIndex;
-
-  let depth = 0;
-  let match;
-  while ((match = tagPattern.exec(html)) !== null) {
-    const token = match[0];
-    const isClosing = token.startsWith('</');
-    const isSelfClosing = token.endsWith('/>');
-
-    if (!isClosing) {
-      if (!isSelfClosing) depth++;
-      continue;
-    }
-
-    depth--;
-    if (depth === 0 && match.index >= openEndIndex) {
-      return html.slice(0, match.index) + insertion + html.slice(match.index);
-    }
-  }
-
-  return html;
+// The document cut at its headings: what a search result names and links to.
+function searchSections($) {
+  const sections = [{ id: '', title: '', text: '' }];
+  const visit = (node) => {
+    if (node.type === 'text') { sections[sections.length - 1].text += node.data + ' '; return; }
+    if (node.type !== 'tag' || node.name === 'svg') return;
+    if (/^h[23]$/.test(node.name)) sections.push({ id: $(node).attr('id') || '', title: plain($(node).html()), text: '' });
+    else if (node.name !== 'h1') $(node).contents().each((i, child) => visit(child));
+  };
+  $.root().contents().each((i, node) => visit(node));
+  return sections.map((s) => ({ ...s, text: plain(s.text) }));
 }
 
-function ensureDocsTocSidebar(html, relPath) {
-  if (!(relPath.startsWith('docs' + path.sep) || relPath.startsWith('docs/'))) {
-    return html;
+// The table of all settings. Its rows hold the name, the default and the type; a row without a purpose takes it from the
+// document that explains the setting, so the explanation is written once.
+function readSettings(lang) {
+  const purposes = new Map();
+  for (const page of GROUPED) {
+    const file = path.join(CONTENT_DIR, lang, page.path + '.html');
+    if (page.path === ALL_SETTINGS || !fs.existsSync(file)) continue;
+    const $ = parse(readUtf8(file));
+    $('table').each((i, table) => {
+      const heads = $(table).find('thead th').map((n, th) => oneLine($(th).text())).get();
+      if (heads.length < 3 || !/^(설정|Setting)/.test(heads[0]) || !/^(기본값|Default)/.test(heads[1])) return;
+      $(table).find('tbody tr').each((n, row) => {
+        const cells = $(row).children('td');
+        const names = cells.eq(0).find('code').map((c, code) => plain($(code).html())).get();
+        if (names.length !== 1 || purposes.has(names[0])) return;
+        const sentence = firstSentence(plain(cells.eq(2).html() || ''));
+        if (sentence) purposes.set(names[0], sentence);
+      });
+    });
   }
-  if (html.indexOf('id="docs-toc-sidebar"') !== -1) {
-    return html;
-  }
-
-  return appendInsideFirstElementByClass(
-    html,
-    'docs-layout',
-    '      <aside class="docs-toc-sidebar" id="docs-toc-sidebar" aria-label="On this page navigation"></aside>\n'
-  );
+  const $ = parse(readUtf8(path.join(CONTENT_DIR, lang, ALL_SETTINGS + '.html')));
+  return $('table.all-settings tbody tr').map((i, row) => {
+    const cells = $(row).children('td'), link = cells.eq(4).find('a');
+    const name = plain(cells.eq(0).find('code').html());
+    return {
+      name,
+      marks: cells.eq(0).find('em').map((n, em) => $(em).attr('class')).get(),
+      default: plain(cells.eq(1).html()), sample: /^\s*<code>/.test(cells.eq(1).html()) ? plain(cells.eq(1).find('code').first().html()) : '',
+      type: plain(cells.eq(2).html()),
+      use: plain(cells.eq(3).html()) || purposes.get(name) || '',
+      page: plain(link.html() || ''), href: link.length ? servedLink(link.attr('href'), ALL_SETTINGS, lang) : ''
+    };
+  }).get();
 }
-// ?? i18n Marker Resolution ?????????????????????????????????
 
-function flattenObject(obj, prefix) {
-  let result = {};
-  for (const [key, value] of Object.entries(obj)) {
-    const fullKey = prefix ? prefix + '.' + key : key;
-    if (typeof value === 'object' && value !== null) {
-      Object.assign(result, flattenObject(value, fullKey));
-    } else {
-      result[fullKey] = value;
-    }
-  }
-  return result;
+function firstSentence(text) {
+  const end = /[.。](?=\s|$)/.exec(text.replace(/\b(e\.g|i\.e|vs)\./g, (m) => m.replace(/\./g, '·')));
+  return shorten(end ? text.slice(0, end.index + 1) : text, 170);
 }
 
-function resolveI18nMarkers(html, locale, lang, currentRelPath) {
-  const flat = flattenObject(locale, '');
-
-  // Replace {{i18n.key}} markers
-  html = html.replace(/\{\{i18n\.([a-zA-Z0-9_.]+)\}\}/g, (match, key) => {
-    return flat[key] !== undefined ? flat[key] : match;
+function fillSettings($, settings, lang) {
+  $('table.all-settings tbody tr').each((i, row) => {
+    const cell = $(row).children('td').eq(3);
+    if (!cell.html().trim()) cell.html(escapeHtml(settings[i].use));
   });
-
-  // Replace language switcher markers
-  const otherLang = lang === 'en' ? 'ko' : 'en';
-  const currentPage = '/' + currentRelPath.replace(/\\/g, '/');
-  const otherHref = '/' + otherLang + currentPage;
-  const selfHref = '/' + lang + currentPage;
-
-  html = html.replace('{{i18n.langSwitch.enHref}}', lang === 'en' ? selfHref : '/en' + currentPage);
-  html = html.replace('{{i18n.langSwitch.koHref}}', lang === 'ko' ? selfHref : '/ko' + currentPage);
-  html = html.replace('{{i18n.langSwitch.enActive}}', lang === 'en' ? ' active' : '');
-  html = html.replace('{{i18n.langSwitch.koActive}}', lang === 'ko' ? ' active' : '');
-
-  return html;
+  const live = settings.filter((s) => !s.marks.includes('off'));
+  $('[data-count=all]').text(settings.length);
+  $('[data-count=off]').text(settings.length - live.length);
+  $('[data-count=since]').text(settings.filter((s) => s.marks.includes('since')).length);
 }
 
-// ?? Link Adjustment ????????????????????????????????????????
+// -- Files for the whole site ---------------------------------------------------------------------------------------
 
-function adjustLinksToRelative(html, relRoot) {
-  // Convert absolute internal links (/path) to relative (relRoot + path)
-  return html.replace(/(href|src|action)="\/([^"]*?)"/g, (match, attr, p) => {
-    // Skip external protocols and anchors
-    if (p.startsWith('http') || p.startsWith('//')) return match;
-    return `${attr}="${relRoot}${p}"`;
-  });
-}
-
-// ?? Main Build Pipeline ????????????????????????????????????
-
-function build() {
-  console.log('Contexa i18n Build');
-  console.log('==================\n');
-
-  // The English pages with their served address, title and description, for llms.txt.
-  const pageCatalog = [];
-  // The pages that only send the reader on, as 'en/docs/install/quickstart.html'.
-  const movedPages = new Set();
-
-  // Clean dist
-  cleanDir(DIST_DIR);
-
-  // Copy assets to dist/assets/
-  console.log('Copying assets...');
-  copyDirSync(ASSETS_DIR, path.join(DIST_DIR, 'assets'));
-
-  // Load includes
-  const header = readUtf8(path.join(INCLUDES_DIR, 'header.html'));
-  const footer = readUtf8(path.join(INCLUDES_DIR, 'footer.html'));
-  const sidebar = readUtf8(path.join(INCLUDES_DIR, 'docs-sidebar.html'));
-
-  // Find all source templates
-  const srcFiles = findHtmlFiles(SRC_DIR);
-  console.log(`Found ${srcFiles.length} source templates\n`);
-
-  // Build each language
-  for (const lang of LANGUAGES) {
-    console.log(`Building ${lang.toUpperCase()}...`);
-
-    const locale = JSON.parse(readUtf8(path.join(LOCALE_DIR, `${lang}.json`)));
-    const langDir = path.join(DIST_DIR, lang);
-    fs.mkdirSync(langDir, { recursive: true });
-
-    let processed = 0;
-    let errors = 0;
-
-    for (const srcFile of srcFiles) {
-      const relPath = path.relative(SRC_DIR, srcFile);
-      const outFile = path.join(langDir, relPath);
-
-      try {
-        let html = readUtf8(srcFile);
-
-        // 1. Inject includes
-        html = html.replace('{{header}}', header);
-        html = html.replace('{{footer}}', footer);
-        html = html.replace('{{sidebar}}', sidebar);
-
-        // 2. Inject content
-        // For non-EN languages, load from content/{lang}/ if exists, else fallback to content/en/
-        const contentFile = path.join(CONTENT_DIR, lang, relPath);
-        const contentFileFallback = path.join(CONTENT_DIR, 'en', relPath);
-        // A page whose content opens with a "Redirect" comment only sends the reader on to where its text now lives.
-        let movedPage = false;
-
-        if (html.includes('{{content}}')) {
-          let contentHtml = '';
-          if (fs.existsSync(contentFile)) {
-            contentHtml = readUtf8(contentFile);
-          } else if (fs.existsSync(contentFileFallback)) {
-            contentHtml = readUtf8(contentFileFallback);
-          }
-          movedPage = /^\s*<!--\s*Redirect\b/.test(contentHtml);
-          html = html.replace('{{content}}', contentHtml);
-          // A docs page takes its <title> and description from its own heading and lead paragraph, so the
-          // browser tab and search results match the page in its language (template titles can go stale).
-          const pagePath = relPath.replace(/\\/g, '/');
-          if (pagePath === 'index.html') {
-            // The home page's title and description are its own headline and lead, in each language.
-            const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().replace(/"/g, '&quot;');
-            const h1 = contentHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
-            const lead = contentHtml.match(/<p class="lead[^"]*">([\s\S]*?)<\/p>/);
-            if (h1) html = html.replace(/<title>[^<]*<\/title>/, `<title>CONTEXA — ${plain(h1[1])}</title>`);
-            if (lead) {
-              const desc = plain(lead[1]);
-              html = html.replace(/<meta\s+name="description"\s+content="[^"]*">/,
-                `<meta name="description" content="${desc.length > 200 ? desc.slice(0, 197) + '…' : desc}">`);
-            }
-          } else if (pagePath.startsWith('docs/')
-              || (lang !== 'en' && ['get-started.html', 'community.html'].includes(pagePath))) {
-            // Tags are dropped and entities kept as they are, so the text stays valid in <title> and in an attribute.
-            const plain = (s) => s.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().replace(/"/g, '&quot;');
-            const h1 = contentHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
-            const lead = contentHtml.match(/<p class="lead">([\s\S]*?)<\/p>/);
-            if (h1) html = html.replace(/<title>[^<]*<\/title>/, `<title>${plain(h1[1])} | CONTEXA Docs</title>`);
-            if (lead) {
-              const desc = plain(lead[1]);
-              html = html.replace(/<meta\s+name="description"\s+content="[^"]*">/,
-                `<meta name="description" content="${desc.length > 200 ? desc.slice(0, 197) + '…' : desc}">`);
-            }
-          }
-        }
-
-        // 3. Resolve i18n markers
-        html = resolveI18nMarkers(html, locale, lang, relPath);
-        html = html.split('{{contexa.version}}').join(CONTEXA_VERSION);
-
-        // 4. Set <html lang="...">
-        html = html.replace(/<html\s+lang="[^"]*"/, `<html lang="${lang}"`);
-
-        // 5. Add main-content id for skip link
-        html = html.replace('<main class="site-main">', '<main class="site-main" id="main-content">');
-
-        // 6. Add hreflang, favicon, and OG meta tags in <head>
-        const pageUrl = servedPath(relPath);
-        // hreflang: absolute URLs (as Google recommends)
-        const hreflangTags = LANGUAGES.map(l =>
-          `<link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l}${pageUrl}">`
-        ).join('\n  ');
-        // x-default hreflang (English is the default)
-        const hreflangDefault = `<link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en${pageUrl}">`;
-        // canonical URL
-        const canonicalUrl = `${DOCS_BASE_URL}/${lang}${pageUrl}`;
-
-        const titleMatch = html.match(/<title>([^<]*)<\/title>/);
-        const pageTitle = titleMatch ? titleMatch[1] : 'CONTEXA';
-        const descMatch = html.match(/<meta\s+name="description"\s+content="([^"]*)"/);
-        const pageDesc = descMatch ? descMatch[1] : 'Open-source post-authentication runtime security for Spring Boot.';
-
-        // Error pages and moved pages are not pages to find: they are left out of llms.txt, the sitemap and the search
-        // index, and a moved page asks search engines not to index it.
-        const isErrorPage = relPath.includes('404');
-        if (movedPage) {
-          movedPages.add(lang + '/' + relPath.replace(/\\/g, '/'));
-        }
-        if (lang === 'en' && !isErrorPage && !movedPage) {
-          pageCatalog.push({
-            path: relPath.replace(/\\/g, '/'),
-            url: canonicalUrl,
-            title: decodeEntities(pageTitle).replace(/\s*\|\s*CONTEXA Docs$/, ''),
-            description: decodeEntities(pageDesc)
-          });
-        }
-        const structuredData = movedPage ? ['<meta name="robots" content="noindex, follow">']
-          : isErrorPage ? []
-          : ['<!-- Structured data -->', structuredDataTag(lang, relPath, canonicalUrl, pageTitle, pageDesc)];
-
-        const headTags = [
-          `<!-- Canonical -->`,
-          `<link rel="canonical" href="${canonicalUrl}">`,
-          `<!-- Favicon -->`,
-          `<link rel="icon" type="image/png" sizes="32x32" href="/assets/img/contexa.png">`,
-          `<link rel="apple-touch-icon" href="/assets/img/contexa.png">`,
-          `<!-- Open Graph -->`,
-          `<meta property="og:type" content="website">`,
-          `<meta property="og:title" content="${pageTitle}">`,
-          `<meta property="og:description" content="${pageDesc}">`,
-          `<meta property="og:image" content="${DOCS_BASE_URL}/assets/img/contexa.png">`,
-          `<meta property="og:url" content="${canonicalUrl}">`,
-          `<meta property="og:site_name" content="CONTEXA">`,
-          `<!-- Twitter Card -->`,
-          `<meta name="twitter:card" content="summary_large_image">`,
-          `<meta name="twitter:title" content="${pageTitle}">`,
-          `<meta name="twitter:description" content="${pageDesc}">`,
-          `<meta name="twitter:image" content="${DOCS_BASE_URL}/assets/img/contexa.png">`,
-          `<!-- Hreflang -->`,
-          hreflangDefault,
-          ...hreflangTags.split('\n  '),
-          ...structuredData
-        ].join('\n  ');
-
-        // Early theme initialization to prevent FOUC
-        const themeInit = `<script>(function(){var t=localStorage.getItem('contexa-theme');if(t){document.documentElement.setAttribute('data-theme',t)}else if(window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches){document.documentElement.setAttribute('data-theme','dark')}})()</script>`;
-
-        html = html.replace('</head>', `  ${themeInit}\n  ${headTags}\n</head>`);
-
-        // 7. Rewrite all internal links to root-absolute language-aware paths
-        html = rewriteInternalAttributesToAbsolute(html, relPath, lang);
-
-        // 8. Inject theme.js, lang.js, and header-search.js after nav.js
-        html = html.replace(
-          /(<script\s+[^>]*nav\.js[^>]*><\/script>)/,
-          '$1\n  <script src="/assets/js/theme.js"></script>\n  <script src="/assets/js/lang.js"></script>\n  <script src="/assets/js/header-search.js"></script>'
-        );
-
-        // 10. Cache busting
-        html = html.replace(/(href="[^"]*\.css)(\?v=[^"]*)?(")/g, `$1${CACHE_BUST}$3`);
-        html = html.replace(/(src="[^"]*\.js)(\?v=[^"]*)?(")/g, `$1${CACHE_BUST}$3`);
-
-        // 11. Wrap api-tables with scroll container
-        html = html.replace(/<div class="table-scroll">(<table[\s\S]*?<\/table>)<\/div>/g, '$1');
-        html = html.replace(/<table class="(api-table(?: [^"]*)?)">([\s\S]*?)<\/table>/g,
-          '<div class="table-scroll"><table class="$1">$2</table></div>');
-        // A prose table names each cell with its column heading, so a phone can show a row as a labelled
-        // block instead of squeezing every column (components.css, prose-table under 600px).
-        html = html.replace(/<table class="api-table prose-table">([\s\S]*?)<\/table>/g, (table, inner) => {
-          const head = inner.match(/<thead>([\s\S]*?)<\/thead>/);
-          if (!head) return table;
-          const labels = [...head[1].matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)]
-            .map((m) => m[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().replace(/"/g, '&quot;'));
-          const body = inner.replace(/<tr>([\s\S]*?)<\/tr>/g, (row, cells) => {
-            if (!cells.includes('<td')) return row;
-            let i = 0;
-            return '<tr>' + cells.replace(/<td(?![^>]*data-label)/g, () => `<td data-label="${labels[i++] ?? ''}"`) + '</tr>';
-          });
-          return `<table class="api-table prose-table">${body}</table>`;
-        });
-
-        // 12. Clean up empty comments left by template extraction
-        html = html.replace(/\n\s*<!-- Mobile sidebar overlay -->\s*\n/g, '\n');
-        html = html.replace(/\n\s*<!-- Mobile sidebar toggle button -->\s*\n/g, '\n');
-
-        // 13. Inject right-side TOC sidebar container for docs pages
-        //     Must be inside .docs-layout (flex sibling of .docs-content).
-        html = ensureDocsTocSidebar(html, relPath);
-
-        // Write output
-        fs.mkdirSync(path.dirname(outFile), { recursive: true });
-        fs.writeFileSync(outFile, html, 'utf-8');
-        processed++;
-      } catch (err) {
-        console.error(`  ERROR: ${relPath}: ${err.message}`);
-        errors++;
-      }
-    }
-
-    console.log(`  ${processed} files, ${errors} errors\n`);
-  }
-
-  // Create root index.html with language detection redirect
-  // SEO: meta information, canonical and noindex so that Googlebot can read the page
-  const rootIndex = `<!DOCTYPE html>
+function rootIndex() {
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CONTEXA — Detect and respond to threats that get past the login, request by request</title>
-  <meta name="description" content="Account takeover and insider misuse pass login and permission checks. CONTEXA assesses each protected request against the behavioral baseline and business context, then allows, steps up or blocks it.">
-  <link rel="canonical" href="${DOCS_BASE_URL}/en">
-  <link rel="alternate" hreflang="en" href="${DOCS_BASE_URL}/en">
-  <link rel="alternate" hreflang="ko" href="${DOCS_BASE_URL}/ko">
-  <link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en">
-  <meta name="robots" content="noindex, follow">
-  <meta http-equiv="refresh" content="0; url=/en">
-  <script>
-    var lang = (navigator.language || '').startsWith('ko') ? 'ko' : 'en';
-    var stored = localStorage.getItem('contexa-lang');
-    if (stored) lang = stored;
-    window.location.replace('/' + lang);
-  </script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CONTEXA Docs</title>
+<meta name="description" content="Documentation of Contexa: open-source post-authentication runtime security for Spring Boot.">
+<link rel="canonical" href="${DOCS_BASE_URL}/en">
+${LANGUAGES.map((l) => `<link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l}">`).join('\n')}
+<link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en">
+<meta name="robots" content="noindex, follow">
+<script>var l=null;try{l=localStorage.getItem('contexa-lang')}catch(e){}location.replace('/'+(l||((navigator.language||'').indexOf('ko')===0?'ko':'en')))</script>
+<noscript><meta http-equiv="refresh" content="0; url=/en"></noscript>
 </head>
-<body>
-  <h1>CONTEXA — Detect and respond to threats that get past the login, request by request</h1>
-  <p>Open-source post-authentication runtime security for Spring Boot.</p>
-  <p><a href="/en">View in English</a> | <a href="/ko">한국어로 보기</a></p>
-</body>
-</html>`;
-  fs.writeFileSync(path.join(DIST_DIR, 'index.html'), rootIndex, 'utf-8');
-
-  // Generate search index per language
-  console.log('Generating search index...');
-  for (const lang of LANGUAGES) {
-    const langDir = path.join(DIST_DIR, lang);
-    const langFiles = findHtmlFiles(langDir);
-    const searchIndex = [];
-
-    for (const file of langFiles) {
-      const filePath = path.relative(langDir, file).replace(/\\/g, '/');
-      if (filePath.includes('404') || movedPages.has(lang + '/' + filePath)) continue;
-      const relPath = '/' + lang + servedPath(filePath);
-
-      const html = fs.readFileSync(file, 'utf-8');
-      const $ = cheerio.load(html);
-
-      const title = $('title').text().replace(/\s*[|??]\s*Contexa.*$/i, '').trim() || $('h1').first().text().trim();
-      if (!title) continue;
-
-      // Extract headings
-      const headings = [];
-      $('h2, h3').each(function() { headings.push($(this).text().trim()); });
-
-      // Extract body text (remove scripts, styles, nav, header, footer)
-      $('script, style, nav, header, footer, .sidebar, .toc').remove();
-      const bodyText = $('main, .content, .doc-content, article, body').text()
-        .replace(/\s+/g, ' ').trim().substring(0, 3000);
-
-      if (bodyText.length < 10) continue;
-
-      searchIndex.push({
-        t: title,
-        p: relPath,
-        h: headings.join(' '),
-        c: bodyText
-      });
-    }
-
-    const indexPath = path.join(DIST_DIR, 'assets', `search-index-${lang}.json`);
-    fs.writeFileSync(indexPath, JSON.stringify(searchIndex), 'utf-8');
-    console.log(`  ${lang}: ${searchIndex.length} pages indexed (${(JSON.stringify(searchIndex).length / 1024).toFixed(1)} KB)`);
-  }
-
-  // Generate sitemap.xml
-  console.log('Generating sitemap.xml...');
-  const now = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
-  const distFiles = findHtmlFiles(DIST_DIR);
-  const sitemapUrls = [];
-
-  for (const file of distFiles) {
-    const relToDistRaw = path.relative(DIST_DIR, file).replace(/\\/g, '/');
-    // The root index is noindex, so it is left out; 404 pages are left out too
-    if (relToDistRaw === 'index.html') continue;
-    if (relToDistRaw.includes('404') || movedPages.has(relToDistRaw)) continue;
-
-    // Only the per-language pages are included
-    const langMatch = relToDistRaw.match(/^(en|ko)\//);
-    if (!langMatch) continue;
-
-    // The served address of the page, and the same page in each language
-    const served = servedPath(relToDistRaw.slice(langMatch[0].length));
-    const pageFullUrl = `${DOCS_BASE_URL}/${langMatch[1]}${served}`;
-    const alternates = LANGUAGES.map(l =>
-      `    <xhtml:link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l}${served}"/>`
-    ).concat(`    <xhtml:link rel="alternate" hreflang="x-default" href="${DOCS_BASE_URL}/en${served}"/>`).join('\n');
-
-    // Priority: the language index pages and get-started rank higher
-    let priority = '0.7';
-    if (relToDistRaw.match(/^\/?(en|ko)\/index\.html$/)) priority = '1.0';
-    else if (relToDistRaw.includes('get-started')) priority = '0.9';
-    else if (relToDistRaw.includes('architecture') || relToDistRaw.includes('overview')) priority = '0.8';
-
-    sitemapUrls.push(`  <url>
-    <loc>${pageFullUrl}</loc>
-${alternates}
-    <lastmod>${now}</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>${priority}</priority>
-  </url>`);
-  }
-
-  const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:xhtml="http://www.w3.org/1999/xhtml">
-${sitemapUrls.join('\n')}
-</urlset>`;
-  fs.writeFileSync(path.join(DIST_DIR, 'sitemap.xml'), sitemapXml, 'utf-8');
-  console.log(`  ${sitemapUrls.length} URLs in sitemap.xml\n`);
-
-  // Generate robots.txt
-  console.log('Generating robots.txt...');
-  const robotsTxt = `User-agent: *
-Allow: /
-Disallow: /assets/search-index-*.json
-
-Sitemap: ${DOCS_BASE_URL}/sitemap.xml
+<body><p><a href="/en">English</a> · <a href="/ko" lang="ko">한국어</a></p></body>
+</html>
 `;
-  fs.writeFileSync(path.join(DIST_DIR, 'robots.txt'), robotsTxt, 'utf-8');
-  console.log('  robots.txt generated\n');
+}
 
-  // Generate llms.txt: what the documentation covers and where each page is, for coding assistants
-  console.log('Generating llms.txt...');
-  const referenceAreas = {
-    agent: 'Agents', architecture: 'Architecture', autoconfigure: 'Auto-configuration', common: 'Common',
-    core: 'Core', iam: 'IAM', identity: 'Identity', soar: 'SOAR'
-  };
-  const sectionOf = (pagePath) => {
-    if (pagePath.startsWith('docs/install/configuration/')) return 'Configuration';
-    if (pagePath.startsWith('docs/install/')) return 'Install and operate';
-    const reference = pagePath.match(/^docs\/reference\/([^/]+)\//);
-    if (reference) return 'Reference: ' + (referenceAreas[reference[1]] || reference[1]);
-    if (pagePath.startsWith('docs/')) return 'Reference';
-    return 'Start here';
-  };
-  const sections = new Map();
-  for (const page of pageCatalog.slice().sort((a, b) => a.path.localeCompare(b.path))) {
-    const section = sectionOf(page.path);
-    if (!sections.has(section)) sections.set(section, []);
-    sections.get(section).push(`- [${page.title}](${page.url}): ${page.description}`);
-  }
-  const sectionOrder = ['Start here', 'Install and operate', 'Configuration'];
-  const orderedSections = [...sections.keys()].sort((a, b) => {
-    const ia = sectionOrder.indexOf(a), ib = sectionOrder.indexOf(b);
-    if (ia !== -1 || ib !== -1) return (ia === -1 ? sectionOrder.length : ia) - (ib === -1 ? sectionOrder.length : ib);
-    return a.localeCompare(b);
-  });
-  const llmsTxt = [
-    '# CONTEXA Docs',
-    '',
+function movedPage(lang, target) {
+  const href = `/${lang}${servedPath(target)}`;
+  return `<!DOCTYPE html>
+<html lang="${lang}"><head><meta charset="utf-8"><title>CONTEXA Docs</title><meta name="robots" content="noindex, follow">
+<link rel="canonical" href="${DOCS_BASE_URL}${href}"><meta http-equiv="refresh" content="0; url=${href}"></head>
+<body><p><a href="${href}">${DOCS_BASE_URL}${href}</a></p></body></html>
+`;
+}
+
+function sitemap() {
+  const today = new Date().toISOString().split('T')[0];
+  const urls = PAGES.filter((page) => page.path !== '404').flatMap((page) => LANGUAGES.map((lang) => {
+    const served = servedPath(page.path);
+    return `  <url>
+    <loc>${DOCS_BASE_URL}/${lang}${served}</loc>
+${[...LANGUAGES, 'x-default'].map((l) => `    <xhtml:link rel="alternate" hreflang="${l}" href="${DOCS_BASE_URL}/${l === 'x-default' ? 'en' : l}${served}"/>`).join('\n')}
+    <lastmod>${today}</lastmod>
+  </url>`;
+  }));
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+${urls.join('\n')}
+</urlset>
+`;
+}
+
+// What the documentation covers and where each document is, for coding assistants.
+function llms(built) {
+  const entry = (page) => `- [${page.title}](${DOCS_BASE_URL}/en${servedPath(page.path)}): ${page.description}`;
+  const of = (paths) => built.filter((page) => paths.includes(page.path)).map(entry);
+  return [
+    '# CONTEXA Docs', '',
     `> Documentation of Contexa ${CONTEXA_VERSION}: open-source post-authentication runtime security for Spring Boot. ` +
       'Account takeover and insider misuse pass login and permission checks; Contexa assesses each protected request of ' +
-      'a signed-in user or AI agent against the behavioral baseline and business context, then allows, steps up or blocks it. ' +
-      'Apache License 2.0, published on Maven Central (group ai.ctxa).',
-    '',
-    ...orderedSections.flatMap(section => ['## ' + section, '', ...sections.get(section), '']),
-    '## Elsewhere',
-    '',
+      'a signed-in user or AI agent against the behavioral baseline and business context, then allows, steps up, holds or blocks it. ' +
+      'Apache License 2.0, published on Maven Central (group ai.ctxa).', '',
+    ...SITE.groups.flatMap((group) => ['## ' + group.en, '', ...of(group.pages.map((page) => page.path)), '']),
+    '## Community', '', ...of(['community']), '',
+    '## Elsewhere', '',
     `- [Product site](${SITE_BASE_URL}): what Contexa is, how it works and the published evidence`,
     `- [Live demonstration](${DEMO_BASE_URL}): run an attack and see how five security controls answer it`,
     `- [Source code](${SOURCE_REPOSITORY_URL})`,
-    `- [Maven Central](${MAVEN_CENTRAL_URL})`,
-    '',
-    '## Notes',
-    '',
-    `- Every page is also available in Korean: replace /en/ with /ko/ in its address.`,
-    ''
+    `- [Maven Central](${MAVEN_CENTRAL_URL})`, '',
+    '## Notes', '', '- Every page is also available in Korean: replace /en/ with /ko/ in its address.', ''
   ].join('\n');
-  fs.writeFileSync(path.join(DIST_DIR, 'llms.txt'), llmsTxt, 'utf-8');
-  console.log(`  ${pageCatalog.length} pages listed in llms.txt\n`);
-
-  // The IndexNow key file, and the commit this build was made from so a deployment can be told apart from the last
-  fs.writeFileSync(path.join(DIST_DIR, 'indexnow-key.txt'), INDEXNOW_KEY, 'utf-8');
-  fs.writeFileSync(path.join(DIST_DIR, 'build.txt'), (process.env.VERCEL_GIT_COMMIT_SHA || 'local') + '\n', 'utf-8');
-
-  // Verification: check for unresolved markers
-  console.log('Verification...');
-  let unresolvedCount = 0;
-  const verifyFiles = findHtmlFiles(DIST_DIR);
-  for (const file of verifyFiles) {
-    let content = fs.readFileSync(file, 'utf-8');
-    // Remove pre and code blocks to ignore false positive markers like docker formatting (e.g., {{.Names}})
-    content = content.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi, '')
-                     .replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, '');
-    const markers = content.match(/\{\{[^}]+\}\}/g);
-    if (markers) {
-      const relPath = path.relative(DIST_DIR, file);
-      console.warn(`  WARNING: ${relPath} has ${markers.length} unresolved markers: ${markers.slice(0, 3).join(', ')}`);
-      unresolvedCount += markers.length;
-    }
-  }
-
-  if (unresolvedCount === 0) {
-    console.log('  All markers resolved!\n');
-  } else {
-    console.warn(`  ${unresolvedCount} unresolved markers remain\n`);
-  }
-
-  console.log(`Build complete: ${LANGUAGES.length} languages, ${verifyFiles.length} output files`);
 }
 
-if (require.main === module) {
-  build();
+// -- Build ----------------------------------------------------------------------------------------------------------
+
+function build() {
+  fs.rmSync(DIST_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  copyDirSync(ASSETS_DIR, path.join(DIST_DIR, 'assets'));
+  const template = readUtf8(path.join(ROOT, 'templates', 'page.html'));
+
+  for (const lang of LANGUAGES) {
+    const texts = JSON.parse(readUtf8(path.join(ROOT, 'locale', lang + '.json')));
+    const settings = readSettings(lang);
+    const built = PAGES.map((page) => {
+      try {
+        return buildPage(page, lang, texts, template, settings);
+      } catch (error) {
+        error.message = `${lang}/${page.path}: ${error.message}`;
+        throw error;
+      }
+    });
+    for (const [from, to] of Object.entries(SITE.moved)) writeFile(path.join(DIST_DIR, lang, from + '.html'), movedPage(lang, to));
+
+    const pages = built.filter((page) => page.path !== '404').map((page) => ({
+      t: page.name, g: page.group, p: `/${lang}${servedPath(page.path)}`,
+      s: page.sections.map((s) => [s.id, s.title, s.text.slice(0, 900)])
+    }));
+    writeFile(path.join(DIST_DIR, 'assets', `search-${lang}.json`), JSON.stringify(pages));
+    writeFile(path.join(DIST_DIR, 'assets', `settings-${lang}.json`),
+      JSON.stringify(settings.map((s) => [s.name, s.default, s.type, s.marks.join(' '), s.use, s.page, s.href, s.sample])));
+    if (lang === 'en') writeFile(path.join(DIST_DIR, 'llms.txt'), llms(built));
+    console.log(`${lang}: ${built.length} documents, ${settings.length} settings, ${settings.filter((s) => !s.use && !s.marks.includes('off')).length} of them without a purpose`);
+  }
+
+  writeFile(path.join(DIST_DIR, 'index.html'), rootIndex());
+  writeFile(path.join(DIST_DIR, 'sitemap.xml'), sitemap());
+  writeFile(path.join(DIST_DIR, 'robots.txt'), `User-agent: *\nAllow: /\nDisallow: /assets/search-*.json\nDisallow: /assets/settings-*.json\n\nSitemap: ${DOCS_BASE_URL}/sitemap.xml\n`);
+  writeFile(path.join(DIST_DIR, 'indexnow-key.txt'), INDEXNOW_KEY);
+  // The commit this build was made from, so a deployment can be told apart from the last.
+  writeFile(path.join(DIST_DIR, 'build.txt'), (process.env.VERCEL_GIT_COMMIT_SHA || 'local') + '\n');
 }
+
+if (require.main === module) build();
 
 module.exports = { servedPath, LANGUAGES, DOCS_BASE_URL };

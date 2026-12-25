@@ -1,279 +1,424 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">Request-Time Enforcement</span>
-          </nav>
+<h1>Applying Stored Decisions</h1>
+<p class="lead">CONTEXA's request-time filters apply a stored decision on the same user's next request. This page describes where the filters run, which addresses they skip, the response bodies and the step-up page.</p>
+<div class="learn"><b>What this page covers</b><ul><li>Where the filters run in each security mode, and the addresses to which no decision applies</li><li>The responses and body fields that a browser and an API client receive</li><li>The step-up procedure for an application that keeps its existing login</li></ul></div>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-info">contexa-identity</span>
-            </div>
-            <h1>Request-Time Enforcement</h1>
-            <p class="lead">A decision CONTEXA has made takes effect on that user's next request. This page explains, for each decision (allow, step-up authentication, held for review, block, pending analysis), what the user sees, how the response differs for a browser and an API client, and how the user's authorities change and are released. It also covers what differs when your application handles login and when CONTEXA does, where the filters run, how AI agent requests are handled, and the settings.</p>
-          </div>
+<h2 id="overview">How a decision is applied</h2>
+<p>For each request of a signed-in user, CONTEXA reads the stored decision and responds according to it. The filters do not hold a request until a new decision is made. They apply no decision to requests without sign-in.</p>
+<figure class="dia">
+<figcaption><strong>How a decision is applied to one request</strong>Authorities change only under <code>FULL</code>. The filters read the decision store directly.</figcaption>
+<ol class="flow row">
+<li class="request"><b>Request</b><span>Signed-in user</span></li>
+<li class="store"><b>Read decision</b><span>Memory (standalone) or Redis (distributed)</span></li>
+<li><b>Change authorities</b><span><code>FULL</code> only</span></li>
+<li><b>Request-time filters</b><span>Respond by decision</span></li>
+</ol>
+<p class="then">Stored decision</p>
+<ul class="outcomes">
+<li class="allow"><b>Allow</b><span>Request processed</span></li>
+<li class="challenge"><b>Step-up</b><span>MFA or step-up page</span></li>
+<li class="escalate"><b>Held for review</b><span>423, retry in 30 seconds</span></li>
+<li class="block"><b>Block</b><span>Refused; released by an administrator</span></li>
+<li class="pending"><b>Pending analysis</b><span>Processed; response watched</span></li>
+</ul>
+</figure>
+<table>
+<thead><tr><th>Filter</th><th>What it handles</th></tr></thead>
+<tbody>
+<tr><td>Challenge filter</td><td>Step-up (<code>CHALLENGE</code>) decisions. It passes the requests of AI agents to the agent request gate.</td></tr>
+<tr><td>Access control filter</td><td>Block (<code>BLOCK</code>) and hold for review (<code>ESCALATE</code>) decisions. It also watches the responses of requests that pass.</td></tr>
+<tr><td>MFA-in-progress access control filter</td><td>Sessions that completed only the primary login, such as the password check, and not MFA. It works regardless of the decision.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Security modes:</strong> <code>SANDBOX</code> (the application handles sign-in, the default) and <code>FULL</code> (CONTEXA handles sign-in) use the same filters and give the same responses. Only the <a href="#position">position of the filters</a> and the page that performs the step-up differ.</li>
+<li><strong>Check at methods:</strong> in both security modes, a stored block, step-up or hold also refuses a request directly before a <a href="../iam/protectable.html"><code>@Protectable</code></a> method runs.</li>
+<li><strong>Making decisions:</strong> a decision is usually made after the response has been sent. The complete process is in <a href="../architecture/zero-trust-flow.html">Request Processing and Decision Flow</a>, and how a decision is made is in <a href="../architecture/decision-engine.html">Decision Engine</a>.</li>
+</ul>
+<div class="note"><b>When requests are stopped</b><p>The challenge filter and the access control filter stop requests only when <code>contexa.security.zerotrust.enabled</code> is <code>true</code> and the operating mode (<code>contexa.security.zerotrust.mode</code>) is <code>ENFORCE</code>. The same condition applies to storing and applying new decisions.</p></div>
+<details class="more"><summary>Behavior outside enforce mode<small><code>SHADOW</code>, <code>DISABLED</code>, <code>enabled: false</code></small></summary><div>
+<ul>
+<li><strong>Filters:</strong> in shadow mode (<code>SHADOW</code>), when disabled (<code>DISABLED</code>, including the previous name <code>OBSERVE</code>) and with <code>enabled: false</code>, the filters stop no request.</li>
+<li><strong>Stored decisions:</strong> a BLOCK, CHALLENGE or ESCALATE stored earlier is not deleted. Unless it has expired or been released, it applies again when the mode returns to <code>ENFORCE</code>.</li>
+<li><strong>Agent request gate:</strong> it only records violations of ended delegations, narrowed scopes and call limits, and passes the request.</li>
+<li><strong><code>enabled: false</code>:</strong> the authority change when the sign-in information is read and session tracking also stop.</li>
+</ul>
+</div></details>
+<h3 id="validity">Validity and scope of each decision</h3>
+<table>
+<thead><tr><th>Decision</th><th>Validity</th><th>Scope</th></tr></thead>
+<tbody>
+<tr><td><span class="st allow">Allow</span><br><code>ALLOW</code></td><td>15 minutes<br><code>contexa.security.zerotrust.allow-validity</code></td><td>Requests from the session, IP and browser for which it was made. If any of them differs, the request is processed as <code>PENDING_ANALYSIS</code>.</td></tr>
+<tr><td><span class="st challenge">Step-up</span><br><code>CHALLENGE</code></td><td>1800 seconds<br><code>contexa.security.zerotrust.challenge-validity</code></td><td>All sessions of the user</td></tr>
+<tr><td><span class="st escalate">Held for review</span><br><code>ESCALATE</code></td><td>300 seconds<br><code>contexa.security.zerotrust.escalate-validity</code></td><td>All sessions of the user</td></tr>
+<tr><td><span class="st block">Block</span><br><code>BLOCK</code></td><td>Until released</td><td>All sessions of the user</td></tr>
+<tr><td><span class="st pending">Pending analysis</span><br><code>PENDING_ANALYSIS</code></td><td>No limit</td><td>Requests with no stored decision or an expired one</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>How environments are compared:</strong> with the context hash, which combines the session ID, the client IP and the <code>User-Agent</code>. A request from a changed environment is analyzed again.</li>
+<li><strong>Restrictions stay in place:</strong> while a block, step-up or hold is valid, a newer and less strict decision does not replace it.</li>
+<li><strong>Temporary CHALLENGE after a failed analysis:</strong> it is valid for 60 seconds (<code>contexa.security.zerotrust.technical-challenge-validity</code>). It is the exception to the rule above: an ALLOW decided by the AI model replaces it.</li>
+</ul>
 
-          <div class="callout callout-warning">
-            <strong>The user gets the same responses whoever handles login.</strong> When your application's Spring Security handles login, the security mode is <code>SANDBOX</code>, the default. When CONTEXA handles login, the security mode is <code>FULL</code>. In both modes the same filters give the same responses. Two things differ. First, where the filters run. Under <code>FULL</code> they sit inside the security chains CONTEXA builds. Under <code>SANDBOX</code> CONTEXA builds no main chain for your application's requests, and the filters run as servlet filters after your application's Spring Security chain and its other servlet filters have all run (<a href="#position-host">Filter position when the application handles login</a>). Your chain sets the user and applies your rules first, so the filters apply decisions to every path of your application (the skipped addresses are in <a href="#excluded">Addresses the filters skip</a>). Second, where a step-up authentication (CHALLENGE) is handled. Under <code>SANDBOX</code> it goes to CONTEXA's step-up page instead of CONTEXA's MFA. That page does not sign anyone in; it only asks the user to verify once more (<a href="#host-step-up">Step-up when the application handles login</a>). In both modes, a stored block, step-up or hold for review also refuses requests in front of <code>@Protectable</code> methods (<a href="../iam/protectable.html">Protected methods</a>). How to keep your application's existing login is in <a href="../common/bridge.html">Connecting Your Existing Login</a>.
-          </div>
+<h2 id="position">Where the filters run</h2>
+<p>Under <code>SANDBOX</code>, the filters run after the application's security chain and all of its servlet filters. Under <code>FULL</code>, they run inside the security chains that CONTEXA builds.</p>
+<h3 id="position-host">Filter order under <code>SANDBOX</code></h3>
+<p>The application first identifies the user and applies its own rules. CONTEXA's filter slot (<code>contexaFilterSlot</code>) then runs the following filters in order, so decisions apply to every path except the skipped addresses. CONTEXA builds no main chain for the application's requests.</p>
+<table>
+<thead><tr><th>Order</th><th>Filter</th><th>What it does</th><th>Runs in</th></tr></thead>
+<tbody>
+<tr><td>Before 1</td><td>Pending sign-in<br><code>contexaPendingSignInFilter</code></td><td>From the release after 0.3.0, restricts a sign-in whose MFA is not completed (<a href="#mfa-pending">MFA-in-progress access control</a>).</td><td>Both modes</td></tr>
+<tr><td>1</td><td>Authentication bridge<br><code>BridgeResolutionFilter</code></td><td>Reads the user that the application signed in and creates the authentication stamp. The authentication stamp is the record of the application's sign-in result.</td><td>Both modes</td></tr>
+<tr><td>2</td><td>Challenge<br><code>ZeroTrustChallengeFilter</code></td><td>Sends a CHALLENGE to the step-up page. Passes the requests of agents to the agent request gate.</td><td><code>SANDBOX</code></td></tr>
+<tr><td>3</td><td>Access control<br><code>ZeroTrustAccessControlFilter</code></td><td>Stops requests under BLOCK and ESCALATE, and watches responses under PENDING_ANALYSIS.</td><td><code>SANDBOX</code></td></tr>
+<tr><td>4</td><td>User path guard<br><code>SandboxUserPathGuard</code></td><td>Serves CONTEXA's user pages only to signed-in users.</td><td><code>SANDBOX</code></td></tr>
+<tr><td>5</td><td>URL policies<br><code>UrlPolicyEnforcementFilter</code></td><td>Applies named URL policies to requests that the application's chain handles or that no chain handles. If no policy decides, the decision of the application's chain stands.</td><td>Both modes</td></tr>
+<tr><td>6</td><td>Session tracking<br><code>SessionTrackingFilter</code></td><td>Observes only the IDs of signed-in sessions, and writes nothing into the application's session.</td><td>Both modes</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b>The user must be identified inside a servlet filter</b><p>The filters see only a user that the application sets in a servlet filter (including its Spring Security chain) or passes with <code>ContexaSubjectResolver</code>. If the user is set in an MVC interceptor or a controller, decisions apply to that request only at <code>@Protectable</code> methods. CONTEXA then logs <code>[Contexa] SANDBOX mode: the application sets the signed-in user after Spring Security's filters ...</code> (WARN) once.</p></div>
+<details class="more"><summary>Registration of the filter slot and exceptions<small>Registration beans, excluding a filter, requests answered directly</small></summary><div>
+<ul>
+<li><strong>Registration:</strong> one servlet filter registration (filter name <code>contexaFilterSlot</code>, registration bean <code>contexaFilterSlotRegistration</code>) exists in both security modes. It is mapped with the servlet standard's "after every other filter mapping" (match after, order <code>Ordered.LOWEST_PRECEDENCE</code>).</li>
+<li><strong>Order of the application's filters:</strong> the application's filters, including its own sign-in filter, run first regardless of the order they are given. None of them runs between CONTEXA's filters, so their order does not affect CONTEXA.</li>
+<li><strong>Filters registered in the same way:</strong> an application filter that is also registered with "after every other filter mapping" runs before or after the slot, in the order of registration.</li>
+<li><strong>Requests answered directly:</strong> if a filter of the application responds without calling the next filter, no decision applies to that request.</li>
+<li><strong>Excluding a filter:</strong> each filter has its own registration bean, which the servlet container does not map. Set <code>setEnabled(false)</code> on that bean to leave the filter out of the slot.</li>
+</ul>
+</div></details>
+<details class="more"><summary>Filters that run before the security chains<small>IP control, ingress rate limit</small></summary><div>
+<table>
+<thead><tr><th>Order</th><th>Filter</th></tr></thead>
+<tbody>
+<tr><td>Spring Security filter order − 3</td><td>Ingress rate limit. Available from the release after 0.3.0 and disabled by default. It is registered with <code>contexa.security.zerotrust.agent.ingress-rate-limit.enabled: true</code>, and a request over a limit receives 429 <code>INGRESS_RATE_LIMIT</code> with <code>Retry-After</code>.</td></tr>
+<tr><td>Spring Security filter order − 2</td><td>IP control.</td></tr>
+<tr><td>Spring Security filter order − 1</td><td>The filter that responds to refused <code>@Protectable</code> calls.</td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="position-full">Filter order under <code>FULL</code></h3>
+<p>CONTEXA adds the filters to the security chain that it builds for each authentication flow. Their positions are relative to Spring filters, not fixed numbers.</p>
+<figure class="dia">
+<figcaption><strong>Order in an MFA flow that uses sessions</strong>Only the related filters are shown. In a session flow without MFA, the challenge filter runs after access control.</figcaption>
+<ol class="flow row">
+<li><b>Read sign-in</b><span>Decision applied, authentication bridge</span></li>
+<li><b>MFA in progress</b><span>After the logout filter</span></li>
+<li class="challenge"><b>Challenge</b><span>After MFA page generation</span></li>
+<li class="block"><b>Access control</b><span>Before authorization</span></li>
+<li class="host"><b>URL policies</b><span>Authorization filter</span></li>
+</ol>
+</figure>
+<table>
+<thead><tr><th>Filter</th><th>Chain</th><th>Position</th></tr></thead>
+<tbody>
+<tr><td>Authentication bridge, decision applied (session login repository)</td><td>Session chain</td><td>Directly after <code>SecurityContextHolderFilter</code></td></tr>
+<tr><td>Authentication bridge, then <code>AIOAuth2ZeroTrustFilter</code></td><td>Token chain</td><td>Directly after <code>BearerTokenAuthenticationFilter</code></td></tr>
+<tr><td>MFA-in-progress access control (<code>MfaPendingAccessControlFilter</code>)</td><td>Every chain</td><td>Directly after <code>LogoutFilter</code></td></tr>
+<tr><td>Challenge (<code>ZeroTrustChallengeFilter</code>)</td><td>Session, MFA flow</td><td>Directly after the MFA page generating filter (<code>DefaultMfaPageGeneratingFilter</code>)</td></tr>
+<tr><td>Challenge</td><td>Session, flow without MFA</td><td>Directly before <code>AuthorizationFilter</code> (after access control)</td></tr>
+<tr><td>Challenge</td><td>Token chain</td><td>Directly before <code>BasicAuthenticationFilter</code></td></tr>
+<tr><td>Access control (<code>ZeroTrustAccessControlFilter</code>)</td><td>Every chain</td><td>Directly before <code>AuthorizationFilter</code></td></tr>
+</tbody>
+</table>
+<p>A session chain keeps the sign-in state with a session cookie. A token chain authenticates with a bearer token (JWT).</p>
+<details class="more"><summary>Servlet registration and order of the configurers<small>No second execution, order values 44, 45 and 50</small></summary><div>
+<ul>
+<li><strong>Not run as servlet filters:</strong> under <code>FULL</code>, the challenge and access control filters are left out of the filter slot (<code>contexaFilterSlot</code>). The servlet registration of the MFA-in-progress access control filter is disabled with <code>FilterRegistrationBean</code> in every mode.</li>
+<li><strong>Order values of the configurers:</strong> 44, 45 and 50 are the order in which CONTEXA's configurers are applied, not filter positions.</li>
+</ul>
+</div></details>
+<h3 id="excluded">Addresses to which no decision applies</h3>
+<p>The following addresses are skipped so that a blocked user, or a user who needs a step-up, can open the notice and verification pages. For <code>/logout</code>, only that address is skipped. For the others, the addresses below them are skipped too.</p>
+<table>
+<thead><tr><th>Address</th><th>Access control filter</th><th>Challenge filter</th></tr></thead>
+<tbody>
+<tr><td><code>/logout</code></td><td>Skipped</td><td>Skipped</td></tr>
+<tr><td><code>/contexa/zero-trust</code>, <code>/contexa/step-up</code></td><td>Skipped</td><td>Skipped</td></tr>
+<tr><td><code>/contexa/js/</code>, <code>/contexa/css/</code>, <code>/contexa/img/</code></td><td>Skipped</td><td>Skipped</td></tr>
+<tr><td>5 public documents under <code>/.well-known/</code></td><td>Skipped</td><td>Skipped</td></tr>
+<tr><td><code>/contexa/api/aiam/zero-trust</code>, <code>/contexa/api/aiam/sse/zero-trust</code>, <code>/contexa/admin/api/aiam/zero-trust</code>, <code>/contexa/admin/api/aiam/sse/zero-trust</code></td><td>Skipped</td><td>Applied</td></tr>
+<tr><td><code>/contexa/admin/api/mfa/</code>, <code>/contexa/api/agent-confirmations</code></td><td>Applied</td><td>Skipped</td></tr>
+<tr><td>Addresses registered by the MFA flows under <code>FULL</code></td><td>Skipped only for a user performing the unblock MFA</td><td>Skipped</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Public documents under <code>/.well-known/</code>:</strong> <code>authzen-configuration</code>, <code>oauth-authorization-server</code>, <code>oauth-protected-resource</code>, <code>openid-configuration</code> and <code>webauthn</code>, which CONTEXA publishes or a browser reads for sign-in. The other addresses under this path belong to the application, and decisions apply to them.</li>
+<li><strong>Sign-in and MFA addresses under <code>SANDBOX</code>:</strong> they belong to the application and are not skipped. Decisions apply to them as to any other address.</li>
+</ul>
+<details class="more"><summary>Addresses of the MFA flows under <code>FULL</code><small>Default values</small></summary><div>
+<ul>
+<li>The pages and factor addresses under <code>/mfa/</code> and <code>/webauthn/</code></li>
+<li><code>/login/mfa-ott</code>, <code>/login/mfa-webauthn</code>, <code>/login/webauthn</code>, <code>/login/recovery/verify</code>, <code>/api/mfa/login</code></li>
+<li>The MFA configuration address <code>/contexa/api/mfa/config</code>. In 0.3.0 it is <code>/api/mfa/config</code>.</li>
+</ul>
+</div></details>
 
-          <div class="callout callout-info">
-            <strong>Terms on this page.</strong> A <strong>decision</strong> is what CONTEXA decides about one request: <code>ALLOW</code>, <code>CHALLENGE</code> (step-up authentication), <code>ESCALATE</code> (held for review), <code>BLOCK</code> or <code>PENDING_ANALYSIS</code>. The <strong>decision store</strong> is where the latest decision of each user is kept. <strong>Request-time enforcement</strong> applies a stored decision on that user's next request, and the <strong>filters</strong> that do it are the challenge filter (step-up), the access control filter (block and hold for review) and the MFA-pending access control filter. <strong>Step-up authentication</strong> checks a user who is already logged in once more, and <strong>MFA</strong> is a login that adds checks after the password. The <strong>authentication stamp</strong> is the record in which the authentication bridge keeps the result of your application's login. The <strong>agent request gate</strong> is the filter that applies to the requests of AI agents only. Terms such as flow, chain and state are in <a href="authentication.html">Login Methods</a>.
-          </div>
+<h2 id="responses">Response format and body</h2>
+<p>The format of the response to a stopped request depends on the client that sent it. An API client that sends <code>Accept: application/json</code> receives JSON everywhere.</p>
+<table>
+<thead><tr><th>Request</th><th>Response format</th></tr></thead>
+<tbody>
+<tr><td><code>Accept: application/json</code>, <code>X-Requested-With: XMLHttpRequest</code>, or a path under <code>/api/</code></td><td>JSON error</td></tr>
+<tr><td>Page request of a browser</td><td>Redirect to a notice page (302)</td></tr>
+<tr><td>Requests that show neither, for example <code>Accept: */*</code> from Feign, curl or an SDK</td><td>The challenge filter and the <code>@Protectable</code> exception handler respond with JSON. The access control filter redirects to a notice page.</td></tr>
+</tbody>
+</table>
+<p>The challenge filter and the <code>@Protectable</code> exception handler redirect only a request whose <code>Accept</code> header includes <code>text/html</code>. The challenge filter of 0.3.0 also redirects requests that show neither.</p>
+<h3 id="response-body">JSON body by decision</h3>
+<p>Every JSON error body contains <code>timestamp</code>, <code>status</code>, <code>error</code>, <code>message</code> and <code>path</code>. The decision adds the following fields.</p>
+<table>
+<thead><tr><th>Decision</th><th>Status and <code>error</code></th><th>Additional fields</th></tr></thead>
+<tbody>
+<tr><td><span class="st challenge">Step-up</span></td><td>401<br><code>MFA_CHALLENGE_REQUIRED</code></td><td><ul><li><code>mfaUrl</code>: address of the verification page</li><li><code>challengeNoticeUrl</code>: address of the notice page</li><li><code>sessionId</code>: MFA session (<code>FULL</code>)</li><li><code>currentState</code>: MFA step (<code>FULL</code>)</li><li><code>currentFactor</code>: the factor in progress. Included under <code>FULL</code> only when a factor has been chosen.</li></ul></td></tr>
+<tr><td><span class="st escalate">Held for review</span></td><td>423<br><code>SECURITY_REVIEW_IN_PROGRESS</code><br>Header <code>Retry-After: 30</code></td><td><ul><li><code>retryAfterSeconds</code>: time until a retry (30 seconds)</li><li><code>redirectUrl</code>: address of the pending page</li></ul></td></tr>
+<tr><td><span class="st block">Block</span></td><td>403<br><code>ACCOUNT_BLOCKED</code></td><td><ul><li><code>adminReviewRequired</code>: <code>true</code>. An administrator's review is required.</li><li><code>redirectUrl</code>: address of the blocked page</li></ul></td></tr>
+</tbody>
+</table>
+<h3 id="notice-pages">Notice pages for browsers</h3>
+<table>
+<thead><tr><th>Decision</th><th>Address</th><th>What the page does</th></tr></thead>
+<tbody>
+<tr><td><span class="st challenge">Step-up</span></td><td><code>/contexa/zero-trust/challenge-required?mfaUrl=…</code></td><td>States that step-up authentication is required and shows a button to start it. Under <code>SANDBOX</code>, <code>mfaUrl</code> is <code>/contexa/step-up</code>.</td></tr>
+<tr><td><span class="st escalate">Held for review</span></td><td><code>/contexa/zero-trust/analysis-pending?returnUrl=…</code></td><td>States that a security analysis is in progress. On an allow, it moves to the address originally requested (<code>returnUrl</code>); on a block, to the blocked page.</td></tr>
+<tr><td><span class="st block">Block</span></td><td><code>/contexa/zero-trust/blocked</code></td><td>States that the user is blocked, and offers the MFA and the request for <a href="#unblock">releasing the block</a>.</td></tr>
+</tbody>
+</table>
+<div class="note"><b>With the default settings, hold for review is not stored</b><p>When Layer 2 chooses hold for review, CONTEXA stores the decision of <code>contexa.security.tiered.layer2.escalate-fallback-action</code> (default <code>CHALLENGE</code>) instead. Hold for review is stored, and the behavior described on this page occurs, only when <code>contexa.security.tiered.layer2.allow-escalate-final-action</code> is <code>true</code>.</p></div>
+<h3 id="challenge-release">Release conditions of a step-up</h3>
+<p>Only the session that passes the step-up changes to ALLOW. The user's other sessions stay under the CHALLENGE until each of them passes. This prevents a session opened with a stolen password from being released by the real user's verification.</p>
+<ul>
+<li><strong>Verification in the current session:</strong> the user passes the MFA that this CHALLENGE started. Under <code>SANDBOX</code>, the user passes the <a href="#host-step-up">step-up page</a>.</li>
+<li><strong>New sign-in:</strong> a sign-in completed with at least one factor after the CHALLENGE was stored. The CHALLENGE is released for the session that this sign-in opens. A sign-in that the policy passed without a factor does not release it.</li>
+<li><strong>Expiry:</strong> without a passed step-up, the CHALLENGE expires after 1800 seconds.</li>
+</ul>
+<h3 id="challenge-more">Other responses to a step-up</h3>
+<p>Under <code>FULL</code>, a CHALLENGE normally leads to CONTEXA's MFA page. The response differs in the following cases. The first four do not occur under <code>SANDBOX</code>.</p>
+<table>
+<thead><tr><th>Condition</th><th>Response</th></tr></thead>
+<tbody>
+<tr><td>An MFA started by this CHALLENGE is in progress</td><td>No new MFA starts. The user continues on the page of the MFA in progress.</td></tr>
+<tr><td>Several requests of the same user start the MFA at the same time</td><td>503 <code>MFA_BUSY_RETRY</code>, <code>Retry-After: 3</code>. The client sends the request again shortly after.</td></tr>
+<tr><td>The application has no MFA flow</td><td>An API receives 401 <code>ZERO_TRUST_CHALLENGE</code>. A browser moves to <code>/contexa/zero-trust/challenge-required?stepUp=none</code>.</td></tr>
+<tr><td>The MFA could not be started</td><td>500 <code>MFA_INIT_FAILED</code></td></tr>
+<tr><td>Request from an AI agent</td><td>Sponsor confirmation is required instead of a user's MFA (<a href="#agents">Requests from AI agents</a>).</td></tr>
+<tr><td>Request from a service client (<code>SERVICE_CLIENT</code>)</td><td>From the release after 0.3.0, 403 <code>SERVICE_VERIFICATION_REQUIRED</code>, <code>Retry-After: 60</code>. In 0.3.0 the response is the same as for a user's request.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Details of these responses<small>No MFA flow, service clients, start lock</small></summary><div>
+<ul>
+<li><strong>No MFA flow:</strong> the user has no factor to pass. The notice page states that verification is not possible in this application and shows a sign-out button. After a new sign-in, the user receives the same response until the decision expires (1800 seconds) or changes.</li>
+<li><strong>Service clients:</strong> they are not sent to a user's MFA or to <code>/contexa/step-up</code>. The body contains <code>code: ZERO_TRUST_CHALLENGE</code>, <code>subjectKind: SERVICE_CLIENT</code> and <code>retryAfterSeconds: 60</code>. The client holds back retries for the time in <code>Retry-After</code>. For a legitimate batch job or integration, an operator can release the decision immediately with <code>AdminOverrideService</code> or in the admin console.</li>
+<li><strong>Lock at the MFA start:</strong> a lock per user (<code>mfa:challenge:init:&lt;user&gt;</code>) ensures that only one request starts the MFA. The wait time and lease time of the lock and the retry time of the 503 are set in <a href="#settings">Key settings</a>.</li>
+</ul>
+</div></details>
+<h3 id="pending">Watching and ending a response</h3>
+<p>A request under an allow or pending analysis passes, and CONTEXA watches for a block signal while the response is being sent. A long streaming response of an allowed request also ends if a BLOCK is stored during sending.</p>
+<table>
+<thead><tr><th>State of the response</th><th>How it is ended</th></tr></thead>
+<tbody>
+<tr><td>Nothing has been sent</td><td>The pending content is discarded, and 403 is sent with the marker <code>__CONTEXA_RESPONSE_BLOCKED__:BLOCK</code>.</td></tr>
+<tr><td>Sending has started</td><td>The status code can no longer change, so the marker is written and the response ends.</td></tr>
+<tr><td>Event stream (<code>text/event-stream</code>)</td><td>From the release after 0.3.0, the marker is sent as a separate event (<code>event: contexa-blocked</code>, with the marker in <code>data</code>).</td></tr>
+<tr><td>Compressed response whose sending has started</td><td>From the release after 0.3.0, it ends without the marker, because the marker would damage the body.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>JavaScript SDK:</strong> when it reads the marker, it moves the user to the blocked page (<a href="mfa.html#step-up">Step-up in Adaptive MFA</a>).</li>
+<li><strong>Response headers:</strong> a watched response carries <code>X-Contexa-Monitored: true</code>, which the SDK reads, and <code>X-Contexa-Blocked-Redirect</code> with the address of the blocked page. Disable them with <code>contexa.security.zerotrust.monitoring-headers: false</code>.</li>
+</ul>
+<h3 id="authorities">Authority changes (<code>FULL</code>)</h3>
+<p>Under <code>FULL</code>, the decision also changes the Spring Security authorities (<code>GrantedAuthority</code>) of the signed-in user. The restriction therefore also applies to authority checks such as URL policies and <code>@PreAuthorize</code>. A decision never grants authorities.</p>
+<table>
+<thead><tr><th>Decision</th><th>Authorities of the user</th></tr></thead>
+<tbody>
+<tr><td>ALLOW</td><td>The original authorities are kept.</td></tr>
+<tr><td>CHALLENGE, ESCALATE, BLOCK</td><td>All original authorities are removed. Only the authority of the decision remains: <code>ROLE_MFA_REQUIRED</code>, <code>ROLE_REVIEW_REQUIRED</code> or <code>ROLE_BLOCKED</code> respectively.</td></tr>
+<tr><td>PENDING_ANALYSIS</td><td>The marker authority <code>ROLE_PENDING_ANALYSIS</code> is added to the original authorities.</td></tr>
+</tbody>
+</table>
+<p>Under <code>SANDBOX</code>, authorities are not changed. The application's <code>SecurityContext</code> stays as it is, and the two filters read the stored decision and respond directly.</p>
+<details class="more"><summary>Where the change applies by sign-in method<small>Session, token, 5-second cache</small></summary><div>
+<ul>
+<li><strong>Session sign-in:</strong> the session login repository (<code>AISessionSecurityContextRepository</code>) applies it when a request first reads the sign-in information. If the authorities change, it replaces the authentication object with a <code>ZeroTrustAuthenticationToken</code> that contains the trust score, the threat score and the decision. An invalidated session is ended, and the request is processed as not signed in.</li>
+<li><strong>Token sign-in:</strong> <code>AIOAuth2ZeroTrustFilter</code>, directly after token validation (<code>BearerTokenAuthenticationFilter</code>), applies it to JWT requests and sets a new <code>JwtAuthenticationToken</code> with the changed authorities. An invalidated token receives 401.</li>
+<li><strong>Cache:</strong> the decision used to change authorities is cached for 5 seconds, and only when it is an allow. Restricting decisions can be released or changed, so they are not cached. The challenge and access control filters read the store without a cache, so the response to a new BLOCK is not delayed.</li>
+</ul>
+</div></details>
 
-          <h2 id="overview">Overview</h2>
-          <p>A decision is usually made after the response has left and is written to the decision store (<a href="../architecture/decision-engine.html">Decision Engine</a>). It applies from that user's <strong>next request</strong> on. CONTEXA does not hold a request while it waits for a decision. The filters let requests without a login pass untouched.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>How a stored decision is applied when a request arrives</strong>CONTEXA adjusts the authorities to the decision, and the filters answer according to it.</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-node dg-request"><span class="dg-node-title">Request from a logged-in user</span></li>
-              <li class="dg-node dg-store"><span class="dg-node-tag">Decision store</span><span class="dg-node-title">Read this user's decision</span><span class="dg-node-desc">Memory (standalone) or Redis (distributed)</span></li>
-              <li class="dg-node"><span class="dg-node-tag">CONTEXA</span><span class="dg-node-title">Adjust authorities to the decision</span><span class="dg-node-desc">Session logins when the login is read, token logins right after token validation</span></li>
-              <li class="dg-node"><span class="dg-node-tag">CONTEXA filters</span><span class="dg-node-title">Challenge filter (step-up) · access control filter (block, hold for review)</span><span class="dg-node-desc">Read the store again directly and answer according to the decision</span></li>
-            </ol>
-            <p class="dg-outcomes-title">Depending on the decision</p>
-            <ul class="dg-outcomes">
-              <li class="dg-node dg-allow"><span class="dg-node-title">Allow (ALLOW)</span><span class="dg-node-desc">Goes on as is</span></li>
-              <li class="dg-node dg-challenge"><span class="dg-node-title">Step-up (CHALLENGE)</span><span class="dg-node-desc">Step-up authentication with MFA (<code>SANDBOX</code>: CONTEXA's step-up)</span></li>
-              <li class="dg-node dg-block"><span class="dg-node-title">Block (BLOCK)</span><span class="dg-node-desc">Request refused, released by an administrator</span></li>
-              <li class="dg-node dg-escalate"><span class="dg-node-title">Held for review (ESCALATE)</span><span class="dg-node-desc">423, try again in 30 seconds</span></li>
-              <li class="dg-node dg-pending"><span class="dg-node-title">Pending analysis (PENDING_ANALYSIS)</span><span class="dg-node-desc">Passes, the response is watched</span></li>
-            </ul>
-          </figure>
-          <p>The table shows how long each decision lasts and which requests it applies to.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Decision</th><th>Stored for</th><th>Where it applies</th></tr></thead>
-            <tbody>
-              <tr><td>ALLOW</td><td>15 minutes (set with <code>contexa.security.zerotrust.allow-validity</code>)</td><td>Only requests from the session, IP and browser it was decided for (the context hash). If any of the three differs, the request reads as PENDING_ANALYSIS</td></tr>
-              <tr><td>CHALLENGE</td><td>1800 seconds. A CHALLENGE set temporarily because the analysis failed lasts 60 seconds</td><td>Every session of that user</td></tr>
-              <tr><td>ESCALATE</td><td>300 seconds</td><td>Every session of that user</td></tr>
-              <tr><td>BLOCK</td><td>Until released</td><td>Every session of that user</td></tr>
-              <tr><td>PENDING_ANALYSIS</td><td>No limit</td><td>Read when no decision is stored or its time has run out</td></tr>
-            </tbody>
-          </table></div>
-          <p>The context hash is made from the session ID, the client IP and the <code>User-Agent</code>. An ALLOW holds only in that environment, so a request from a changed environment is analyzed again. A block, step-up or hold for review covers the whole user whatever the environment. While one of these restrictions is in force, a newer and less strict decision cannot override it.</p>
+<h2 id="host-step-up">The step-up under <code>SANDBOX</code></h2>
+<p>When the decision is CHALLENGE under <code>SANDBOX</code>, the page <code>/contexa/step-up</code> verifies that the requester is the signed-in user. It does not replace sign-in, and it does not change the application's sign-in information, session or cookies.</p>
+<div class="seq">
+<div><b>Request</b><p>A signed-in user requests a page, and the challenge filter reads the stored CHALLENGE.</p><span class="st challenge">Step-up</span></div>
+<div><b>Notice</b><p>A browser moves to <code>/contexa/step-up</code> through the page "Additional authentication is required". An API client receives 401 and reads the address from <code>mfaUrl</code> in the body.</p><span>302 or 401</span></div>
+<div><b>Verification</b><p>The user verifies with one of the methods that the page offers.</p><span>Passkey, email code</span></div>
+<div><b>Release</b><p>The CHALLENGE is released. The result is recorded in the same way as a completed CONTEXA MFA.</p><span class="st allow">Allow</span></div>
+</div>
+<ul>
+<li>The page is served inside the application's Spring Security filter chain. A person who reaches it is a user whom the application has already signed in, and the application's CSRF protection applies to the POST requests of the page.</li>
+<li>The pages under <code>/contexa/step-up</code> and <code>/contexa/zero-trust/</code>, and the agent delegation and confirmation pages, are served only to signed-in users. An anonymous request receives 401 <code>AUTHENTICATION_REQUIRED</code>, regardless of the application's access rules.</li>
+</ul>
+<h3 id="step-up-methods">Verification methods and when they appear</h3>
+<table>
+<thead><tr><th>Method</th><th>Condition for appearing on the page</th></tr></thead>
+<tbody>
+<tr><td>Passkey</td><td>A passkey of the user is registered in CONTEXA. The relying party is set with <code>contexa.auth.urls.factors.passkey.*</code>.</td></tr>
+<tr><td>One-time code by email</td><td><ul><li>CONTEXA's copy of the user has an email address.</li><li>No other user shares that address.</li><li>Mail is configured (<code>spring.mail.*</code>). From the release after 0.3.0, the method also appears without a mail server if codes are written to the server log.</li></ul></td></tr>
+<tr><td>The application's own re-authentication</td><td>A re-authentication address is set in <code>contexa.bridge.step-up.reauthentication-url</code>.</td></tr>
+</tbody>
+</table>
+<h3 id="step-up-code">One-time code by email</h3>
+<ul>
+<li><strong>Sending interval:</strong> CONTEXA sends at most one code per user every 30 seconds. A request within that time sends nothing, and the page asks the user to request again shortly. This prevents a session under a CHALLENGE from flooding the user's mailbox.</li>
+<li><strong>Single use:</strong> a code can be used only once. If several requests use the same code at the same time, only the first one passes.</li>
+<li><strong>Limit of wrong entries:</strong> <code>contexa.auth.mfa.max-retry-attempts</code>, the same value that CONTEXA's MFA uses. Entries are counted separately for each session environment (browser and network address).</li>
+<li><strong>At the limit:</strong> all codes requested from that environment are discarded, and a new code is required. Wrong entries by someone who stole a cookie do not invalidate the real user's code.</li>
+</ul>
+<details class="more"><summary>Email address conditions and code logging<small>Address change, shared addresses, no mail server</small></summary><div>
+<ul>
+<li><strong>Source of the address:</strong> the address in the copy is the one that the application passed. If the application passed none, the copy has no address. CONTEXA does not generate one.</li>
+<li><strong>Address change:</strong> a different address for a copy that already has one is not taken immediately. The user must first verify with a code sent to the current address or with a passkey. In that session, the user must then also enter the code sent to the new address.</li>
+<li><strong>Shared addresses:</strong> no code is sent to an address that several users share, because another person who reads that mailbox could pass instead.</li>
+<li><strong>Addresses generated by earlier versions:</strong> an address in <code>contexa.bridge.sync.synthetic-email-domain</code> is not treated as a real address.</li>
+<li><strong>Code logging:</strong> set it with <code>contexa.auth.ott.code-to-console</code>. If it is not set, codes are written to the server log under a <code>local</code>, <code>dev</code>, <code>development</code> or <code>test</code> profile, or when no mail server is configured.</li>
+</ul>
+</div></details>
+<h3 id="step-up-first-passkey">Registering a first passkey</h3>
+<p>A user without a passkey can register a first one on the same page. A passkey can release a CHALLENGE, so all of the following conditions must be met.</p>
+<ul>
+<li>No CHALLENGE, BLOCK or ESCALATE is stored for the user.</li>
+<li>The current session was verified with a one-time code, or the user signed in with the application's MFA within the last 5 minutes. The application's MFA counts only if a re-authentication address is set.</li>
+</ul>
+<p>A user who has released a CHALLENGE with a one-time code is offered passkey registration immediately.</p>
+<h3 id="step-up-reauth">The application's own re-authentication</h3>
+<p>When the application re-authenticates the user with its own MFA or identity provider, the challenge filter releases the CHALLENGE automatically on that request. With a re-authentication address in <code>contexa.bridge.step-up.reauthentication-url</code>, the page shows a link to it. Without this address, the application's re-authentication is not used as a verification method.</p>
+<ul>
+<li><strong>Release condition:</strong> a completed MFA is recorded, and its authentication time is later than the CHALLENGE.</li>
+<li><strong>Information that is checked:</strong> the sign-in information that the application's resolver passes (<code>ContexaSubject.getAuthentication()</code>), or the authentication stamp if there is none.</li>
+</ul>
+<details class="more"><summary>Scope of the page and storage<small>User copy, unblock, agents, passkey options</small></summary><div>
+<ul>
+<li><strong>Who is verified:</strong> only the copy of the application's user that the authentication bridge manages. It is not confused with a CONTEXA account of the same name.</li>
+<li><strong>Releasing a block:</strong> a blocked user also performs the unblock MFA on this page (<code>?purpose=block</code>). The BLOCK remains after the MFA and is released only when an administrator approves (<a href="#unblock">Releasing a block</a>).</li>
+<li><strong>Agents and service clients:</strong> the sponsor confirms an agent's request instead of this page (<a href="#agents">Requests from AI agents</a>). From the release after 0.3.0, a <code>SERVICE_CLIENT</code> request receives 403 <code>SERVICE_VERIFICATION_REQUIRED</code> with <code>Retry-After: 60</code>.</li>
+<li><strong>Passkey options:</strong> the passkey options that the page issues are stored under the user's decision key, not in the session. They are kept in memory by default and in Redis with <code>contexa.infrastructure.mode: distributed</code>.</li>
+<li><strong>Page resources:</strong> decisions do not apply to scripts, styles and images, so that a blocked user can open the blocked page and request release (<a href="#excluded">Skipped addresses</a>).</li>
+</ul>
+</div></details>
 
-          <h2 id="responses">Response, authorities and release per decision</h2>
-          <p>A request stopped by a restriction gets a different response depending on whether a browser or an API client sent it. Both the request-time filters and the <code>@Protectable</code> exception handler use the same check (<code>ZeroTrustScreens.isBrowserNavigation</code>): only a browser navigation request whose <code>Accept</code> header includes <code>text/html</code> is redirected (302) to a notice page, while <code>Accept: application/json</code>, <code>Accept: */*</code> (Feign, curl, SDKs), <code>X-Requested-With: XMLHttpRequest</code> and <code>/api/</code> requests receive a JSON error. Every JSON error body has <code>timestamp</code>, <code>status</code>, <code>error</code>, <code>message</code> and <code>path</code>, plus the fields in the table below.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Decision</th><th>Browser</th><th>API · AJAX</th><th>Authorities</th><th>How it is released</th></tr></thead>
-            <tbody>
-              <tr><td>ALLOW</td><td>Goes on</td><td>Goes on</td><td>Original authorities, unchanged</td><td>—</td></tr>
-              <tr><td>CHALLENGE</td><td>Moves to the notice page <code>/contexa/zero-trust/challenge-required?mfaUrl=…</code>. The page says step-up authentication is required and has a button to start it (under <code>SANDBOX</code> the <code>mfaUrl</code> is <code>/contexa/step-up</code>)</td><td>401 <code>MFA_CHALLENGE_REQUIRED</code>. The body has <code>mfaUrl</code> (the verification page), <code>challengeNoticeUrl</code> (the notice page), <code>sessionId</code> (the MFA session), <code>currentState</code> (the MFA step) and <code>currentFactor</code> (the factor in progress, only once one is chosen). Under <code>SANDBOX</code> no MFA flow is started, so the body has only <code>mfaUrl</code> and <code>challengeNoticeUrl</code></td><td>All original authorities are removed and only <code>ROLE_MFA_REQUIRED</code> is left</td><td>Only the session that passes the step-up changes to ALLOW. There are two ways to pass. One is to pass the MFA this CHALLENGE started (under <code>SANDBOX</code>, to pass the step-up). The other is a new sign-in that completes with at least one factor after the CHALLENGE was decided; the CHALLENGE is released for the session that sign-in opens. A sign-in the policy let through without a factor does not release it. The user's other sessions stay under the CHALLENGE until each of them passes. This keeps a session opened with a stolen password from being released by the real user's verification. If nobody passes, the CHALLENGE ends by itself after 1800 seconds</td></tr>
-              <tr><td>BLOCK</td><td>Moves to the blocked page <code>/contexa/zero-trust/blocked</code></td><td>403 <code>ACCOUNT_BLOCKED</code>. The body has <code>adminReviewRequired</code> (<code>true</code>, meaning an administrator must review) and <code>redirectUrl</code>, the address of the blocked page</td><td>All original authorities are removed and only <code>ROLE_BLOCKED</code> is left</td><td>An administrator's approval (<a href="#unblock">Releasing a block</a>)</td></tr>
-              <tr><td>ESCALATE</td><td>Moves to the pending page <code>/contexa/zero-trust/analysis-pending?returnUrl=…</code>. The <code>returnUrl</code> is the address the user was going to. The page says a security analysis is in progress; when the result is an allow it returns to that address, and when it is a block it moves to the blocked page</td><td>423 <code>SECURITY_REVIEW_IN_PROGRESS</code> with the header <code>Retry-After: 30</code>. The body has <code>retryAfterSeconds</code> (try again in 30 seconds) and <code>redirectUrl</code></td><td>All original authorities are removed and only <code>ROLE_REVIEW_REQUIRED</code> is left</td><td>An administrator's approval. Passing MFA does not release it. If it stays unresolved it becomes BLOCK (<a href="#escalate">When held for review becomes a block</a>)</td></tr>
-              <tr><td>PENDING_ANALYSIS</td><td>Passes</td><td>Passes</td><td>The original authorities plus a marker authority, <code>ROLE_PENDING_ANALYSIS</code></td><td>From the next request after an analysis result is stored, that decision applies</td></tr>
-            </tbody>
-          </table></div>
-          <p>With the default settings, the held-for-review (ESCALATE) response does not occur. With the default <code>contexa.security.tiered.layer2.allow-escalate-final-action: false</code>, CONTEXA does not store an ESCALATE that Layer 2 analysis picks. It stores the action of <code>contexa.security.tiered.layer2.escalate-fallback-action</code> instead (default <code>CHALLENGE</code>). Only an installation that sets the option to <code>true</code> stores ESCALATE decisions, and the behavior in the table above happens only there (<a href="#settings">Settings</a>).</p>
-          <h3 id="challenge-more">Other step-up (CHALLENGE) responses</h3>
-          <p>Under <code>FULL</code> a CHALLENGE normally leads to CONTEXA's MFA page, but the situations below are answered differently.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Situation</th><th>Response</th></tr></thead>
-            <tbody>
-              <tr><td>An MFA this CHALLENGE started is already in progress</td><td>No new MFA starts. The request continues on that MFA page</td></tr>
-              <tr><td>Two MFA starts for the same user overlap</td><td>503 <code>MFA_BUSY_RETRY</code> with <code>Retry-After: 3</code>. The client asks again a moment later</td></tr>
-              <tr><td>The application has no MFA flow at all</td><td>The user has no factor to answer with. A browser moves to <code>/contexa/zero-trust/challenge-required?stepUp=none</code>. That page says the verification cannot be made in this application and shows a sign-out button. An API gets 401 <code>ZERO_TRUST_CHALLENGE</code>. A new login gets the same answer until the decision ends (1800 seconds) or changes. Startup logs a warning for this configuration</td></tr>
-              <tr><td>Starting MFA failed</td><td>500 <code>MFA_INIT_FAILED</code></td></tr>
-              <tr><td>AI agent request</td><td>Confirmation by the accountable person instead of a person's MFA (<a href="#agents">Agent requests</a>)</td></tr>
-              <tr><td>Service client request (<code>SERVICE_CLIENT</code>)</td><td>403 <code>SERVICE_VERIFICATION_REQUIRED</code> (<code>code: ZERO_TRUST_CHALLENGE</code>, <code>subjectKind: SERVICE_CLIENT</code>, <code>retryAfterSeconds: 60</code>) with a <code>Retry-After: 60</code> header instead of human MFA or <code>/contexa/step-up</code>. The client should back off for <code>Retry-After</code> seconds, and an operator can release a legitimate service job at once via <code>AdminOverrideService</code> or the admin console</td></tr>
-            </tbody>
-          </table></div>
-          <p>When MFA starts, CONTEXA takes a lock per user (<code>mfa:challenge:init:&lt;user&gt;</code>) so that only one request starts it at a time. The time to wait for the lock, the lease time of the lock and the retry seconds of the 503 are settings (<a href="#settings">Settings</a>). Under <code>SANDBOX</code> the first four rows do not occur: CONTEXA starts no MFA, and a person is answered with the step-up page described below.</p>
-          <h3 id="host-step-up">Step-up when the application handles login (SANDBOX)</h3>
-          <p><code>SANDBOX</code> is the security mode in which your application keeps its login, sessions and cookies. In this mode, when the decision is CHALLENGE (step-up authentication required), CONTEXA asks the person making the request to prove once more that they are the user your application signed in. CONTEXA does not sign anyone in. It only verifies, and it leaves your application's login, session and cookies untouched.</p>
-          <ol>
-            <li>A request from the user receives a CHALLENGE decision.</li>
-            <li>A browser is sent to <code>/contexa/step-up</code>, through a notice page that says step-up authentication is required. An API client receives a 401 response whose body carries the same address in <code>mfaUrl</code>.</li>
-            <li>The user verifies with one of the methods the page offers (see the table below).</li>
-            <li>When verification succeeds, the CHALLENGE is lifted and the request is allowed (ALLOW). The result is recorded the same way as a completed CONTEXA MFA.</li>
-          </ol>
-          <p>The page is served inside your application's own Spring Security filter chain. So the person who reaches it is the user your application already signed in, and your application's CSRF protection applies to the POST requests the page sends.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Method</th><th>When the page offers it</th></tr></thead>
-            <tbody>
-              <tr><td>Passkey</td><td>A passkey is registered in CONTEXA for the user. Relying party settings are <code>contexa.auth.urls.factors.passkey.*</code>. A user with no passkey can register a first one on the same page (see "Registering a first passkey" below).</td></tr>
-              <tr><td>One-time code by mail</td><td>CONTEXA's copy of the user has an e-mail address that no other user shares, and mail is configured (<code>spring.mail.*</code>). The copy's address is the one your application passed. When another address comes for a copy that already has one, it is not taken at once: it is taken only after the user, in a session that proved the current address with its code or a passkey, also enters the code sent to the new address. The copy of a user your application passed no address for has none (CONTEXA makes no address up). No code is sent to an address several users share, because another person who reads that mailbox could pass in the user's place. An address an earlier version made up (one in <code>contexa.bridge.sync.synthetic-email-domain</code>) is not taken for a real one.</td></tr>
-              <tr><td>The application's own re-authentication</td><td>Your application re-authenticates the user with its own MFA or identity provider. See "The application's own re-authentication" below.</td></tr>
-            </tbody>
-          </table></div>
-          <p><strong>Registering a first passkey.</strong> A passkey can lift a CHALLENGE, so it cannot be registered at any moment. No CHALLENGE, BLOCK or ESCALATE decision may be in force for the user, and the session must already have confirmed the user, either with a one-time code or with a sign-in to your application's own MFA within the last 5 minutes (only for an application that has set a re-authentication address). A user who has just lifted a CHALLENGE with a one-time code is offered passkey registration right away.</p>
-          <p><strong>One-time code by mail.</strong> CONTEXA mails at most one code per user every 30 seconds. A request inside that time sends nothing and the answer tells the user to wait, so a session under a CHALLENGE cannot flood the user's mailbox. A code works once: if it is used again, or by several requests at the same time, only the first request passes. The number of wrong entries allowed is <code>contexa.auth.mfa.max-retry-attempts</code> (the same value CONTEXA MFA uses) and is counted per session environment (browser and network address). At the limit, every code requested from that environment is discarded and a new one is needed. Someone who has stolen a cookie can use up their own entries, but the real user keeps using their own code.</p>
-          <p><strong>The application's own re-authentication.</strong> After a CHALLENGE, your application may re-authenticate the user with its own MFA or identity provider. If the authentication stamp (the value the authentication bridge fills with your application's sign-in result) shows a completed MFA with an authentication time later than the CHALLENGE, the challenge filter lifts the CHALLENGE on that request by itself. When you set <code>contexa.bridge.step-up.reauthentication-url</code> to the address where your application re-authenticates, the page shows a link to it. Without that setting, your application's re-authentication is not used as a method.</p>
-          <ul>
-            <li><strong>Who is verified:</strong> only the authentication bridge's copy of your application's user. An application user therefore never meets a CONTEXA account of the same name.</li>
-            <li><strong>Releasing a block:</strong> when a blocked user starts the release MFA from the block screen, they come to this page too (<code>?purpose=block</code>). Passing the MFA does not lift the BLOCK; an administrator must approve the release request (<a href="#unblock">Releasing a block</a>).</li>
-            <li><strong>Agent and service client requests:</strong> an agent's request is not verified on this page; its accountable person confirms it (<a href="#agents">Agent requests</a>). A <code>SERVICE_CLIENT</code> request is never sent to human step-up either and receives 403 <code>SERVICE_VERIFICATION_REQUIRED</code> with <code>Retry-After: 60</code>.</li>
-            <li><strong>Where passkey options are kept:</strong> the passkey options the page issues are stored under the user's decision key, not in the session: in memory, or in Redis with <code>contexa.infrastructure.mode: distributed</code>.</li>
-            <li><strong>Page resources:</strong> decisions never block the scripts, styles and images of CONTEXA's screens (<code>/contexa/js/</code>, <code>/contexa/css/</code>, <code>/contexa/img/</code>), because a blocked user must still be able to load the block screen and send a release request.</li>
-            <li><strong>Signed-in users only:</strong> the pages under <code>/contexa/step-up</code>, the decision screens under <code>/contexa/zero-trust/</code> and the agent delegation and confirmation pages answer only a signed-in user. An anonymous request receives 401 <code>AUTHENTICATION_REQUIRED</code>, whatever your application's own access rules allow.</li>
-          </ul>
-          <h3 id="pending">Watching the response (PENDING_ANALYSIS)</h3>
-          <p>CONTEXA does not hold a request until a decision arrives. A request with no block or hold for review in force (allowed, or pending analysis) passes. Its response is wrapped and watched while it goes out, because an ALLOW says nothing about the response that follows it: a long streaming response that starts right after an ALLOW must still stop if a block arrives in the middle. If a BLOCK signal arrives for this user while the response is going out, CONTEXA cuts the response.</p>
-          <ul>
-            <li><strong>Nothing sent yet:</strong> what was written is discarded, and CONTEXA sends 403 with the marker <code>__CONTEXA_RESPONSE_BLOCKED__:BLOCK</code>.</li>
-            <li><strong>Sending has started:</strong> the status code can no longer change, so CONTEXA writes the marker and ends the response.</li>
-          </ul>
-          <p>The JavaScript SDK moves the user to the blocked page when it sees this marker (<a href="mfa.html#step-up">Extra verification after login</a>). A wrapped response carries the header <code>X-Contexa-Monitored: true</code>, which the SDK reads, and the header <code>X-Contexa-Blocked-Redirect</code>, which holds the address of the blocked page. Turn these headers off with <code>contexa.security.zerotrust.monitoring-headers: false</code>.</p>
-          <h3 id="authorities">How authorities change</h3>
-          <p>CONTEXA changes the Spring Security authorities (<code>GrantedAuthority</code>) of the logged-in user to match the decision. So the restriction also applies to authority checks such as URL policies and <code>@PreAuthorize</code>. A decision never gives authorities; it only takes them away. ALLOW keeps the original authorities. CHALLENGE, BLOCK and ESCALATE remove all of them and leave only the decision's marker authority. PENDING_ANALYSIS keeps the original authorities and adds its marker. Where the change happens depends on the kind of login.</p>
-          <ul>
-            <li><strong>Session login:</strong> CONTEXA's session login repository (<code>AISessionSecurityContextRepository</code>) applies the decision the first time a request reads the login. When the authorities change, it replaces the login object with a <code>ZeroTrustAuthenticationToken</code> that holds the decision (trust score, threat score, decision). An invalidated session is ended, and the request goes on as not logged in.</li>
-            <li><strong>Token login:</strong> <code>AIOAuth2ZeroTrustFilter</code>, right after token validation (<code>BearerTokenAuthenticationFilter</code>), applies the decision to JWT requests and puts in a new <code>JwtAuthenticationToken</code> with the adjusted authorities. An invalidated token gets 401.</li>
-            <li><strong>Cache:</strong> the decision used to adjust authorities is cached for 5 seconds, and only when it is an ALLOW. A restriction may end or change at any moment, so it is never cached. The challenge filter and the access control filter read the store directly without a cache, so a new BLOCK stops responses without delay.</li>
-            <li><strong>Under <code>SANDBOX</code></strong> authorities are not changed. CONTEXA does not touch the application's <code>SecurityContext</code>, and the two filters read the stored decision and answer directly.</li>
-          </ul>
+<h2 id="mfa-pending">MFA-in-progress access control</h2>
+<p>A session that completed only the primary login passes only the requests needed to continue or leave the MFA. Other requests are stopped as follows.</p>
+<table>
+<thead><tr><th>Request</th><th>Processing</th></tr></thead>
+<tbody>
+<tr><td>Sign-in, sign-out, the pages and factor addresses of every MFA flow, the MFA configuration API, CONTEXA's static files, the Zero Trust notice pages, the error path</td><td>Passes</td></tr>
+<tr><td>Other browser requests</td><td>Moves to the page of the MFA in progress. If there is no MFA session, moves to the login page.</td></tr>
+<tr><td>Other API requests</td><td>401 <code>MFA_REQUIRED</code></td></tr>
+<tr><td>Passkey registration requests</td><td>An API receives 401 <code>PASSKEY_REGISTRATION_REQUIRES_MFA</code>. This prevents a user from registering a passkey with the primary login alone to skip the second factor.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Scope in 0.3.0:</strong> the restriction applies only in CONTEXA's flow chains.</li>
+<li><strong>Scope from the release after 0.3.0:</strong> in both security modes, it also applies behind the security chains that the application builds, including the application's public pages. The responses are those in the table: 401 <code>MFA_REQUIRED</code> for an API and the MFA page for a browser.</li>
+<li><strong>Not restricted:</strong> a sign-in that waits for its second factor in the admin console does not restrict requests to the application. Sign-out works while a second factor is pending.</li>
+</ul>
 
-          <h2 id="position">Where the filters run</h2>
-          <p>Three filters take part. The challenge filter handles step-up authentication, and the access control filter handles block and hold for review. The MFA-in-progress access control filter restricts sessions that have not finished MFA. Where they run depends on who handles login.</p>
-          <p>Under <code>FULL</code> the three filters (MFA-in-progress access control, access control, challenge) do not run as servlet filters: the challenge and access control filters stay out of CONTEXA's filter slot, which runs after your application's security chain and all of its servlet filters (<code>contexaFilterSlot</code>), and the MFA-in-progress access control filter has its servlet registration turned off with <code>FilterRegistrationBean</code> in every mode. CONTEXA's configurers put them into the chain of each authentication flow instead. Their positions are not fixed numbers but positions relative to Spring filters. The configurer order values 44, 45 and 50 are the turns in which the configurers are applied, not filter positions. In the table, a session chain keeps the login state in a session cookie, and a token chain authenticates with a bearer token (JWT). The authentication bridge is the filter that reads your application's sign-in result and leaves it as an authentication stamp.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Chain</th><th>Filter</th><th>Position</th></tr></thead>
-            <tbody>
-              <tr><td>Every chain</td><td>MFA-in-progress access control (<code>MfaPendingAccessControlFilter</code>)</td><td>Right after <code>LogoutFilter</code></td></tr>
-              <tr><td>Session chain</td><td>Authentication bridge + decision applied (session login repository)</td><td>Right after <code>SecurityContextHolderFilter</code></td></tr>
-              <tr><td>Token chain</td><td>Authentication bridge → <code>AIOAuth2ZeroTrustFilter</code></td><td>Right after <code>BearerTokenAuthenticationFilter</code></td></tr>
-              <tr><td>Session, MFA flow</td><td>Challenge (<code>ZeroTrustChallengeFilter</code>)</td><td>Right after the MFA page generating filter (<code>DefaultMfaPageGeneratingFilter</code>)</td></tr>
-              <tr><td>Session, non-MFA flow</td><td>Challenge</td><td>Right before <code>AuthorizationFilter</code> (after access control)</td></tr>
-              <tr><td>Token chain</td><td>Challenge</td><td>Right before <code>BasicAuthenticationFilter</code></td></tr>
-              <tr><td>Every chain</td><td>Access control (<code>ZeroTrustAccessControlFilter</code>)</td><td>Right before <code>AuthorizationFilter</code></td></tr>
-            </tbody>
-          </table></div>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>Order in a session MFA flow chain</strong>Only the relevant filters are shown. In a non-MFA session flow the challenge comes after access control.</figcaption>
-            <ol class="dg-flow dg-flow-h">
-              <li class="dg-node"><span class="dg-node-title"><code>SecurityContextHolderFilter</code></span><span class="dg-node-desc">Reads the login → decision applied</span></li>
-              <li class="dg-node"><span class="dg-node-title">Authentication bridge</span></li>
-              <li class="dg-node"><span class="dg-node-title"><code>LogoutFilter</code></span></li>
-              <li class="dg-node"><span class="dg-node-title">MFA-in-progress access control</span></li>
-              <li class="dg-node"><span class="dg-node-title">MFA page generation</span></li>
-              <li class="dg-node dg-challenge"><span class="dg-node-title">Challenge</span></li>
-              <li class="dg-node dg-block"><span class="dg-node-title">Access control</span></li>
-              <li class="dg-node dg-host"><span class="dg-node-title"><code>AuthorizationFilter</code></span><span class="dg-node-desc">URL policies</span></li>
-            </ol>
-          </figure>
-          <h3 id="position-host">Filter position when the application handles login (SANDBOX)</h3>
-          <p>Under <code>SANDBOX</code> CONTEXA builds no main chain for your application's requests. Instead there is one servlet filter registration (filter name <code>contexaFilterSlot</code>, registration bean <code>contexaFilterSlotRegistration</code>), and the filters below run inside it one after another. The registration is mapped with the servlet standard's "after every other filter mapping" (match after, order <code>Ordered.LOWEST_PRECEDENCE</code>), so your application's security chain and its other servlet filters (its own sign-in filter among them) all run first, whatever order your application gives them. No filter of your application's runs between CONTEXA's, so the order your application gives its own filters changes nothing in what CONTEXA does. So your application sets the user and applies your rules first, and the CONTEXA filters run after it. A request that a filter of your application answers itself, without calling the rest of the chain, is not decided by CONTEXA. A filter of your application registered with "after every other filter mapping" too runs before or after the slot in the order of registration. The MFA-in-progress filter and the authority adjustment are not used in this mode. This slot is there in both modes. The authentication bridge, the URL policies and the session tracking run in it in both modes; the challenge, the access control and the user path guard run in it only under <code>SANDBOX</code>. Each filter keeps a registration bean of its own, which the servlet container does not map; <code>setEnabled(false)</code> on that bean leaves the filter out of the slot. The IP control is not in the slot: it has a registration of its own ahead of every security chain (the Spring Security filter order − 2), and the filter that answers a refused <code>@Protectable</code> call (the Spring Security filter order − 1) is ahead of the security chain as well.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Order</th><th>Filter</th><th>What it does</th></tr></thead>
-            <tbody>
-              <tr><td>First</td><td>Authentication bridge (<code>BridgeResolutionFilter</code>)</td><td>Reads the user your application's chain signed in and makes the authentication stamp</td></tr>
-              <tr><td>Second</td><td>Challenge (<code>ZeroTrustChallengeFilter</code>)</td><td>Sends a CHALLENGE to CONTEXA's step-up. Sends agent requests to the agent request gate</td></tr>
-              <tr><td>Third</td><td>Access control (<code>ZeroTrustAccessControlFilter</code>)</td><td>Stops BLOCK and ESCALATE, and watches PENDING_ANALYSIS responses</td></tr>
-              <tr><td>Fourth</td><td>User path guard (<code>SandboxUserPathGuard</code>)</td><td>CONTEXA's user pages answer only a signed-in user</td></tr>
-              <tr><td>Fifth</td><td>URL policies (<code>UrlPolicyEnforcementFilter</code>)</td><td>Applies the named URL policies to the requests your application's chain takes or no chain takes. Where no policy decides, your application's chain's decision stands</td></tr>
-              <tr><td>Sixth</td><td>Session tracking (<code>SessionTrackingFilter</code>)</td><td>Observes only the IDs of signed-in sessions and writes nothing into your application's session</td></tr>
-            </tbody>
-          </table></div>
-          <p>The filters see the user only when your application sets it in a servlet filter (its Spring Security chain included) or names it with a resolver (<code>ContexaSubjectResolver</code>). If it sets the user later (in an MVC interceptor or a controller), the filters do not know the user of that request. Decisions then apply to those requests only at <code>@Protectable</code> methods, and CONTEXA logs <code>[Contexa] SANDBOX mode: the application sets the signed-in user after Spring Security's filters ...</code> (WARN) once.</p>
-          <div class="callout callout-info">
-            <strong>The two filters stop requests only in the operating mode <code>ENFORCE</code>.</strong> New decisions are stored and applied only while <code>contexa.security.zerotrust.enabled</code> is on and <code>contexa.security.zerotrust.mode</code> is <code>ENFORCE</code>. The access control and challenge filters also stop requests only then, in both security modes. Under <code>SHADOW</code> (observe only), <code>OBSERVE</code>, <code>DISABLED</code> or with <code>enabled: false</code> the filters stop nothing. A BLOCK, CHALLENGE or ESCALATE stored earlier stays and applies again when the mode returns to <code>ENFORCE</code>, unless it has expired or been released. In that time the agent request gate only records an ended delegation or a narrowed scope and lets the agent's request through. With <code>enabled: false</code> the authority adjustment when the login is read and the session tracking stop as well.
-          </div>
+<h2 id="unblock">Releasing a block</h2>
+<p>A BLOCK is released only when an administrator approves. The blocked user passes an MFA from the blocked page and then requests release. The complete procedure is in <a href="../architecture/zero-trust-flow.html#unblock">How a block is released</a>. This section covers the responses and limits of the filters.</p>
+<table>
+<thead><tr><th>Stage</th><th>Behavior of the filters and the API</th></tr></thead>
+<tbody>
+<tr><td>Unblock MFA started<br><code>POST /contexa/admin/api/aiam/zero-trust/initiate-block-mfa</code></td><td>The attempt limit is checked, and a pending mark is kept for 10 minutes.</td></tr>
+<tr><td>Requests after the unblock MFA was started</td><td>An API receives 401 <code>BLOCK_MFA_REQUIRED</code> with <code>mfaUrl</code>. A browser moves to the MFA page, or under <code>SANDBOX</code> to <code>/contexa/step-up?purpose=block</code>.</td></tr>
+<tr><td>Unblock MFA passed</td><td>A verified mark is kept for 1 hour, and only the signal that ends responses in progress is cleared. The BLOCK remains, and the user moves to the blocked page.</td></tr>
+<tr><td>Release requested<br><code>POST /contexa/admin/api/aiam/zero-trust/unblock-request</code></td><td>A reason is required. From the release after 0.3.0, only the session, IP and browser that passed the MFA can request release.</td></tr>
+<tr><td>Administrator approves</td><td>The decision is replaced, the block flag is deleted and the release signal is sent.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Failure response:</strong> each failure returns 403 <code>BLOCK_MFA_FAILED</code> with the address of the blocked page. After two failures the pending mark is deleted, and the user receives only block responses.</li>
+<li><strong>Sign-in session:</strong> a block response does not invalidate the session or sign the user out.</li>
+<li><strong>BLOCK of an AI agent:</strong> the response is 403 <code>AGENT_BLOCKED</code>, and MFA does not release it. How to release it is in <a href="../agent/controls.html#stop">Suspension and release</a>.</li>
+</ul>
+<details class="more"><summary>Attempt limit of the unblock MFA<small>Configured value and actual counting</small></summary><div>
+<ul>
+<li><strong>Where the setting applies:</strong> the API that starts the unblock MFA and the access control filter use <code>contexa.security.zerotrust.max-block-mfa-attempts</code> (default 2).</li>
+<li><strong>Counting failures:</strong> the handler that counts failures of the unblock MFA uses the constant 2 instead of this setting. One failed MFA session counts as one failure, and the count is kept for 24 hours.</li>
+<li><strong><code>SANDBOX</code>:</strong> from the release after 0.3.0, a wrong code or a refused passkey on the step-up page also counts as a failure of the unblock MFA. At <code>max-block-mfa-attempts</code>, the user receives only block responses.</li>
+</ul>
+</div></details>
+<h3 id="escalate">Change of a hold into a block</h3>
+<p>Hold for review (ESCALATE) stops requests until an administrator approves, and MFA does not release it. If the review is not completed, the access control filter changes it into a BLOCK in the following steps.</p>
+<ol>
+<li>The first time ESCALATE stops a request, a retry mark (5 minutes) is recorded once.</li>
+<li>The validity of the decision (300 seconds) and the retry mark both expire.</li>
+<li>On the <strong>next request</strong> after that, the BLOCK and the block flag are stored, and the response is a block.</li>
+</ol>
+<p>For a user's request, a block record is created. For an AI agent's request, that agent is suspended. With the default settings ESCALATE is not stored, so this change does not occur.</p>
 
-          <h2 id="mfa-pending">MFA-in-progress access control</h2>
-          <p>When a user has finished only the primary login and not MFA, the session passes only the requests needed to go on with MFA or to leave it. These are login and logout, the pages and factor addresses of every MFA flow, the MFA configuration API, CONTEXA's static files, the Zero Trust notice pages and the error path. Every other request is stopped. A browser moves to the MFA page in progress (or to the login page when the MFA session is gone), and an API gets 401 <code>MFA_REQUIRED</code>. Passkey registration requests are stopped too, so a user cannot register a passkey with the primary login alone to skip the second factor. For that request an API gets 401 <code>PASSKEY_REGISTRATION_REQUIRES_MFA</code>.</p>
-          <p><strong>Which chains the restriction covers.</strong> In 0.3.0 it runs in CONTEXA's own flow chains only. From the release after 0.3.0 it also holds a pending sign-in behind the security filter chains your application builds, in every security mode: a filter in CONTEXA's filter slot answers an API request with 401 <code>MFA_REQUIRED</code> and sends a browser to the MFA page, public pages of the application included. A sign-in that waits for its second factor on the admin console does not restrict the application, and signing out works while a factor is waited for.</p>
+<h2 id="agents">Requests from AI agents</h2>
+<p>The challenge filter passes requests from AI agents to the <strong>agent request gate</strong>. For a CHALLENGE, the gate requests sponsor confirmation from the person accountable for the agent instead of an MFA. It stops the request until that person approves. The delegator confirms for a delegated agent. The registered sponsor confirms for an agent that works without a delegation.</p>
+<ul>
+<li><strong>Response:</strong> the agent receives 403 <code>AGENT_CONFIRMATION_REQUIRED</code> and sends the same request again after the approval.</li>
+<li><strong>What counts as an agent request:</strong> a request to which the authentication bridge added a delegation stamp that names an agent.</li>
+<li><strong>Scope:</strong> the gate applies only to requests from agents, and runs in both security modes.</li>
+</ul>
+<p>The gate checks a request in the following order. Details are in <a href="../agent/controls.html">Suspension, Sponsor Confirmation and Limits</a>.</p>
+<ol>
+<li><strong>Call limit:</strong> a request over the allowed number of calls is refused, and the response states how long to wait.</li>
+<li><strong>Ended delegation:</strong> a revoked delegation is refused. A delegation that has expired or not started requires sponsor confirmation.</li>
+<li><strong>Sponsor confirmation:</strong> if the decision is CHALLENGE, the request is stopped until this request is approved.</li>
+<li><strong>Narrowed scope:</strong> a request outside a scope narrowed by a decision is refused unless that request was confirmed.</li>
+</ol>
+<details class="more"><summary>Storage key of the decision and exceptional cases<small>Blocked delegator, store failure, no gate</small></summary><div>
+<ul>
+<li><strong>Storage key:</strong> the decision of an agent that works for a user is read separately with the key <code>&lt;user&gt;::agent::&lt;agent&gt;</code>. The delegator's BLOCK also applies, so when the delegator is blocked, the agent's requests are refused too.</li>
+<li><strong>The agent's BLOCK:</strong> the response is 403 <code>AGENT_BLOCKED</code>. The delegator's account is not blocked; only that agent is suspended.</li>
+<li><strong>Store failure:</strong> from the release after 0.3.0, if the call count, the delegation or the narrowed scope cannot be read, the response is 429 <code>ZERO_TRUST_ANALYSIS_BUSY</code> with <code>Retry-After: 5</code>, and the agent sends the request again. This response does not count toward the agent's denial alarm. In the operating modes that only observe, the request passes. In 0.3.0, a request whose delegation or narrowed scope cannot be read passes without that check.</li>
+<li><strong>No gate:</strong> without the agent confirmation service bean, a CHALLENGE receives 403 <code>AGENT_CONFIRMATION_REQUIRED</code>. There is then no procedure that requests confirmation from the sponsor.</li>
+<li><strong>Delegation stamp under <code>SANDBOX</code>:</strong> the challenge filter and the URL policies in the filter slot run after the authentication bridge, so they can read the delegation stamp. The URL authorization step of the application's chain runs before the bridge and has no delegation stamp (<a href="#position-host">Filter order</a>).</li>
+</ul>
+</div></details>
 
-          <h2 id="unblock">Releasing a block</h2>
-          <p>A BLOCK is released only by an administrator's approval. From the blocked page the blocked user passes MFA and then asks for the release. Passing MFA does not lift the BLOCK. An administrator reviews the request and approves it.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>Asking for a release</strong>MFA success alone does not lift the BLOCK.</figcaption>
-            <ol class="dg-msgs">
-              <li class="dg-msg"><span class="dg-actor dg-request">User</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">Starts the release MFA from the blocked page: <code>POST /contexa/admin/api/aiam/zero-trust/initiate-block-mfa</code> (attempt limit checked, a pending mark that stays for 10 minutes)</span></li>
-              <li class="dg-msg"><span class="dg-actor dg-request">User</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">The next request gets 401 <code>BLOCK_MFA_REQUIRED</code> or the MFA page</span></li>
-              <li class="dg-msg"><span class="dg-actor dg-request">User</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">When MFA succeeds, a verified mark stays for 1 hour. Only the signal that cuts responses in flight is lifted; the BLOCK stays. The user goes back to the blocked page</span></li>
-              <li class="dg-msg"><span class="dg-actor dg-request">User</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">Asks for the release: <code>POST /contexa/admin/api/aiam/zero-trust/unblock-request</code> (reason required)</span></li>
-              <li class="dg-msg"><span class="dg-actor dg-host">Administrator</span><span class="dg-msg-arrow">→</span><span class="dg-actor">CONTEXA</span><span class="dg-msg-text">On approval the decision is replaced, the block mark is removed, and the release signal goes out</span></li>
-            </ol>
-          </figure>
-          <ul>
-            <li><strong>Attempt limit:</strong> the API that starts the release MFA and the access control filter look at <code>contexa.security.zerotrust.max-block-mfa-attempts</code> (default 2). The handler that counts failed release MFAs, however, uses a constant 2 instead of this setting. One failed MFA session counts once. At two failures the pending mark is removed and only block responses follow. Each failure returns 403 <code>BLOCK_MFA_FAILED</code> with the blocked page address, and the failure count is kept for 24 hours.</li>
-            <li><strong>The session stays.</strong> When blocking, the filter only writes the response. It does not invalidate the session or log the user out.</li>
-            <li><strong>Under <code>SANDBOX</code></strong> the release MFA runs on CONTEXA's step-up page. For a BLOCK whose user has started the release MFA, the access control filter sends a browser to <code>/contexa/step-up?purpose=block</code> and answers an API with 401 <code>BLOCK_MFA_REQUIRED</code> and <code>mfaUrl</code>. Passing it sets the same verified mark as the release MFA above. An administrator's approval still lifts the BLOCK.</li>
-            <li><strong>An agent's BLOCK</strong> is 403 <code>AGENT_BLOCKED</code> and is not released by MFA. For releasing it see <a href="../agent/controls.html#stop">Stopping and releasing</a>.</li>
-          </ul>
+<h2 id="settings">Key settings</h2>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th><th>When to change it</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.zerotrust.enabled</code></td><td><code>true</code></td><td>Whether the application of decisions is enabled. With <code>false</code>, the filters stop no request, and authority changes and session tracking also stop.</td><td>To stop the application of decisions entirely.</td></tr>
+<tr><td><code>contexa.security.zerotrust.mode</code></td><td><code>ENFORCE</code></td><td>Selects the operating mode. The filters stop requests only under <code>ENFORCE</code>; <code>SHADOW</code> makes decisions but does not apply them to requests.</td><td>Set <code>SHADOW</code> to review the results before decisions are applied.</td></tr>
+<tr><td><code>contexa.security.zerotrust.allow-validity</code></td><td><code>15m</code></td><td>Time for which an ALLOW decision applies to requests from the same session, IP and browser.</td><td>The recommended range in production is 10 to 20 minutes.</td></tr>
+<tr><td><code>contexa.security.zerotrust.monitoring-headers</code></td><td><code>true</code></td><td>Whether the <code>X-Contexa-Monitored</code> and <code>X-Contexa-Blocked-Redirect</code> headers are added to responses.</td><td>Set <code>false</code> if responses must contain no information about CONTEXA.</td></tr>
+<tr><td><code>contexa.security.tiered.layer2.allow-escalate-final-action</code></td><td><code>false</code></td><td>Whether ESCALATE is stored as a final decision. With <code>false</code>, the fallback decision is stored.</td><td>Set <code>true</code> to use the review procedure by administrators.</td></tr>
+<tr><td><code>contexa.security.zerotrust.max-block-mfa-attempts</code></td><td><code>2</code></td><td>Attempt limit of the unblock MFA. It applies to the start API and the access control filter.</td><td>To adjust the limit. The handler that counts failures uses the constant 2.</td></tr>
+<tr><td><code>contexa.security.zerotrust.challenge.lock-wait-time</code></td><td><code>0</code></td><td>Time to wait for the lock at the start of a step-up MFA. With <code>0</code>, the response is 503 without a wait.</td><td>Increase it to reduce 503 responses to simultaneous requests.</td></tr>
+<tr><td><code>contexa.security.zerotrust.challenge.lock-lease-time</code></td><td><code>30s</code></td><td>Time for which the lock at the start of a step-up MFA is held.</td><td>To adjust how long the lock is held.</td></tr>
+<tr><td><code>contexa.security.zerotrust.challenge.busy-retry-after-seconds</code></td><td><code>3</code></td><td><code>Retry-After</code> value (seconds) of the 503 response when the start lock is not obtained.</td><td>To adjust the retry interval of clients.</td></tr>
+<tr><td><code>contexa.bridge.step-up.reauthentication-url</code></td><td>none</td><td>Address to which the step-up page under <code>SANDBOX</code> sends the user for the application's own re-authentication.</td><td>To perform the step-up with the application's MFA or identity provider (<a href="../common/bridge.html#settings">Connecting an Existing Login</a>).</td></tr>
+<tr><td><code>contexa.identity.security-core.enabled</code></td><td><code>true</code></td><td>Whether the auto-configuration that creates the request-time filters is enabled. With <code>false</code>, a required bean is missing and the startup fails.</td><td>Only when the application declares the beans itself.</td></tr>
+</tbody>
+</table>
+<p>Other settings for the operating mode and decisions are in <a href="../../install/configuration/security.html">Operating Mode and Decision Tuning</a>. How to keep an existing login is in <a href="../common/bridge.html">Connecting an Existing Login</a>.</p>
+<details class="more" id="components"><summary>Components and how to replace them<small>Role of each class, <code>@ConditionalOnMissingBean</code></small></summary><div>
+<p>If the application registers a bean of the same type, it is used instead of the default filter or configurer bean (<code>@ConditionalOnMissingBean</code>).</p>
+<table>
+<thead><tr><th>Component</th><th>Role</th></tr></thead>
+<tbody>
+<tr><td><code>ZeroTrustActionRepository</code></td><td>The decision store. It reads decisions with <code>getCurrentAction(user, context hash)</code>. Decisions are kept in memory or Redis, depending on <code>contexa.infrastructure.mode</code>.</td></tr>
+<tr><td><code>AISessionSecurityContextRepository</code></td><td>Applies the decision and handles invalidated sessions when the session sign-in is read. Tracks sessions when the sign-in is saved.</td></tr>
+<tr><td><code>AIOAuth2ZeroTrustFilter</code></td><td>Applies the decision to JWT requests.</td></tr>
+<tr><td><code>ZeroTrustChallengeFilter</code>, <code>ChallengeMfaInitializer</code></td><td>For a CHALLENGE, start an MFA or continue the MFA in progress. Under <code>SANDBOX</code>, they send the user to the step-up page.</td></tr>
+<tr><td><code>ZeroTrustAccessControlFilter</code></td><td>Stops requests under BLOCK and ESCALATE, watches responses under PENDING_ANALYSIS, and changes ESCALATE into BLOCK.</td></tr>
+<tr><td><code>MfaPendingAccessControlFilter</code></td><td>Restricts sessions that have not completed MFA.</td></tr>
+<tr><td><code>SandboxStepUpController</code>, <code>SandboxStepUpService</code></td><td>Provide the step-up page and verification methods under <code>SANDBOX</code>, and record the result as a decision. They work regardless of authentication ownership.</td></tr>
+<tr><td><code>SandboxUserPathGuard</code></td><td>Under <code>SANDBOX</code>, limits access to CONTEXA's user pages to signed-in users. It works regardless of authentication ownership.</td></tr>
+<tr><td><code>MfaSessionRepository</code></td><td>Stores MFA sessions.</td></tr>
+<tr><td><code>MfaFlowUrlRegistry</code>, <code>AuthUrlProvider</code></td><td>Manage the MFA addresses, and compute the skipped addresses and the addresses of the MFA pages.</td></tr>
+</tbody>
+</table>
+</div></details>
 
-          <h2 id="escalate">When held for review becomes a block</h2>
-          <p>Held for review (ESCALATE) stops a request until an administrator reviews it and approves. If the review stays open too long, the access control filter raises the decision to BLOCK. The steps are:</p>
-          <ol>
-            <li>The first time ESCALATE stops a request, the access control filter sets a retry mark (5 minutes) once.</li>
-            <li>The decision's lifetime (300 seconds) and the retry mark both pass.</li>
-            <li>On the <strong>next request</strong> after that, the filter stores BLOCK, leaves the block mark and answers with a block.</li>
-          </ol>
-          <p>For a person the filter records the block. For an agent it stops that agent. MFA success does not release ESCALATE. As explained above, ESCALATE is not stored with the default settings, so this promotion does not happen there either.</p>
-
-          <h2 id="excluded">Addresses the filters skip</h2>
-          <p>The filters apply no decision to requests for the addresses below. If they stopped these too, a blocked user, or one under a step-up, could not open the notice and verification pages.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Filter</th><th>Addresses skipped (starting with)</th></tr></thead>
-            <tbody>
-              <tr><td>Access control</td><td><code>/logout</code>, <code>/contexa/zero-trust</code>, <code>/contexa/step-up</code>, <code>/contexa/api/aiam/zero-trust</code>, <code>/contexa/api/aiam/sse/zero-trust</code>, <code>/contexa/admin/api/aiam/zero-trust</code>, <code>/contexa/admin/api/aiam/sse/zero-trust</code>, <code>/.well-known/</code> (see the note below). Under <code>FULL</code>, for a user waiting on the release MFA, MFA addresses also pass</td></tr>
-              <tr><td>Challenge</td><td><code>/logout</code>, <code>/contexa/admin/api/mfa/</code>, <code>/contexa/zero-trust</code>, <code>/contexa/step-up</code>, <code>/contexa/api/agent-confirmations</code>, <code>/.well-known/</code> (see the note below). Under <code>FULL</code> the addresses registered by every MFA flow are skipped too (the default addresses are under <code>/mfa/challenge/</code>, <code>/api/mfa/</code>, <code>/webauthn/</code> and <code>/login/webauthn</code>)</td></tr>
-            </tbody>
-          </table></div>
-          <p>Under <code>/.well-known/</code> the filters skip only the documents CONTEXA publishes or a browser reads for sign-in: <code>authzen-configuration</code>, <code>oauth-authorization-server</code>, <code>oauth-protected-resource</code>, <code>openid-configuration</code> and <code>webauthn</code>. The rest of that folder belongs to your application, and decisions apply there. Both filters also skip the scripts, styles and images of CONTEXA's screens (<code>/contexa/js/</code>, <code>/contexa/css/</code>, <code>/contexa/img/</code>). Under <code>SANDBOX</code> your application's login and MFA addresses are not CONTEXA's, so they are not skipped, and decisions apply to them as to any other address of your application.</p>
-
-          <h2 id="agents">Agent requests</h2>
-          <p>An AI agent's request cannot answer a person's MFA. So when a CHALLENGE applies to an agent request, the challenge filter sends it to the <strong>agent request gate</strong> instead of MFA. The gate asks the person accountable for the agent (the person who delegated to it, or the sponsor of an agent that works without a delegation) to confirm the request, and it holds the request until that person approves. The agent gets 403 <code>AGENT_CONFIRMATION_REQUIRED</code> and sends the same request again once the accountable person has approved. A request is an agent request when the authentication bridge put a delegation stamp naming an agent on it. Responses and handling in detail are in <a href="../agent/controls.html">Stop, Confirm, Limit</a>.</p>
-          <p>The gate checks a request in this order.</p>
-          <ol>
-            <li>Call limit: when the agent passes its allowed number of calls, the request is refused and the answer says how long to wait.</li>
-            <li>Ended delegation: a revoked delegation is refused. A delegation that has expired or not started yet requires the accountable person's confirmation.</li>
-            <li>The accountable person's confirmation for a CHALLENGE: when the decision is CHALLENGE, the request waits until that person approves it.</li>
-            <li>Narrowed scope: when a decision has narrowed the agent's scope, a request outside it is refused unless the accountable person confirmed that very request.</li>
-          </ol>
-          <ul>
-            <li>Without the gate (no agent confirmation service bean), a CHALLENGE is answered with 403 <code>AGENT_CONFIRMATION_REQUIRED</code>. There is then no procedure that asks the accountable person.</li>
-            <li>The decision of an agent working for a person is read separately, under the key <code>&lt;user&gt;::agent::&lt;agent&gt;</code>. The agent also receives the delegating person's BLOCK, so when the delegator is blocked the agent stops too.</li>
-            <li>An agent's own BLOCK is answered with 403 <code>AGENT_BLOCKED</code>. The delegating person's account is not blocked; only that agent is stopped.</li>
-            <li>The gate runs in both security modes. Under <code>SANDBOX</code> the challenge filter runs after the authentication bridge (<a href="#position-host">Filter position when the application handles login</a>), so the gate can see the delegation stamp. The URL policies in CONTEXA's filter slot also run after the bridge and see the delegation stamp. The URL authorization step inside the application's chain runs before the bridge, so it has no delegation stamp yet.</li>
-          </ul>
-
-          <h2 id="components">Components involved</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Component</th><th>What it does</th></tr></thead>
-            <tbody>
-              <tr><td><code>ZeroTrustActionRepository</code></td><td>The decision store. Reads decisions with <code>getCurrentAction(user, context hash)</code>. Keeps them in memory or Redis (<code>contexa.infrastructure.mode</code>)</td></tr>
-              <tr><td><code>AISessionSecurityContextRepository</code></td><td>Applies the decision and handles invalidated sessions when a session login is read. Tracks sessions when the login is saved</td></tr>
-              <tr><td><code>AIOAuth2ZeroTrustFilter</code></td><td>Applies the decision to JWT requests</td></tr>
-              <tr><td><code>ZeroTrustChallengeFilter</code> · <code>ChallengeMfaInitializer</code></td><td>For a CHALLENGE, starts MFA or continues the MFA in progress (under <code>SANDBOX</code>, sends the user to CONTEXA's step-up)</td></tr>
-              <tr><td><code>ZeroTrustAccessControlFilter</code></td><td>Stops BLOCK and ESCALATE, watches PENDING_ANALYSIS responses, and raises ESCALATE to BLOCK</td></tr>
-              <tr><td><code>MfaPendingAccessControlFilter</code></td><td>Restricts sessions that have not finished MFA</td></tr>
-              <tr><td><code>SandboxStepUpController</code> · <code>SandboxStepUpService</code></td><td>The step-up under <code>SANDBOX</code> (whatever the ownership): the pages under <code>/contexa/step-up</code>, its verification methods, and recording the result as a decision</td></tr>
-              <tr><td><code>SandboxUserPathGuard</code></td><td>Under <code>SANDBOX</code> (whatever the ownership), lets only a signed-in user reach CONTEXA's user pages</td></tr>
-              <tr><td><code>MfaSessionRepository</code></td><td>Keeps MFA sessions</td></tr>
-              <tr><td><code>MfaFlowUrlRegistry</code> · <code>AuthUrlProvider</code></td><td>Manage the MFA addresses (computing the skipped addresses and the MFA page addresses)</td></tr>
-            </tbody>
-          </table></div>
-          <p>When your application registers a bean of the same type, it replaces the filter and configurer beans (<code>@ConditionalOnMissingBean</code>). The auto-configuration that creates these filters is turned off as a whole with <code>contexa.identity.security-core.enabled: false</code>.</p>
-
-          <h2 id="settings">Settings</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Setting</th><th>Default</th><th>Meaning · when to change</th></tr></thead>
-            <tbody>
-              <tr><td><code>contexa.security.zerotrust.enabled</code></td><td><code>true</code></td><td>With <code>false</code> the filters stop no request, and the authority adjustment when the login is read and the session tracking stop as well</td></tr>
-              <tr><td><code>contexa.security.zerotrust.mode</code></td><td><code>ENFORCE</code></td><td>The operating mode. Only <code>ENFORCE</code> lets the filters stop requests. <code>SHADOW</code> makes decisions but does not apply them to requests</td></tr>
-              <tr><td><code>contexa.security.zerotrust.allow-validity</code></td><td><code>15m</code></td><td>How long one ALLOW holds for requests from the same session, IP and browser. The recommended production range is 10 to 20 minutes</td></tr>
-              <tr><td><code>contexa.security.zerotrust.monitoring-headers</code></td><td><code>true</code></td><td>Whether responses carry the <code>X-Contexa-Monitored</code> and <code>X-Contexa-Blocked-Redirect</code> headers. Turn off when responses must carry no sign of CONTEXA</td></tr>
-              <tr><td><code>contexa.security.tiered.layer2.allow-escalate-final-action</code></td><td><code>false</code></td><td>Set to <code>true</code> so that ESCALATE is stored as a final decision and the held-for-review behavior on this page occurs</td></tr>
-              <tr><td><code>contexa.security.zerotrust.max-block-mfa-attempts</code></td><td><code>2</code></td><td>Attempt limit of the block release MFA (start API, access control filter). The handler counting failures uses a constant 2</td></tr>
-              <tr><td><code>contexa.security.zerotrust.challenge.lock-wait-time</code></td><td><code>0</code></td><td>How long to wait for the challenge MFA start lock (0 answers 503 at once)</td></tr>
-              <tr><td><code>contexa.security.zerotrust.challenge.lock-lease-time</code></td><td><code>30s</code></td><td>Lease time of that lock</td></tr>
-              <tr><td><code>contexa.security.zerotrust.challenge.busy-retry-after-seconds</code></td><td><code>3</code></td><td><code>Retry-After</code> of the 503 when the lock is not obtained</td></tr>
-              <tr><td><code>contexa.bridge.step-up.reauthentication-url</code></td><td>none</td><td>Under <code>SANDBOX</code>, where the step-up sends the user for the application's own re-authentication (<a href="../common/bridge.html#settings">Connecting Your Existing Login</a>)</td></tr>
-              <tr><td><code>contexa.identity.security-core.enabled</code></td><td><code>true</code></td><td>Off turns off these filters' auto-configuration</td></tr>
-            </tbody>
-          </table></div>
-          <p>Operating mode and decision settings are in <a href="../../install/configuration/security.html">Security settings</a>.</p>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="../architecture/company-records.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">Company Records: Telling Decisions What the Company Knows</span>
-            </a>
-            <a href="../architecture/prompt-engineering.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">The Decision Prompt</span>
-            </a>
-          </div>
+<h2 id="summary">Summary</h2>
+<ul>
+<li>The request-time filters stop requests only in enforce mode (<code>ENFORCE</code>), and the responses are the same in both security modes.</li>
+<li>Under <code>SANDBOX</code>, decisions apply after the application has identified the user. The step-up is performed on <code>/contexa/step-up</code> and does not change the existing login.</li>
+<li>A step-up is released only for the session that passed it. A block or a hold is released only when an administrator approves.</li>
+</ul>

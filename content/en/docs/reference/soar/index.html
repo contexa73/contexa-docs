@@ -1,63 +1,89 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">SOAR Extension Points</span>
-          </nav>
+<h1>SOAR Extension Points: What the OSS Edition Provides and What You Implement</h1>
+<p class="lead">The OSS edition provides interfaces, data types and hooks for SOAR (security orchestration, automation and response). You implement response execution and human approval yourself, or add them with the enterprise SOAR module.</p>
+<div class="learn"><b>What this page covers</b><ul><li>What the OSS edition provides and what you implement</li><li>Where and when the OSS code calls each hook</li><li>How to implement a response, and the data types</li></ul></div>
+<div class="note warn"><b>SOAR execution and approval in the OSS edition</b><p>The OSS edition has no implementation of SOAR execution or approval. With the OSS modules alone, no automated response such as running a tool happens, and no flow waits for human approval and then resumes a response.</p></div>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-primary">contexa-core</span>
-              <span class="badge badge-primary">contexa-common</span>
-              <span class="badge badge-secondary">Extension point · Enterprise</span>
-            </div>
-            <h1>SOAR Extension Points: What the OSS Has and What You Build</h1>
-            <p class="lead">The interfaces, data types and hooks the OSS contains for SOAR (security orchestration, automation and response). Learn what is already there, what you build yourself or fill with the enterprise module, and where the OSS calls these hooks.</p>
-          </div>
+<h2 id="boundary">What the OSS edition provides</h2>
+<p>The OSS edition provides interfaces, an annotation, data types and empty database tables. You can implement them and connect your own code.</p>
+<figure class="dia">
+<figcaption><strong>The OSS SOAR boundary</strong>The types in the middle column are in the code, but the OSS edition has no code that implements them or calls them through to the end.</figcaption>
+<div class="compare">
+<div><b>What works in the OSS edition</b><ul><li>When a blocked user fails the unblock MFA, a <code>SecurityActionEvent</code> (<code>SOAR_AUTO_RESPONSE</code>) is published as a Spring event. The OSS edition has no receiver.</li><li>An administrator approves an unblock. This function is separate from SOAR (<a href="approval.html#oss-approval">SOAR Approval Integration</a>).</li></ul></div>
+<div><b>Types and tables the OSS edition provides</b><ul><li>Interfaces: <code>SoarLab</code>, <code>ApprovalService</code>, <code>SoarApprovalNotifier</code>, tool policy and metrics interfaces</li><li>Annotation: <code>@SoarTool</code></li><li>Data types: <code>SoarContext</code>, <code>SoarRequest</code>, <code>SoarResponse</code>, <code>ApprovalRequest</code> and others</li><li>7 database tables (no code writes them)</li></ul></div>
+<div class="host"><b>Your implementation or the enterprise module</b><ul><li>Choosing and running response tools</li><li>Requesting human approval, waiting for it and resuming</li><li>Notifying approvers (mail, messenger)</li><li>Storing approval and incident records</li></ul></div>
+</div>
+</figure>
+<h3 id="enterprise">Activation conditions of enterprise SOAR</h3>
+<p>The capability check classifies SOAR as an enterprise capability (<code>ENTERPRISE_SOAR</code>). It reports SOAR as active when both conditions are met.</p>
+<ul>
+<li><code>contexa.enterprise.enabled=true</code> is set.</li>
+<li>The enterprise SOAR module is on the runtime class path and registers the SOAR context bean (<code>contexaSoarContextRetriever</code>).</li>
+</ul>
+<p>Otherwise the diagnostics print <code>Enable enterprise mode and include the enterprise SOAR module on the runtime classpath.</code> This documentation does not cover how the enterprise module works.</p>
 
-          <div class="callout callout-warning">
-            <strong>The OSS has no SOAR execution or approval implementation.</strong> With the OSS modules alone, no automated response such as running a tool happens, and no flow pauses a response for human approval and resumes it. These features need the enterprise SOAR module. CONTEXA's startup diagnostics also treat them as an enterprise capability (<code>ENTERPRISE_SOAR</code>) and advise to "enable enterprise mode and include the enterprise SOAR module on the runtime classpath". What the OSS provides are interfaces, an annotation and data types (and empty database tables), which you can also implement and plug in yourself.
-          </div>
+<h2 id="hooks">Where the hooks are called</h2>
+<p>The OSS code has six SOAR hooks in total. With the OSS modules alone, only <code>SecurityActionEvent</code> is actually published.</p>
+<table>
+<thead><tr><th>Hook</th><th>Where and when it is called</th><th>Result with the OSS modules alone</th></tr></thead>
+<tbody>
+<tr><td><code>SecurityActionEvent</code> receiver</td><td>The event is published when a blocked user fails the unblock MFA.</td><td>The event is published. Your application implements the receiver (<a href="#build">example</a>).</td></tr>
+<tr><td><code>ApprovalService</code> bean</td><td>When the Layer 2 decision carries the "approval required" flag and the bean exists, a <code>SOAR_CRITICAL_RESPONSE</code> approval is requested.</td><td>The call is never reached (<a href="approval.html#called-from">SOAR Approval Integration</a>).</td></tr>
+<tr><td><code>SoarApprovalNotifier</code> bean</td><td>When the Redis configuration of distributed mode is active, messages on the Redis channel <code>soar:approval:requests</code> go to this bean.</td><td>No OSS code sends messages to this channel (<a href="approval.html#notifier">notification integration</a>).</td></tr>
+<tr><td><code>PipelineStep</code> bean (named <code>contexaPipelineSoarToolExecutionStep</code>)</td><td>In the general AI pipeline, when the request context is a <code>SoarContext</code>, this step runs instead of the LLM execution step.</td><td>The step does not run. The OSS edition has neither this bean nor a <code>SoarLab</code> implementation.</td></tr>
+<tr><td><code>RiskAssessment</code> bean (evaluates the tool approval level)</td><td>It is registered as a bean.</td><td>No code injects it (<a href="soar-tool.html#approval">tool approval levels</a>).</td></tr>
+<tr><td>Layer 2 playbook record</td><td>It runs with <code>contexa.security.tiered.layer2.enable-soar=true</code> when the Layer 2 decision is a block (<code>BLOCK</code>).</td><td>Nothing is recorded, because the playbook value (<code>soarPlaybook</code>) is always empty.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Detailed conditions per hook<small>Why the approval call is not reached, what the playbook records, the Redis channel name</small></summary><div>
+<ul>
+<li><strong>Approval request:</strong> only the fallback decision that Layer 2 makes after a technical failure carries the "approval required" flag. That decision returns before the approval call, so the call is never reached. Even when called, the result is not awaited.</li>
+<li><strong>Playbook record:</strong> no code sets the <code>soarPlaybook</code> value of a decision. Even with a value, only a list of <code>BLOCK_IP</code>, <code>INVESTIGATE_IOC</code> and <code>NOTIFY_SOC</code> descriptions is written to the data store. Nothing is actually blocked or notified.</li>
+<li><strong>Redis channel:</strong> when the application has a name, the channel name starts with <code>ctxa:&lt;application name&gt;:</code>.</li>
+</ul>
+</div></details>
 
-          <h2 id="boundary">What is there and what is not</h2>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>The OSS SOAR boundary</strong>The types in the middle column are in the code, but the OSS has no code that implements them or calls them through to the end.</figcaption>
-            <div class="dg-compare">
-              <div class="dg-side"><p class="dg-side-title">What actually happens in the OSS</p><ul><li>When a blocked user fails the unblock MFA, a <code>SecurityActionEvent</code> (<code>SOAR_AUTO_RESPONSE</code>) is published as a Spring event. The OSS has no receiver</li><li>An administrator's unblock approval (separate from SOAR, <a href="approval.html#oss-approval">approval page</a>)</li></ul></div>
-              <div class="dg-side"><p class="dg-side-title">The frame the OSS provides</p><ul><li>Interfaces: <code>SoarLab</code>, <code>ApprovalService</code>, <code>SoarApprovalNotifier</code>, tool policy and metrics interfaces</li><li>Annotation: <code>@SoarTool</code></li><li>Data types: <code>SoarContext</code>, <code>SoarRequest</code>, <code>SoarResponse</code>, <code>ApprovalRequest</code>, ...</li><li>7 database tables (no code writes them)</li></ul></div>
-              <div class="dg-side dg-host"><p class="dg-side-title">You build it, or the enterprise module</p><ul><li>Choosing and running response tools</li><li>Requesting, waiting for and resuming on human approval</li><li>Notifying approvers (mail, messenger)</li><li>Storing approval and incident records</li></ul></div>
-            </div>
-          </figure>
-          <p>The startup diagnostics count enterprise SOAR as on when <code>contexa.enterprise.enabled=true</code> and the enterprise module has registered the SOAR context bean (<code>soarContextRetriever</code>). How the enterprise module works is outside this documentation.</p>
+<h2 id="build">Implementing your own response</h2>
+<p>Implement only the functions you need. One event receiver is enough for an automated response to blocked users.</p>
+<table>
+<thead><tr><th>Function</th><th>What to implement</th><th>Related document</th></tr></thead>
+<tbody>
+<tr><td>Automated response for blocked users</td><td>Receive the <code>SecurityActionEvent</code> that the OSS edition publishes and run the response of your application.</td><td>Example below</td></tr>
+<tr><td>Human approval</td><td>Implement <code>ApprovalService</code>.</td><td><a href="approval.html">SOAR Approval Integration</a></td></tr>
+<tr><td>Tool approval levels</td><td>Put <code>@SoarTool</code> on your tools and evaluate their level with <code>RiskAssessment</code>.</td><td><a href="soar-tool.html">@SoarTool and Tool Approval Levels</a></td></tr>
+<tr><td>Response execution</td><td>Implement <code>SoarLab</code>. To run tools in the general AI pipeline, declare a <code>PipelineStep</code> bean named <code>contexaPipelineSoarToolExecutionStep</code>.</td><td><a href="../core/pipeline.html">Pipeline</a></td></tr>
+</tbody>
+</table>
+<pre data-title="SecurityActionListener.java"><code class="language-java">import io.contexa.contexacommon.soar.event.SecurityActionEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Component;
 
-          <h2 id="hooks">Where the hooks are called</h2>
-          <p>These are all the places where OSS code calls a SOAR hook. The "In the OSS today" column is what actually happens with the OSS modules alone.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Hook</th><th>Where and when the OSS calls it</th><th>In the OSS today</th></tr></thead>
-            <tbody>
-              <tr><td>Layer 2 playbook record</td><td>With <code>contexa.security.tiered.layer2.enable-soar=true</code>, when the Layer 2 decision is BLOCK</td><td>No code fills the decision's playbook value (<code>soarPlaybook</code>), so it returns at once. Even with a value, all it does is leave a list of <code>BLOCK_IP</code>, <code>INVESTIGATE_IOC</code> and <code>NOTIFY_SOC</code> descriptions in the data store; nothing is actually blocked or notified.</td></tr>
-              <tr><td><code>ApprovalService</code> bean</td><td>If the Layer 2 decision carries the "approval required" flag and the bean exists, it requests a <code>SOAR_CRITICAL_RESPONSE</code> approval</td><td>The flag is set only on Layer 2's technical-failure fallback decision, which returns before this call, so it is never reached. Even when it requests, it does not wait for the result (<a href="approval.html#called-from">details</a>).</td></tr>
-              <tr><td>A <code>PipelineStep</code> bean named <code>contexaPipelineSoarToolExecutionStep</code></td><td>In the general AI pipeline, when the request context is a <code>SoarContext</code>, this step runs instead of the LLM execution step</td><td>The OSS has neither this bean nor a <code>SoarLab</code> implementation, so it does not happen.</td></tr>
-              <tr><td><code>SoarApprovalNotifier</code> bean</td><td>When the distributed-mode Redis configuration is on, messages on the Redis channel <code>soar:approval:requests</code> go to this bean</td><td>No OSS code sends to this channel (<a href="approval.html#notifier">details</a>).</td></tr>
-              <tr><td><code>SecurityActionEvent</code> receiver</td><td>Published when a blocked user fails the unblock MFA</td><td>It is published. The receiver is yours to write (<a href="#build">example below</a>).</td></tr>
-              <tr><td><code>RiskAssessment</code> bean (tool approval level)</td><td>Registered as a bean</td><td>Nothing injects it (<a href="soar-tool.html#approval">@SoarTool and Tool Approval Levels</a>).</td></tr>
-            </tbody>
-          </table></div>
+@Component
+public class SecurityActionListener {
 
-          <h2 id="types">Data types</h2>
-          <h3 id="types-request">Request and context</h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Type</th><th>What it holds</th><th>Good to know</th></tr></thead>
-            <tbody>
-              <tr><td><code>SoarLab</code><br>(<code>io.contexa.contexacore.soar</code>)</td><td>One interface: <code>Mono&lt;?&gt; processAsync(SoarRequest request)</code>. Analysis, tool choice, approval and execution are up to the implementer.</td><td>Extends no other interface (separate from the general AI Lab interface). No OSS implementation.</td></tr>
-              <tr><td><code>SoarRequest</code></td><td>Extends <code>AIRequest&lt;SoarContext&gt;</code>. <code>incidentId</code>, <code>threatType</code>, <code>description</code>, <code>initialQuery</code>, <code>approvalId</code>, <code>metadata</code></td><td><code>getIncidentId()</code> reads <code>"incidentId"</code> from <code>metadata</code>, not the <code>incidentId</code> field, and returns <code>soar-inc-&lt;current millis&gt;</code> when it is absent. Creating one without <code>templateType</code> or <code>diagnosisType</code> throws.</td></tr>
-              <tr><td><code>SoarContext</code></td><td>Extends <code>DomainContext</code>. Incident (<code>incidentId</code>, <code>threatType</code>, <code>severity</code>, <code>description</code>, <code>affectedAssets</code>, <code>currentStatus</code>, <code>organizationId</code>), progress (<code>sessionState</code>, <code>executionMode</code>, <code>threatLevel</code>, <code>riskScore</code>, <code>conversationHistory</code>), approval (<code>approvalRequests</code>, <code>approvedTools</code>, <code>humanApprovalNeeded</code>)</td><td>A value holder that changes no state by itself. <code>riskScore</code> is a <code>Double</code> (may be empty), <code>executionMode</code> defaults to <code>AUTO</code>, and nothing reads <code>emergencyMode</code>.</td></tr>
-              <tr><td><code>SoarResponse</code></td><td>Extends <code>AIResponse</code>. Analysis result, session state, executed tools, recommendations, summary, incident ID, threat level</td><td>—</td></tr>
-            </tbody>
-          </table></div>
-          <p>The <code>SoarContext</code> methods only change values: <code>transitionTo(state)</code> sets <code>sessionState</code> (no checks), <code>approveTool(name)</code> adds the name to the approved tool set, and <code>addToolExecutionResult(name, result)</code> puts it into the context's extracted value map as <code>tool_result_&lt;name&gt;</code> (not an audit record). The <code>threatLevel</code> values are <code>CRITICAL</code>, <code>HIGH</code>, <code>MEDIUM</code>, <code>LOW</code>, <code>INFO</code>, <code>UNKNOWN</code>.</p>
-          <pre><code class="language-java">SoarContext context = new SoarContext();
+    @EventListener
+    public void onSecurityAction(SecurityActionEvent event) {
+        if (event.getActionType() == SecurityActionEvent.ActionType.SOAR_AUTO_RESPONSE) {
+            // Run the response of your application here (end sessions, notify the person in charge, ...).
+            // event.getUserId(), event.getSourceIp() and event.getMetadata() are available.
+        }
+    }
+}</code></pre>
+
+<h2 id="types">Data types</h2>
+<p>These types represent requests, context and incidents. They only hold values, and no OSS code runs a response from them.</p>
+<h3 id="types-request">Request and context</h3>
+<table>
+<thead><tr><th>Type</th><th>Content</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><code>SoarLab</code></td><td>An interface with one method, <code>Mono&lt;?&gt; processAsync(SoarRequest request)</code> (<code>io.contexa.contexacore.soar</code>). The implementation defines how to analyze, choose tools, approve and run them.</td><td>It extends no other interface and is separate from the general AI Lab interface. No OSS implementation exists.</td></tr>
+<tr><td><code>SoarRequest</code></td><td>A request that extends <code>AIRequest&lt;SoarContext&gt;</code>.</td><td>Creating one without <code>templateType</code> or <code>diagnosisType</code> throws an exception.</td></tr>
+<tr><td><code>SoarContext</code></td><td>A context that extends <code>DomainContext</code>. It holds the incident, the progress and the approval information.</td><td>It only holds values and does not change its state automatically.</td></tr>
+<tr><td><code>SoarResponse</code></td><td>A response that extends <code>AIResponse</code>. It holds the analysis result, session state, executed tools, recommendations, summary, incident ID and threat level.</td><td>The general AI pipeline returns the result of the SOAR tool execution step in this type.</td></tr>
+</tbody>
+</table>
+<div class="note"><b>Where the incident ID is read</b><p><code>getIncidentId()</code> reads <code>"incidentId"</code> from <code>metadata</code>, not the <code>incidentId</code> field. Without that value it returns <code>soar-inc-&lt;current millis&gt;</code>, so set both places.</p></div>
+<details class="more"><summary>Example: creating a SoarRequest<small>Code that sets the incident ID in the field and in metadata</small></summary><div>
+<pre data-title="Creating a SoarRequest"><code class="language-java">SoarContext context = new SoarContext();
 context.setIncidentId("INC-2024-001");
 context.setThreatLevel(SoarContext.ThreatLevel.HIGH);
 
@@ -70,67 +96,94 @@ SoarRequest request = SoarRequest.builder()
         .description("Unusual export from the finance report API")
         .metadata(new HashMap&lt;&gt;(Map.of("incidentId", "INC-2024-001")))   // where getIncidentId() reads
         .build();</code></pre>
+</div></details>
+<details class="more"><summary>Fields and methods of the request and the context<small>SoarRequest fields, SoarContext fields, methods that change values</small></summary><div>
+<table>
+<thead><tr><th>Group</th><th>Items</th></tr></thead>
+<tbody>
+<tr><td><code>SoarRequest</code> fields</td><td><code>incidentId</code>, <code>threatType</code>, <code>description</code>, <code>initialQuery</code>, <code>approvalId</code>, <code>metadata</code></td></tr>
+<tr><td>Incident fields of <code>SoarContext</code></td><td><code>incidentId</code>, <code>threatType</code>, <code>severity</code>, <code>description</code>, <code>affectedAssets</code>, <code>currentStatus</code>, <code>organizationId</code></td></tr>
+<tr><td>Progress fields of <code>SoarContext</code></td><td><code>sessionState</code>, <code>executionMode</code> (default <code>AUTO</code>), <code>threatLevel</code>, <code>riskScore</code> (<code>Double</code>, may be empty), <code>conversationHistory</code></td></tr>
+<tr><td>Approval fields of <code>SoarContext</code></td><td><code>approvalRequests</code>, <code>approvedTools</code>, <code>humanApprovalNeeded</code></td></tr>
+<tr><td><code>threatLevel</code> values</td><td><code>CRITICAL</code>, <code>HIGH</code>, <code>MEDIUM</code>, <code>LOW</code>, <code>INFO</code>, <code>UNKNOWN</code></td></tr>
+</tbody>
+</table>
+<p>The following methods only change values. No code reads the <code>emergencyMode</code> field.</p>
+<ul>
+<li><code>transitionTo(state)</code>: sets <code>sessionState</code> without any check.</li>
+<li><code>approveTool(name)</code>: adds the name to the set of approved tools.</li>
+<li><code>addToolExecutionResult(name, result)</code>: stores the result in the extracted value map of the context as <code>tool_result_&lt;name&gt;</code>. It is not an audit record.</li>
+</ul>
+</div></details>
+<h3 id="types-modes">Execution mode and session state</h3>
+<p>The two enums define only values and descriptions. No OSS code changes its processing by these values.</p>
+<details class="more"><summary>Values of the execution mode and the session state<small>3 SoarExecutionMode values, 13 SessionState values, SoarContextProviderImpl</small></summary><div>
+<table>
+<thead><tr><th><code>SoarExecutionMode</code></th><th>Code</th><th>Description in the enum</th></tr></thead>
+<tbody>
+<tr><td><code>SYNC</code></td><td><code>sync</code></td><td>Waits until the approval is complete</td></tr>
+<tr><td><code>ASYNC</code></td><td><code>async</code></td><td>Stores the request and processes it later</td></tr>
+<tr><td><code>AUTO</code></td><td><code>auto</code></td><td>Chooses by context</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong><code>SessionState</code> values:</strong> <code>NEW</code>, <code>INITIALIZED</code>, <code>ACTIVE</code>, <code>ANALYZING</code>, <code>INVESTIGATING</code>, <code>WAITING_APPROVAL</code>, <code>AWAITING_APPROVAL</code>, <code>CONFIRMED</code>, <code>APPROVED</code>, <code>EXECUTING</code>, <code>COMPLETED</code>, <code>FAILED</code>, <code>ERROR</code></li>
+<li><strong>Waiting for approval:</strong> there are two values, <code>WAITING_APPROVAL</code> and <code>AWAITING_APPROVAL</code>, and no code defines which one to use.</li>
+<li><strong>Setting the execution mode:</strong> the only OSS code that sets a mode is <code>SoarContextProviderImpl</code>, and no code uses this class. It sets <code>SYNC</code> for an emergency context, and <code>ASYNC</code> or the configured value otherwise.</li>
+</ul>
+</div></details>
+<h3 id="types-incident">Incidents and security action events</h3>
+<p>Two classes are named <code>SoarIncident</code>, and their status values differ. Check the package you import.</p>
+<table>
+<thead><tr><th>Type</th><th>Package or module</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td><code>SoarIncident</code> (domain)</td><td><code>io.contexa.contexacore.domain</code></td><td>Defines the status, severity and type of an incident as enums.</td></tr>
+<tr><td><code>SoarIncident</code> (JPA entity)</td><td><code>io.contexa.contexacore.domain.entity</code></td><td>The entity of the table <code>ctxa_soar_incidents</code>. <code>SoarIncidentStatus</code> defines its status.</td></tr>
+<tr><td><code>SecurityActionEvent</code></td><td><code>contexa-common</code></td><td>A security action event passed between modules. <code>ActionType</code> defines the action type.</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Enum values of incidents and events<small>IncidentStatus, IncidentSeverity, IncidentType, SoarIncidentStatus, ActionType</small></summary><div>
+<table>
+<thead><tr><th>Enum</th><th>Values</th></tr></thead>
+<tbody>
+<tr><td><code>IncidentStatus</code> (10)</td><td><code>NEW</code>, <code>INVESTIGATING</code>, <code>IN_PROGRESS</code>, <code>CONTAINED</code>, <code>MITIGATED</code>, <code>ERADICATED</code>, <code>RECOVERED</code>, <code>RESOLVED</code>, <code>CLOSED</code>, <code>FALSE_POSITIVE</code></td></tr>
+<tr><td><code>IncidentSeverity</code> (5)</td><td><code>CRITICAL</code>, <code>HIGH</code>, <code>MEDIUM</code>, <code>LOW</code>, <code>INFO</code></td></tr>
+<tr><td><code>IncidentType</code> (10)</td><td><code>MALWARE</code>, <code>RANSOMWARE</code>, <code>PHISHING</code>, <code>DATA_BREACH</code>, <code>UNAUTHORIZED_ACCESS</code>, <code>DOS_ATTACK</code>, <code>INSIDER_THREAT</code>, <code>VULNERABILITY</code>, <code>COMPLIANCE_VIOLATION</code>, <code>OTHER</code></td></tr>
+<tr><td><code>SoarIncidentStatus</code> (JPA entity, 11)</td><td><code>NEW</code>, <code>TRIAGE</code>, <code>INVESTIGATION</code>, <code>PLANNING</code>, <code>PENDING_APPROVAL</code>, <code>EXECUTION</code>, <code>REPORTING</code>, <code>COMPLETED</code>, <code>AUTO_CLOSED</code>, <code>FAILED</code>, <code>CLOSED_BY_ADMIN</code></td></tr>
+<tr><td><code>ActionType</code> (6)</td><td><code>IP_BLOCK</code>, <code>IP_UNBLOCK</code>, <code>SESSION_TERMINATE</code>, <code>SESSION_TERMINATE_ALL</code>, <code>THREAT_INTEL_ALERT</code>, <code>SOAR_AUTO_RESPONSE</code></td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="tables">Database tables</h3>
+<p>The OSS schema creates 7 SOAR tables and includes entities and repositories. No OSS code writes or reads these tables.</p>
+<details class="more"><summary>Table names<small>1 incident table, 6 approval tables</small></summary><div>
+<ul>
+<li><strong>Incidents:</strong> <code>ctxa_soar_incidents</code></li>
+<li><strong>Approvals:</strong> <code>ctxa_soar_approval_policies</code>, <code>ctxa_soar_approval_requests</code>, <code>ctxa_soar_approval_steps</code>, <code>ctxa_soar_approval_assignments</code>, <code>ctxa_soar_approval_votes</code>, <code>ctxa_approval_notifications</code></li>
+</ul>
+</div></details>
 
-          <h3 id="types-modes">Execution mode and session state</h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Enum</th><th>Values</th><th>Good to know</th></tr></thead>
-            <tbody>
-              <tr><td><code>SoarExecutionMode</code></td><td><code>SYNC</code> (code <code>sync</code>, waits for approval), <code>ASYNC</code> (<code>async</code>, stored and handled later), <code>AUTO</code> (<code>auto</code>, chosen by context)</td><td>These are only the enum's descriptions; no implementation behaves this way. The only OSS code that sets a mode is <code>SoarContextProviderImpl</code>, which nothing uses: <code>SYNC</code> for an emergency context, otherwise <code>ASYNC</code> or the setting.</td></tr>
-              <tr><td><code>SessionState</code></td><td><code>NEW</code>, <code>INITIALIZED</code>, <code>ACTIVE</code>, <code>ANALYZING</code>, <code>INVESTIGATING</code>, <code>WAITING_APPROVAL</code>, <code>AWAITING_APPROVAL</code>, <code>CONFIRMED</code>, <code>APPROVED</code>, <code>EXECUTING</code>, <code>COMPLETED</code>, <code>FAILED</code>, <code>ERROR</code></td><td>There are two waiting-for-approval values (<code>WAITING_APPROVAL</code>, <code>AWAITING_APPROVAL</code>), and no code decides which to use.</td></tr>
-            </tbody>
-          </table></div>
+<h2 id="settings">Key settings</h2>
+<p>With the OSS modules alone, you do not need to change these settings. Changing them has no effect on the OSS edition.</p>
+<table>
+<thead><tr><th>Setting</th><th>Default</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>contexa.security.tiered.layer2.enable-soar</code></td><td><code>false</code></td><td>Whether Layer 2 records the playbook of a block decision. Even with <code>true</code>, it has no effect, because the playbook value is always empty.</td></tr>
+<tr><td><code>contexa.security.plane.agent.execution-mode</code></td><td><code>ASYNC</code></td><td>The execution mode set on the SOAR context. Only <code>SoarContextProviderImpl</code>, which no code uses, reads this value.</td></tr>
+</tbody>
+</table>
+<p>For the other settings with <code>soar</code> in their names (advisor, router threshold, Kafka topic name, cache domain), no code reads them or no call uses the value.</p>
 
-          <h3 id="types-incident">Incidents and security action events</h3>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Type</th><th>Values and content</th></tr></thead>
-            <tbody>
-              <tr><td><code>SoarIncident</code> (domain, <code>io.contexa.contexacore.domain</code>)</td><td><code>IncidentStatus</code> (10): <code>NEW</code>, <code>INVESTIGATING</code>, <code>IN_PROGRESS</code>, <code>CONTAINED</code>, <code>MITIGATED</code>, <code>ERADICATED</code>, <code>RECOVERED</code>, <code>RESOLVED</code>, <code>CLOSED</code>, <code>FALSE_POSITIVE</code><br><code>IncidentSeverity</code> (5): <code>CRITICAL</code>, <code>HIGH</code>, <code>MEDIUM</code>, <code>LOW</code>, <code>INFO</code><br><code>IncidentType</code> (10): <code>MALWARE</code>, <code>RANSOMWARE</code>, <code>PHISHING</code>, <code>DATA_BREACH</code>, <code>UNAUTHORIZED_ACCESS</code>, <code>DOS_ATTACK</code>, <code>INSIDER_THREAT</code>, <code>VULNERABILITY</code>, <code>COMPLIANCE_VIOLATION</code>, <code>OTHER</code></td></tr>
-              <tr><td><code>SoarIncident</code> (JPA entity, <code>io.contexa.contexacore.domain.entity</code>)</td><td>Same name, different class. Table <code>ctxa_soar_incidents</code>, status enum <code>SoarIncidentStatus</code> (11: <code>NEW</code>, <code>TRIAGE</code>, <code>INVESTIGATION</code>, <code>PLANNING</code>, <code>PENDING_APPROVAL</code>, <code>EXECUTION</code>, <code>REPORTING</code>, <code>COMPLETED</code>, <code>AUTO_CLOSED</code>, <code>FAILED</code>, <code>CLOSED_BY_ADMIN</code>)</td></tr>
-              <tr><td><code>SecurityActionEvent</code> (<code>contexa-common</code>)</td><td>A security action event passed between modules. <code>ActionType</code>: <code>IP_BLOCK</code>, <code>IP_UNBLOCK</code>, <code>SESSION_TERMINATE</code>, <code>SESSION_TERMINATE_ALL</code>, <code>THREAT_INTEL_ALERT</code>, <code>SOAR_AUTO_RESPONSE</code></td></tr>
-            </tbody>
-          </table></div>
-          <p>The OSS schema creates 7 SOAR tables (<code>ctxa_soar_incidents</code>, <code>ctxa_soar_approval_policies</code>, <code>ctxa_soar_approval_requests</code>, <code>ctxa_soar_approval_steps</code>, <code>ctxa_soar_approval_assignments</code>, <code>ctxa_soar_approval_votes</code>, <code>ctxa_approval_notifications</code>), and entities and repositories exist, but no OSS code writes or reads these tables.</p>
+<h2 id="summary">Summary</h2>
+<ul>
+<li>The OSS edition provides SOAR types and hooks, without an implementation of response execution or human approval.</li>
+<li>The OSS edition publishes a <code>SecurityActionEvent</code> when the unblock MFA fails. Implement a receiver to add an automated response.</li>
+<li>Implement approval with <code>ApprovalService</code>, tool levels with <code>@SoarTool</code> and <code>RiskAssessment</code>, and response execution with <code>SoarLab</code>.</li>
+</ul>
 
-          <h2 id="settings">Settings</h2>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Setting</th><th>Default</th><th>Effect in the OSS</th><th>When to change it</th></tr></thead>
-            <tbody>
-              <tr><td><code>contexa.security.tiered.layer2.enable-soar</code></td><td><code>false</code></td><td>No effect when on. Layer 2 tries to record a playbook, but the playbook value is always empty.</td><td>No need with the OSS modules alone.</td></tr>
-              <tr><td><code>contexa.security.plane.agent.execution-mode</code></td><td><code>ASYNC</code></td><td>Read only by <code>SoarContextProviderImpl</code>, which nothing uses.</td><td>No need with the OSS modules alone.</td></tr>
-            </tbody>
-          </table></div>
-          <p>Other settings with <code>soar</code> in their names (advisor, router threshold, Kafka topic name, cache domain) are either read by no code or used by no call, so changing them does not change how the OSS behaves.</p>
-
-          <h2 id="build">If you build it yourself</h2>
-          <ol>
-            <li><strong>Running responses:</strong> implement <code>SoarLab</code>; to run tools through the general AI pipeline, provide a <code>PipelineStep</code> bean named <code>contexaPipelineSoarToolExecutionStep</code>.</li>
-            <li><strong>Tool approval levels:</strong> put <code>@SoarTool</code> on your tools and grade them with <code>RiskAssessment</code> (<a href="soar-tool.html">@SoarTool and Tool Approval Levels</a>).</li>
-            <li><strong>Human approval:</strong> implement <code>ApprovalService</code> (<a href="approval.html">Connecting Human Approval</a>).</li>
-            <li><strong>Automated response for blocked users:</strong> receive the <code>SecurityActionEvent</code> the OSS already publishes and run your application's response.</li>
-          </ol>
-          <pre><code class="language-java">import io.contexa.contexacommon.soar.event.SecurityActionEvent;
-import org.springframework.context.event.EventListener;
-import org.springframework.stereotype.Component;
-
-@Component
-public class SecurityActionListener {
-
-    @EventListener
-    public void onSecurityAction(SecurityActionEvent event) {
-        if (event.getActionType() == SecurityActionEvent.ActionType.SOAR_AUTO_RESPONSE) {
-            // Run your application's response here (end sessions, notify the owner, ...).
-            // event.getUserId(), event.getSourceIp() and event.getMetadata() are available.
-        }
-    }
-}</code></pre>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="../core/saas.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">Connecting CONTEXA SaaS (Optional)</span>
-            </a>
-            <a href="approval.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">Connecting Human Approval (Implementing ApprovalService)</span>
-            </a>
-          </div>
+<h2 id="menu">Related documents</h2>
+<ul class="links">
+<li><a href="approval.html">SOAR Approval Integration</a><span>Implementing <code>ApprovalService</code>, notifications and approval data</span></li>
+<li><a href="soar-tool.html">@SoarTool and Tool Approval Levels</a><span>Annotation attributes and the rules that evaluate approval levels</span></li>
+<li><a href="../core/pipeline.html">Pipeline</a><span>Steps of the general AI pipeline and how to extend it</span></li>
+</ul>

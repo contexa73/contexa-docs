@@ -1,190 +1,252 @@
-<nav class="breadcrumb">
-            <a href="../../../index.html">Home</a>
-            <span class="breadcrumb-separator">/</span>
-            <a href="../../../docs/reference/index.html">Reference</a>
-            <span class="breadcrumb-separator">/</span>
-            <span class="breadcrumb-current">Company Records</span>
-          </nav>
+<h1>Company Records</h1>
+<p class="lead">Company records let you register records from your company's systems in CONTEXA, such as approvals, tickets, assignments, on-call shifts and business trips. When a request differs from the behavioral baseline, the decision also checks whether a record explains the difference.</p>
+<div class="learn"><b>What this page covers</b><ul><li>The records you can register, and the conditions under which a request uses them</li><li>The values the application must pass with each request</li><li>The facts sent to the decision, the behavior without records, and the registration API</li></ul></div>
 
-          <div class="docs-page-header">
-            <div class="docs-module-badge">
-              <span class="badge badge-primary">contexa-core</span>
-              <span class="badge badge-primary">contexa-iam</span>
-            </div>
-            <h1>Company Records: Telling Decisions What the Company Knows</h1>
-            <p class="lead">Company records let you put records from your company's systems (approvals, tickets, assignments, on-call shifts, business trips) into CONTEXA. When a request differs from the user's behavioral baseline, the decision also checks whether a record explains the difference. This page covers the records you can put, the requests that use them, the values your application states, what the decision sees, what happens when records are missing, and the API and storage.</p>
-          </div>
+<h2 id="overview">The role of company records</h2>
+<p>Company records provide a basis for telling normal work from a dangerous request. For example, alice exports 1,000 customer records in the early morning. Alice has never made such a request, so it differs from the behavioral baseline, the working hours, devices, networks and targets learned per user.</p>
+<figure class="dia">
+<figcaption><strong>The same request with different company records</strong>CONTEXA sends the facts found by the comparison, and the AI model chooses the action on that basis.</figcaption>
+<div class="compare">
+<div><b>An approval exists</b><ul><li>Its target, item count and period match the request</li><li>The approval explains the difference from the baseline</li></ul></div>
+<div><b>No approval exists</b><ul><li>Approvals were looked up, and none covers the request</li><li>The difference from the baseline is unexplained</li></ul></div>
+<div><b>Approvals are not registered</b><ul><li>CONTEXA cannot tell the first two cases apart</li><li>The decision uses only the remaining facts</li></ul></div>
+</div>
+</figure>
+<figure class="dia">
+<figcaption><strong>From registering records to a decision</strong>Records are registered in advance, and each request is compared with the records of its user.</figcaption>
+<ol class="flow num">
+<li class="host"><b>Register records</b><span>Your integration or an administrator registers <a href="#kinds">records</a> and company rules through the admin API (<a href="#api">Admin API</a>).</span></li>
+<li class="request"><b>Pass the target of the request</b><span>The application passes the project or customer as a request attribute. The request address alone does not identify the target (<a href="#request-values">Values passed by the application</a>).</span></li>
+<li class="store"><b>Compare with records</b><span>Only for requests covered by a <a href="#rules">company rule</a>, the records of the <a href="#holder">person looked up</a> are compared as of the request time.</span></li>
+<li class="model"><b>Decision</b><span>The facts are added to the decision prompt, and the AI model chooses the action (<a href="#facts">Facts sent to the decision</a>).</span></li>
+</ol>
+</figure>
+<ul>
+<li><strong>Company records do not decide.</strong> CONTEXA sends only facts, such as the approval closest to the request, its conditions that do not match, and whether the user is assigned to the project. These facts together are called the business context.</li>
+<li><strong>They work only after records are registered.</strong> The feature is enabled by default, but it is not applied until company rules (<code>policies</code>) and people (<code>people</code>) are registered.</li>
+<li><strong>A decision is made even without records.</strong> The behavior with only some of the records is in <a href="#when-missing">Behavior without records</a>.</li>
+</ul>
 
-          <h2 id="overview">Overview</h2>
-          <p>The same request can be normal or dangerous depending on the business situation. For example, alice exports 1,000 customer records in the early morning. CONTEXA learns each user's usual working hours, devices, networks and targets from earlier requests (the behavioral baseline). If alice has never made a request like this, it differs from that baseline. When an approved approval covers the request, the difference is explained. Without one, the request is suspicious. If CONTEXA does not know your approval system, it cannot tell the two apart.</p>
-          <p>Company records are how you tell CONTEXA what your systems know: approvals, tickets, assignments, on-call shifts, trips. When a request arrives, CONTEXA finds the requester's records, matches them against the request, and passes the result to the decision as facts. These facts, as the decision receives them, are the business context.</p>
-          <p><strong>Company records do not decide.</strong> CONTEXA only states the facts it found by matching, for example which approval comes closest and which of its conditions fail, or whether the requester is assigned to the project. The AI model reads those facts and chooses to allow, ask for step-up authentication, hold for review or block.</p>
-          <figure class="dg">
-            <figcaption class="dg-caption"><strong>How company records reach a decision</strong>Records are put in advance; each request is matched against its person's records.</figcaption>
-            <ol class="dg-flow">
-              <li class="dg-node dg-host"><span class="dg-node-title">Put records</span><span class="dg-node-desc">Your integration or an administrator puts them through the admin API. An application can also supply its own store</span></li>
-              <li class="dg-node dg-request"><span class="dg-node-title">A request a rule covers</span><span class="dg-node-desc">Only requests whose action and resource category match a company rule go on to the next step</span></li>
-              <li class="dg-node dg-store"><span class="dg-node-title">Match against records</span><span class="dg-node-desc">Using the target your application states, the approvals, tickets, assignments, shifts and trips of the requester (for an agent, the person who answers for it) at the request time</span></li>
-              <li class="dg-node dg-model"><span class="dg-node-title">Decision</span><span class="dg-node-desc">The matched facts go into the decision prompt and the AI model chooses the response</span></li>
-            </ol>
-          </figure>
-          <p>From records to a decision, the order is:</p>
-          <ol>
-            <li><strong>You put records.</strong> Your integration or an administrator puts people, approvals, tickets, assignments and company rules through the admin API (<a href="#kinds">Records you can put</a>, <a href="#api">Putting records</a>).</li>
-            <li><strong>Your application states the target of each request.</strong> The request address alone does not say which project or customer a request is about, so your application states it as a request attribute (<a href="#request-values">Values your application states per request</a>).</li>
-            <li><strong>CONTEXA matches records against each request.</strong> Only for a request a company rule covers, it reads the requester's records as of the request time (<a href="#rules">Company rules</a>, <a href="#holder">Whose records are looked at</a>).</li>
-            <li><strong>The decision receives the facts.</strong> The matched facts go into the decision prompt, the text sent to the AI model (<a href="#facts">What the decision sees</a>).</li>
-          </ol>
-          <p><strong>Without records, the decision is made from the remaining facts.</strong> Company records are on by default, but <strong>they do nothing until you put company rules (<code>policies</code>) and people (<code>people</code>).</strong> What the decision receives when only some records exist is collected in <a href="#when-missing">When records are missing</a>.</p>
+<h2 id="kinds">Kinds of records</h2>
+<p>Several kinds of records are registered together in one JSON document. Company records are not applied to requests of a user who has no person record (<code>PERSON</code>).</p>
+<table>
+<thead><tr><th>Kind</th><th>JSON field</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td><code>PERSON</code></td><td><code>people</code></td><td>A user known to CONTEXA, registered with the ID used in the company's systems.</td></tr>
+<tr><td><code>ASSIGNMENT</code></td><td><code>assignments</code></td><td>The person assigned to a target, and the period</td></tr>
+<tr><td><code>APPROVAL</code></td><td><code>approvals</code></td><td>An approval of work on a target</td></tr>
+<tr><td><code>TICKET</code></td><td><code>tickets</code></td><td>A ticket of the ticket system</td></tr>
+<tr><td><code>ON_CALL</code></td><td><code>onCall</code></td><td>An on-call shift</td></tr>
+<tr><td><code>TRAVEL</code></td><td><code>travel</code></td><td>A registered business trip and the network used during it</td></tr>
+<tr><td><code>ACCESS_HISTORY</code></td><td><code>accessDays</code></td><td>A day on which the user worked on a target</td></tr>
+<tr><td><code>USAGE</code></td><td><code>usage</code></td><td>The number of items the application delivered to the user by export or download</td></tr>
+<tr><td><code>POLICY</code></td><td><code>policies</code></td><td>A <a href="#rules">company rule</a> that states the record a request needs</td></tr>
+<tr><td><code>NETWORK</code></td><td><code>networks</code></td><td>A company network and its zone. Register the zone of a company network as <code>CORPORATE</code>.</td></tr>
+<tr><td><code>SOURCE</code></td><td><code>sources</code></td><td>A list that only declares integrated kinds, without records</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Fields of each kind<small>Field names, period boundaries, network zones</small></summary><div>
+<table>
+<thead><tr><th>Kind</th><th>Fields</th></tr></thead>
+<tbody>
+<tr><td><code>PERSON</code></td><td><ul><li><code>subject</code>: the CONTEXA user ID</li><li><code>companyId</code>: the user ID in the company's systems, used for comparison with approvers</li><li><code>displayName</code>: the display name</li></ul></td></tr>
+<tr><td><code>ASSIGNMENT</code></td><td><ul><li><code>subject</code>, <code>target</code></li><li><code>responsibility</code>: with <code>ACCOUNT_MANAGER</code>, the person is the account manager of the target.</li><li><code>from</code>, <code>until</code>: the dates of the period, both included. An empty value means no limit on that side.</li></ul></td></tr>
+<tr><td><code>APPROVAL</code></td><td><ul><li><code>id</code>, <code>subject</code> (the user who received the approval), <code>approver</code>, <code>target</code></li><li><code>purpose</code>: the purpose of the approval</li><li><code>actions</code>: the approved actions. An empty value means every action.</li><li><code>maxItems</code>: the maximum number of items allowed</li><li><code>status</code>, <code>validFrom</code> (included), <code>validUntil</code> (excluded)</li><li><code>decidedAt</code>: when the approval was decided</li><li><code>usageReported</code>: whether the application passes the number of items used</li><li><code>recordedBy</code>, <code>recordedAt</code>: who wrote the record in the company's system, and when</li></ul></td></tr>
+<tr><td><code>TICKET</code></td><td><ul><li><code>id</code>, <code>subject</code>, <code>approver</code>, <code>target</code>, <code>purpose</code>, <code>actions</code>, <code>status</code></li><li><code>kind</code>: the kind used in the ticket system, such as <code>CHANGE</code> or <code>INCIDENT</code></li><li><code>validFrom</code>, <code>validUntil</code>, <code>recordedBy</code>, <code>recordedAt</code></li></ul></td></tr>
+<tr><td><code>ON_CALL</code></td><td><ul><li><code>id</code>, <code>subject</code>, <code>team</code> (the on-call team)</li><li><code>startsAt</code> (included), <code>endsAt</code> (excluded)</li></ul></td></tr>
+<tr><td><code>TRAVEL</code></td><td><ul><li><code>id</code>, <code>subject</code>, <code>city</code>, <code>country</code></li><li><code>network</code>: the CIDR of the network used during the trip</li><li><code>validFrom</code>, <code>validUntil</code></li></ul></td></tr>
+<tr><td><code>ACCESS_HISTORY</code></td><td><code>subject</code>, <code>target</code>, <code>day</code> (the date worked)</td></tr>
+<tr><td><code>USAGE</code></td><td><code>id</code>, <code>subject</code>, <code>target</code>, <code>items</code> (the count), <code>at</code> (when it was delivered)</td></tr>
+<tr><td><code>POLICY</code></td><td><code>id</code>, <code>statement</code>, <code>requirement</code>, <code>actions</code>, <code>categories</code>, <code>exceptions</code> and others (<a href="#rules">Company rules</a>)</td></tr>
+<tr><td><code>NETWORK</code></td><td><ul><li><code>cidr</code>: the network range</li><li><code>zone</code>: the zone name. Only <code>CORPORATE</code>, <code>TRAVEL</code>, <code>EXTERNAL</code> and <code>UNKNOWN</code> are sent to the decision. Other names, such as <code>VPN</code> or <code>PARTNER</code>, are stored but not sent as a zone.</li></ul></td></tr>
+<tr><td><code>SOURCE</code></td><td>A list of kind names. Example: <code>["TICKET", "ON_CALL"]</code>. Only six kinds are allowed: assignment, approval, ticket, on-call, trip and day worked.</td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="covering">Conditions for covering a request</h3>
+<p>An approval or a ticket covers a request, that is, it is accepted as the basis for it, only under the following conditions. Conditions that are not met are sent to the decision as facts.</p>
+<table>
+<thead><tr><th>Item</th><th>Condition</th></tr></thead>
+<tbody>
+<tr><td>Status</td><td>An approval is valid with <code>APPROVED</code>, <code>GRANTED</code> or <code>COMPLETED</code>, and a ticket with <code>OPEN</code>, <code>APPROVED</code>, <code>ACTIVE</code> or <code>IN_PROGRESS</code>. An empty <code>status</code> is not checked.</td></tr>
+<tr><td>Approver</td><td>If <code>approver</code> is the requester (<code>subject</code> or <code>companyId</code>) or is empty, the record is processed as self-approved. It does not cover the request and is marked <code>APPROVER</code>.</td></tr>
+<tr><td>Target</td><td><code>target</code> is the key that identifies a target in the company's records, such as project <code>HX-310</code>. It is compared with the target passed by the application (<a href="#request-values">Values passed by the application</a>).</td></tr>
+<tr><td>Items used</td><td>If <code>usageReported</code> is <code>true</code>, the items passed in <code>usage</code> are added up. Only items delivered from the approval's target, within its validity and before the request time, are included. If it is <code>false</code> or empty, the value is "not known".</td></tr>
+<tr><td>Dates</td><td>Assignment periods and days worked are compared with the UTC date of the request time.</td></tr>
+</tbody>
+</table>
+<h3 id="integrated">Difference between "none found" and "not looked up"</h3>
+<p>CONTEXA tells the decision whether records were looked up and none was found, or were not looked up at all. The criterion is whether the company integrates that kind with CONTEXA.</p>
+<table>
+<thead><tr><th>State</th><th>Condition</th><th>Effect on the decision</th></tr></thead>
+<tbody>
+<tr><td>None found</td><td>No record of the user in an integrated kind. Example: tickets are integrated, and no ticket matches</td><td>Sent as the fact that there is no record.</td></tr>
+<tr><td>Not looked up</td><td>A kind that is not integrated, a kind the rule does not look up, or a request without a target</td><td>It does not mean that there is no record, so it is not an adverse fact.</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Kinds covered:</strong> six kinds, namely assignment (<code>ASSIGNMENT</code>), approval (<code>APPROVAL</code>), ticket (<code>TICKET</code>), on-call (<code>ON_CALL</code>), trip (<code>TRAVEL</code>) and day worked (<code>ACCESS_HISTORY</code>).</li>
+<li><strong>When a kind is integrated:</strong> registering even one record integrates its kind. It stays integrated after the records are deleted.</li>
+<li><strong>Declaring a kind without records:</strong> to declare that you integrate a kind that has no records yet, register its name in <code>sources</code>.</li>
+</ul>
+<details class="more"><summary>Format in the prompt<small><code>RecordsLookedUp</code></small></summary><div>
+<p>The <code>RecordsLookedUp</code> item of the decision prompt lists the result for the six kinds in turn. Example: <code>approvals looked up, none found; tickets looked up, 1 found; assignment not looked up</code></p>
+<p>When an assignment, an on-call shift or days worked were looked up and not found, 0.3.0 shows <code>1 found</code>. From the release after 0.3.0, it shows <code>none found</code>.</p>
+</div></details>
 
-          <h2 id="kinds">Records you can put</h2>
-          <p>Records come in kinds, and you put several kinds together as one JSON document (<a href="#api">Putting records</a>). The name in brackets in the table is the JSON field that holds each kind.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Kind (JSON field)</th><th>Meaning</th><th>Main values</th></tr></thead>
-            <tbody>
-              <tr><td><code>PERSON</code> (<code>people</code>)</td><td>A person CONTEXA knows. <strong>Company records are not used for the requests of a person with no person record.</strong></td><td><code>subject</code> (the CONTEXA user id), <code>companyId</code> (the id your company's systems use for the person; compared with approvers), <code>displayName</code> (the name shown)</td></tr>
-              <tr><td><code>ASSIGNMENT</code> (<code>assignments</code>)</td><td>A record that assigns a person to a target</td><td><code>subject</code>, <code>target</code>, <code>responsibility</code> (<code>ACCOUNT_MANAGER</code> makes the person the account manager of the target), <code>from</code> · <code>until</code> (the assignment period: dates, both ends included; an empty end is open)</td></tr>
-              <tr><td><code>APPROVAL</code> (<code>approvals</code>)</td><td>An approval of work on a target</td><td><code>id</code>, <code>subject</code> (the person the approval was given to), <code>approver</code>, <code>target</code>, <code>purpose</code> (why it was approved), <code>actions</code> (the actions approved; empty means every action), <code>maxItems</code> (the most items it allows), <code>status</code>, <code>validFrom</code> (included) · <code>validUntil</code> (excluded), <code>decidedAt</code> (when the approval was decided), <code>usageReported</code> (whether your application reports usage, see below), <code>recordedBy</code> · <code>recordedAt</code> (who wrote this record in your company's system, and when)</td></tr>
-              <tr><td><code>TICKET</code> (<code>tickets</code>)</td><td>A ticket of your ticket system</td><td><code>id</code>, <code>subject</code>, <code>kind</code> (<code>CHANGE</code>, <code>INCIDENT</code>, ... as your ticket system names it), <code>approver</code>, <code>target</code>, <code>purpose</code>, <code>actions</code>, <code>status</code>, <code>validFrom</code> · <code>validUntil</code>, <code>recordedBy</code> · <code>recordedAt</code></td></tr>
-              <tr><td><code>ON_CALL</code> (<code>onCall</code>)</td><td>An on-call shift</td><td><code>id</code>, <code>subject</code>, <code>team</code> (the on-call team), <code>startsAt</code> (included) · <code>endsAt</code> (excluded)</td></tr>
-              <tr><td><code>TRAVEL</code> (<code>travel</code>)</td><td>A registered business trip and the network used during it</td><td><code>id</code>, <code>subject</code>, <code>city</code>, <code>country</code>, <code>network</code> (the CIDR of the network the traveler connects from), <code>validFrom</code> · <code>validUntil</code></td></tr>
-              <tr><td><code>ACCESS_HISTORY</code> (<code>accessDays</code>)</td><td>A day the person worked on a target</td><td><code>subject</code>, <code>target</code>, <code>day</code> (the date worked)</td></tr>
-              <tr><td><code>USAGE</code> (<code>usage</code>)</td><td>Items your application delivered to the person from a target (an export, a download)</td><td><code>id</code>, <code>subject</code>, <code>target</code>, <code>items</code> (the count), <code>at</code> (when it was delivered)</td></tr>
-              <tr><td><code>POLICY</code> (<code>policies</code>)</td><td>A company rule that states which requests need which record (<a href="#rules">below</a>)</td><td><code>id</code>, <code>statement</code>, <code>requirement</code>, <code>actions</code>, <code>categories</code>, <code>exceptions</code>, ...</td></tr>
-              <tr><td><code>NETWORK</code> (<code>networks</code>)</td><td>A company network and its zone</td><td><code>cidr</code> (the network range), <code>zone</code> (the zone name. The zone names a decision receives are <code>CORPORATE</code>, <code>TRAVEL</code>, <code>EXTERNAL</code> and <code>UNKNOWN</code>, so put a company network as <code>CORPORATE</code>. Other names such as <code>VPN</code> or <code>PARTNER</code> are stored but not passed to the decision as a zone)</td></tr>
-              <tr><td><code>SOURCE</code> (<code>sources</code>)</td><td>States "we integrate this kind" without a record</td><td>A list of kind names (for example <code>["TICKET", "ON_CALL"]</code>). Only the six kinds assignment, approval, ticket, on-call, trip and day worked are allowed</td></tr>
-            </tbody>
-          </table></div>
-          <ul>
-            <li><strong>Valid states.</strong> An approval covers a request when its <code>status</code> is <code>APPROVED</code>, <code>GRANTED</code> or <code>COMPLETED</code>; a ticket when it is <code>OPEN</code>, <code>APPROVED</code>, <code>ACTIVE</code> or <code>IN_PROGRESS</code>. "Covers" means the approval or ticket is accepted as the basis for the request. An empty <code>status</code> is not checked.</li>
-            <li><strong>Self-approval.</strong> When the <code>approver</code> of an approval or ticket is the requester (their <code>subject</code> or <code>companyId</code>) or is empty, CONTEXA treats it as approved by the requester and marks the record as not covering the request (<code>APPROVER</code>).</li>
-            <li><strong>Items already used.</strong> When an approval's <code>usageReported</code> is <code>true</code>, CONTEXA adds up the items your application reported in <code>usage</code> for the approval's target, within the approval's validity and before the request time, and counts them as already used under it. When it is <code>false</code> or empty, the items already used are "not known".</li>
-            <li><strong>The target (<code>target</code>)</strong> is the key your company's records use for it (for example project <code>HX-310</code>). Your application states the target of each request (<a href="#request-values">below</a>).</li>
-            <li><strong>Dates.</strong> Assignment periods and days worked are compared with the UTC date of the request time.</li>
-          </ul>
+<h2 id="rules">Company rules</h2>
+<p>A company rule states the record a request needs. For example, register a rule that an export of customer data needs an approval. A rule does not allow or block a request directly. It sends the standard to the decision as a fact.</p>
+<p>Company records are applied only to requests that meet all three conditions below. If any is not met, the user's records are not compared with the request (<a href="#when-missing">Behavior without records</a>).</p>
+<ol>
+<li><strong>Rule:</strong> at least one rule matches the action and the resource category. A rule that sets <code>actions</code> or <code>categories</code> does not apply when that value of the request is not known.</li>
+<li><strong>Person:</strong> the <a href="#holder">person looked up</a> has a person record (<code>people</code>).</li>
+<li><strong>Request time:</strong> the request time is known. Without it, no records are looked up, and the business context carries only a summary of that fact.</li>
+</ol>
+<table>
+<thead><tr><th>Field</th><th>Meaning</th><th>When empty</th></tr></thead>
+<tbody>
+<tr><td><code>id</code></td><td>The rule ID. It is included in the rule item of the decision prompt.</td><td>Required</td></tr>
+<tr><td><code>statement</code></td><td>The sentence that describes the rule. It is shown on the company records screen of the admin console and included in the prompt.</td><td>None</td></tr>
+<tr><td><code>requirement</code></td><td>The record that must cover the request. Set <code>APPROVAL</code> or <code>TICKET</code>.</td><td>No record is required, so whether the rule is met is not known</td></tr>
+<tr><td><code>requiredTicketKind</code></td><td>The ticket type needed. Example: <code>CHANGE</code></td><td>Any type</td></tr>
+<tr><td><code>actions</code></td><td>The actions to which the rule applies.</td><td>Every action</td></tr>
+<tr><td><code>categories</code></td><td>The resource categories (<code>@Protectable(category = ...)</code>) to which the rule applies.</td><td>Every category</td></tr>
+<tr><td><code>exceptions</code></td><td>The <a href="#exceptions">exceptions</a> under which no covering record is needed. The format is <code>{"kind": "...", "limit": number}</code>.</td><td>No exception</td></tr>
+<tr><td><code>records</code></td><td>The kinds of records compared with the request. Choose from the <a href="#integrated">six kinds</a>.</td><td>The kinds named by <code>requirement</code> and <code>exceptions</code>, and <code>TRAVEL</code></td></tr>
+<tr><td><code>historyDays</code></td><td>The period (days) of work history (days worked) sent to the decision.</td><td>The <code>limit</code> of <code>RECENT_WORK</code>, otherwise 90 days</td></tr>
+</tbody>
+</table>
+<div class="note warn"><b><code>statement</code> is sent to the model provider</b><ul><li>Do not include content that must not be disclosed to the provider.</li><li>State every condition, every exception and its limit in the sentence. A condition stated only in the sentence reaches the model only through it, and the model may doubt an exception that the sentence omits.</li><li>From the product default <code>v1.2.0</code> of the decision prompt (the release after 0.3.0), the original text is included, up to 600 characters. A prompt version based on an earlier product default does not include it.</li></ul></div>
+<h3 id="exceptions">Exceptions and the company's own check</h3>
+<p>An exception is a condition under which no covering record is needed. For example, set an exception for a person assigned to the project who exports 100 items or fewer.</p>
+<table>
+<thead><tr><th>Exception (<code>kind</code>)</th><th>Met when</th><th><code>limit</code></th></tr></thead>
+<tbody>
+<tr><td><code>ASSIGNED</code></td><td>The user is assigned to the target on the request date. An account manager does not qualify.</td><td>The upper limit of the request's items. It is not met when the items exceed this value or are not known.</td></tr>
+<tr><td><code>ACCOUNT_MANAGER</code></td><td>The user is the account manager of the customer in the request (a variable value of the request address) or of the target.</td><td>Not used</td></tr>
+<tr><td><code>RECENT_WORK</code></td><td>The user worked on the target on a day in the recent period before the request date.</td><td>The period to check (days). Without it, <code>historyDays</code>, and otherwise 90 days.</td></tr>
+<tr><td><code>TICKET_WHILE_ON_CALL</code></td><td>The user is on call at the request time and has a ticket that matches every condition.</td><td>Not used</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>The company's own check<small>Not needed, needed, unknown</small></summary><div>
+<p>For each rule, CONTEXA calculates from the exceptions whether the request needs a covering record, and records the result in the business context.</p>
+<ul>
+<li><strong>No covering record needed:</strong> at least one exception is met.</li>
+<li><strong>Unknown:</strong> no exception is met, and at least one cannot be determined because its kind was not looked up. Examples are a kind that is not integrated and a request without a target.</li>
+<li><strong>Needed:</strong> every other case, including a rule without exceptions.</li>
+</ul>
+<p>This check is not included in the rule item of the decision prompt. The rule item contains the rule ID, the required record and the exceptions, and from <code>v1.2.0</code> also the rule sentence. The model checks from the records whether the rule is met, and it chooses the action.</p>
+</div></details>
 
-          <h3 id="integrated">"None found" and "not looked up"</h3>
-          <p>"No record" can mean two things: CONTEXA looked for the kind and found nothing, or it did not look for the kind at all. CONTEXA tells the two apart for the decision. This applies to six kinds (<code>ASSIGNMENT</code>, <code>APPROVAL</code>, <code>TICKET</code>, <code>ON_CALL</code>, <code>TRAVEL</code>, <code>ACCESS_HISTORY</code>), and the test is whether your company integrates the kind, that is, whether it puts records of that kind into CONTEXA.</p>
-          <ul>
-            <li>A kind you integrate with no record for the person reaches the decision as <strong>"none found"</strong>. Example: tickets are integrated and no matching ticket exists.</li>
-            <li>A kind you do not integrate stays <strong>"not looked up"</strong>. It does not mean there is none, so it is not a fact against the request. A kind you do integrate is also "not looked up" when the rule does not use it or the request has no target (<a href="#when-missing">When records are missing</a>).</li>
-            <li>Putting even one record of a kind integrates that kind, and it stays integrated after you delete the records. To state that you integrate a kind before you have records of it, name it in <code>sources</code>.</li>
-            <li>The <code>RecordsLookedUp</code> line of the decision prompt states this for each of the six kinds, for example <code>approvals looked up, none found; tickets looked up, 1 found; assignment not looked up</code>, continuing through the kinds.</li>
-          </ul>
-
-          <h2 id="rules">Company rules: which requests use company records</h2>
-          <p>A company rule states "what a request needs", for example: a request that exports customer data needs an approval. Company records are used <strong>only for requests a company rule covers</strong>. With no rule, company records do nothing. A rule does not allow or block a request by itself. It tells the decision the standard as a fact, and the AI model chooses the response.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Field</th><th>Meaning</th><th>When empty</th></tr></thead>
-            <tbody>
-              <tr><td><code>id</code></td><td>The rule id. It appears on the rule line of the decision prompt</td><td>Required</td></tr>
-              <tr><td><code>statement</code></td><td>The rule as a sentence, for people and for the model. The admin console shows it on the company records screen. From the product default <code>v1.2.0</code> of the decision prompt on, the rule line of the prompt carries it in your own words, up to 600 characters, beside the requirement and the exceptions. Write it as the rule is meant, with its conditions: a condition that only the sentence states reaches the model by it. Name every exception and its limit in it too: the model reads the sentence and the exceptions together, and can doubt an exception the sentence leaves out. The sentence goes to your model provider with it, so leave out what the provider must not see. A prompt version based on an earlier product default does not carry it</td><td>None</td></tr>
-              <tr><td><code>requirement</code></td><td>The record that must cover the request: <code>APPROVAL</code> or <code>TICKET</code></td><td>No record required. Whether the rule is met cannot be known</td></tr>
-              <tr><td><code>requiredTicketKind</code></td><td>The ticket kind needed (for example <code>CHANGE</code>)</td><td>Any kind</td></tr>
-              <tr><td><code>actions</code></td><td>The actions the rule covers</td><td>Every action</td></tr>
-              <tr><td><code>categories</code></td><td>The resource categories the rule covers (<code>@Protectable(category = ...)</code>)</td><td>Every category</td></tr>
-              <tr><td><code>exceptions</code></td><td>When no covering record is needed (<a href="#exceptions">below</a>). <code>{"kind": "...", "limit": number}</code></td><td>No exception</td></tr>
-              <tr><td><code>records</code></td><td>The record kinds a request is matched against. Choose among the six kinds (<a href="#integrated">explained above</a>)</td><td>The kinds <code>requirement</code> and <code>exceptions</code> name, with <code>TRAVEL</code></td></tr>
-              <tr><td><code>historyDays</code></td><td>How many days of work history (days worked) the decision is shown</td><td>The <code>RECENT_WORK</code> <code>limit</code>, else 90 days</td></tr>
-            </tbody>
-          </table></div>
-          <p>Company records are used for a request under three conditions. If any is missing, no company records reach that request. What the decision receives then: <a href="#when-missing">When records are missing</a>.</p>
-          <ol>
-            <li>At least one rule matches the request's action and resource category. A rule that sets <code>actions</code> or <code>categories</code> does not apply to a request whose action or category is not known.</li>
-            <li>The records' holder (<a href="#holder">below</a>) has a person record (<code>people</code>).</li>
-            <li>The request time is known. Without it, CONTEXA looks up no records, and the business context carries only a summary saying the records were not looked up because the time is unknown.</li>
-          </ol>
-
-          <h3 id="exceptions">Rule exceptions and the company's own check</h3>
-          <p>An exception is a condition under which no covering record is needed. Example: a person assigned to the project exports 100 items or fewer.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Exception (<code>kind</code>)</th><th>Holds when</th><th><code>limit</code></th></tr></thead>
-            <tbody>
-              <tr><td><code>ASSIGNED</code></td><td>The person is assigned to the target on the request day (not as account manager)</td><td>Holds only when the request's items are at most this number. It does not hold when the items are unknown</td></tr>
-              <tr><td><code>ACCOUNT_MANAGER</code></td><td>The person is the account manager of the customer the request names (a URL variable value) or of the target</td><td>Not used</td></tr>
-              <tr><td><code>RECENT_WORK</code></td><td>The person worked on the target on a day within the recent days before the request day</td><td>How many days back to look (else <code>historyDays</code>, else 90 days)</td></tr>
-              <tr><td><code>TICKET_WHILE_ON_CALL</code></td><td>The person is on call at the request time and has a ticket that meets every condition</td><td>Not used</td></tr>
-            </tbody>
-          </table></div>
-          <p>For each rule CONTEXA works out from the exceptions whether this request needs a covering record, and writes the result into the business context. This is <strong>the company's own check</strong>, and it has three outcomes.</p>
-          <ul>
-            <li>It is "no covering record needed" when any exception holds.</li>
-            <li>It is "unknown" when no exception holds but one cannot be decided, because the kind it looks at was not looked up (a kind you do not integrate, a request with no stated target, and so on).</li>
-            <li>It is "needed" in every other case, including a rule with no exceptions.</li>
-          </ul>
-          <p>The decision prompt does not carry this check on its rule line. The rule line carries the rule id, the record it requires and its exceptions, and the model checks for itself whether the rule is met (<a href="#facts">What the decision sees</a>). The model also chooses the response.</p>
-
-          <h2 id="request-values">Values your application states per request</h2>
-          <p>Your company's records name a project or a customer by a key your company chose (for example <code>HX-310</code>). The request address alone does not reveal that key, and CONTEXA does not guess the target from the request's text. Your application states it as request attributes. A value your application does not state is not compared.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Request attribute</th><th>Format</th><th>Use</th></tr></thead>
-            <tbody>
-              <tr><td><code>resourceScope</code></td><td><code>name=value</code> (for example <code>projectKey=HX-310</code>). The name starts with a letter and then uses letters, digits and <code>_</code>, at most 64 characters; the value starts with a letter or digit and uses letters, digits and <code>. _ : -</code>, at most 128 characters. CONTEXA drops a value in another format</td><td>The request's target. The value (<code>HX-310</code>) is compared with the records' <code>target</code>. Without it, the comparisons that need a target (assignment, approval, ticket, days worked) are not made, and those kinds stay "not looked up"</td></tr>
-              <tr><td><code>requestItems</code></td><td>A number</td><td>How many items the request handles (for example the rows an export returns). Compared with an approval's <code>maxItems</code> and the <code>ASSIGNED</code> <code>limit</code>. Without it, item counts cannot be compared</td></tr>
-              <tr><td><code>claimedRecord</code></td><td>A ticket key</td><td>A key the requester offers as "this ticket covers it". It is not trusted as evidence: CONTEXA checks whether the person really has that ticket and whether the ticket meets the conditions for the request, and states the result</td></tr>
-            </tbody>
-          </table></div>
-<pre><code class="language-java">// In a controller or filter, before calling the protected method
+<h2 id="request-values">Values passed by the application</h2>
+<p>The application must pass the target and the number of items of a request as request attributes. The request address does not contain the key your company uses (for example <code>HX-310</code>), and CONTEXA does not infer the target from the request. A value that is not passed is not compared.</p>
+<table>
+<thead><tr><th>Request attribute</th><th>Format</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>resourceScope</code></td><td><code>name=value</code>. Example: <code>projectKey=HX-310</code></td><td>The target of the request. The value (<code>HX-310</code>) is compared with the <code>target</code> of the records. Without it, assignment, approval, ticket and days worked are "not looked up".</td></tr>
+<tr><td><code>requestItems</code></td><td>A number</td><td>The number of items the request handles, such as the rows of an export. It is compared with <code>maxItems</code> of an approval and <code>limit</code> of <code>ASSIGNED</code>. Without it, item counts cannot be compared.</td></tr>
+<tr><td><code>claimedRecord</code></td><td>A ticket key</td><td>The ticket the requester presents as the basis. It is not trusted. CONTEXA checks whether the user has this ticket and whether its conditions match the request, and sends the result.</td></tr>
+</tbody>
+</table>
+<pre><code class="language-java">// Set in a controller or filter, before calling the @Protectable method
 request.setAttribute("resourceScope", "projectKey=" + project.getKey());
 request.setAttribute("requestItems", rows.size());
-request.setAttribute("claimedRecord", form.getTicketKey()); // the ticket key the requester typed, when there is one</code></pre>
-          <p>State the action and resource category with <code>@Protectable(actions = ..., category = ...)</code> (<a href="../iam/protectable.html">@Protectable</a>). When <code>actions</code> lists exactly one action, that is the request's action. Without a declared action, rules are matched with the action family CONTEXA infers from the method name, the address and the HTTP method (<code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code>, <code>EXECUTE</code>).</p>
+request.setAttribute("claimedRecord", form.getTicketKey()); // the ticket key entered by the requester, if any</code></pre>
+<p>If the format of <code>resourceScope</code> does not follow these rules, CONTEXA does not use the value.</p>
+<ul>
+<li><strong>Name:</strong> starts with a letter, uses letters, digits and <code>_</code>, and has at most 64 characters.</li>
+<li><strong>Value:</strong> starts with a letter or digit, uses letters, digits and <code>. _ : -</code>, and has at most 128 characters.</li>
+</ul>
+<p>Set the action and the resource category with <code>@Protectable(actions = ..., category = ...)</code> (<a href="../iam/protectable.html">@Protectable</a>). If <code>actions</code> has exactly one value, it is the action of the request. Without it, rules are matched with <code>READ</code>, <code>WRITE</code>, <code>EXPORT</code>, <code>DELETE</code>, <code>ADMIN</code> or <code>EXECUTE</code>, inferred from the method name, the address and the HTTP method.</p>
+<h3 id="holder">The person looked up</h3>
+<table>
+<thead><tr><th>Request</th><th>Records looked up</th></tr></thead>
+<tbody>
+<tr><td>A user's request</td><td>The records of the requesting user</td></tr>
+<tr><td>A request from a delegated AI agent</td><td>The records of the user who delegated the work (the delegator)</td></tr>
+<tr><td>A request from an AI agent acting without a delegation</td><td>The records of the sponsor registered for the agent</td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>AI agents:</strong> an agent has no assignments, shifts or tickets, so the records of the person accountable for the request are looked up. The decision prompt also states whether they belong to the delegator or the sponsor (<a href="../agent/overview.html">Agents as Security Subjects</a>).</li>
+<li><strong>Tenants:</strong> a user's records are those of the request's tenant together with the shared records registered without a tenant. For rules and networks, the records of the tenant are used if there are any, and otherwise the shared records.</li>
+</ul>
 
-          <h2 id="holder">Whose records are looked at</h2>
-          <ul>
-            <li><strong>A person's own request</strong> is matched with that person's records.</li>
-            <li><strong>An AI agent's request</strong> is matched with the records of the person who answers for it: the delegator (the person who handed the work over) for a delegated agent, the sponsor registered for the agent when it acts on its own. An agent has no assignments, shifts or tickets of its own. For an agent's request the decision prompt also states whose records they are (delegator, sponsor) (<a href="../agent/overview.html">Agents as Security Subjects</a>).</li>
-            <li><strong>Tenants.</strong> A person's records are those of the request's tenant together with those put without a tenant (shared by the deployment). Rules and networks are the tenant's when it has any, else the shared ones.</li>
-          </ul>
+<h2 id="facts">Facts sent to the decision</h2>
+<p>For a request covered by a rule, CONTEXA adds the following facts to the decision prompt, the text sent to the AI model.</p>
+<table>
+<thead><tr><th>Fact</th><th>Content</th></tr></thead>
+<tbody>
+<tr><td>Rules that apply</td><td>The rule ID, the required record and ticket kind, and the exceptions with their limits. From the product default <code>v1.2.0</code>, also the rule sentence (<code>statement</code>).</td></tr>
+<tr><td>Closest approval and ticket</td><td>The approver, status, purpose, target, item limit, items used, validity and decision time of the approval and ticket closest to covering the request, and the <a href="#mismatch">conditions that do not match</a></td></tr>
+<tr><td>Ticket presented by the requester</td><td>Whether the ticket in <code>claimedRecord</code> belongs to the user. If not, <code>NO_TICKET</code>; otherwise the result of the same condition checks</td></tr>
+<tr><td>Assignment, work history, on-call</td><td>Whether the user is assigned or account manager on the request date, recent days worked on the target, and whether the user is on call at the request time</td></tr>
+<tr><td>Network zone</td><td>The company network (<code>CORPORATE</code>), the user's trip network (<code>TRAVEL</code>) or any other network (<code>EXTERNAL</code>). <code>EXTERNAL</code> is shown only when company networks are registered.</td></tr>
+<tr><td>Values computed at the request time</td><td>The difference between the request time and the approval's decision time and validity, and the items already used under the approval</td></tr>
+</tbody>
+</table>
+<h3 id="mismatch">Marks for conditions that do not match</h3>
+<table>
+<thead><tr><th>Mark</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>APPROVER</code></td><td>Approved by the requester</td></tr>
+<tr><td><code>TARGET</code></td><td>Different target</td></tr>
+<tr><td><code>PURPOSE</code></td><td>Different action</td></tr>
+<tr><td><code>ITEMS</code></td><td>Too many items (approvals only)</td></tr>
+<tr><td><code>VALIDITY</code></td><td>Outside the validity</td></tr>
+<tr><td><code>STATUS</code></td><td>Not a valid status</td></tr>
+</tbody>
+</table>
+<details class="more"><summary>Position in the prompt and differences between versions<small><code>RECORDS AND COMPARISONS</code>, the part "Decision rules"</small></summary><div>
+<ul>
+<li><strong>Every version:</strong> the <code>RECORDS AND COMPARISONS</code> block contains only the records and comparisons, without the engine's conclusions. The prompt instructs the model to check for itself whether a record explains each difference by target, purpose, period, limit and decision time. It also checks whether the rule was met at the request time.</li>
+<li><strong>A version with the part "Decision rules":</strong> CONTEXA provides this part but does not include it in the product default version. The same block then also contains the engine's conclusions, <code>DeviationsExplained</code> and <code>PolicySatisfied</code>. The first states for each difference whether a record explains it, and the second whether the rule is met and why. Conclusions such as an exceeded item limit are also included only in this version.</li>
+<li><strong>Network zone:</strong> shown in the <code>NetworkZone</code> item of the request (<code>REQUEST</code>) block. For a trip network, the trip is added as a separate item.</li>
+<li><strong>Items used:</strong> the value passed by the application. Without it, the items already allowed in the same session are used. From the release after 0.3.0, items of agent requests confirmed by the sponsor are also included.</li>
+</ul>
+<p>The complete structure of the prompt is in <a href="prompt-engineering.html">The Decision Prompt</a>.</p>
+</div></details>
+<h3 id="when-missing">Behavior without records</h3>
+<p>A decision is made even when records are missing or incomplete. The following is sent in each situation.</p>
+<table>
+<thead><tr><th>Situation</th><th>Sent to the decision</th></tr></thead>
+<tbody>
+<tr><td>No company rule exists</td><td>No company records are sent. It is the same as not using company records.</td></tr>
+<tr><td>Company rules exist, but none matches the action and resource category of the request</td><td>From the product default <code>v1.2.0</code> (the release after 0.3.0), the fact that no record is required. A version based on an earlier product default does not send it.</td></tr>
+<tr><td>The person looked up has no person record</td><td>No company records are sent, as when no company rule exists.</td></tr>
+<tr><td>The request time is not known</td><td>No records are looked up. The business context carries only a summary that they were not looked up because the time is not known.</td></tr>
+<tr><td>The target (<code>resourceScope</code>) is not passed</td><td>Assignment, approval, ticket and days worked are "not looked up". On-call and the trip network are looked up without a target when a rule uses them.</td></tr>
+<tr><td>The user has no record in an integrated kind</td><td>"None found". If a rule requires that record, the model sees that the required record is missing.</td></tr>
+<tr><td>A kind that is not integrated, or that the rule does not look up</td><td>"Not looked up". It is not an adverse fact, and whether a rule that needs this kind is met stays unknown.</td></tr>
+</tbody>
+</table>
+<p>When the minimum-action rules are enabled, a missing required record can be one of the conditions of a minimum action (<a href="prompt-engineering.html">The Decision Prompt</a>).</p>
+<details class="more"><summary>What is sent for a request that no rule matches<small>From the product default <code>v1.2.0</code></small></summary><div>
+<ul>
+<li><strong>Rule item:</strong> that this request needs no approval or ticket, and the number of rules checked. For an AI agent's request only the number is sent, because its delegation can require an approval.</li>
+<li><strong>Network item:</strong> whether the network is a company network, the network of a registered trip or an external network.</li>
+<li><strong>Records item:</strong> that nothing was looked up because no rule requires a record.</li>
+<li><strong>Assignment:</strong> whether the user is assigned to the target, only when sensitive or critical data is requested from a network and a device the user has used before. It is not sent for an AI agent's request.</li>
+</ul>
+<p>This is sent only when both the action and the resource category of the request are known. Otherwise a matching rule cannot be excluded, and the rules stay unknown.</p>
+</div></details>
 
-          <h2 id="facts">What the decision sees</h2>
-          <p>For a request a rule covers, CONTEXA puts these facts into the decision prompt, the text sent to the AI model.</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Fact</th><th>Content</th></tr></thead>
-            <tbody>
-              <tr><td>Rules that apply</td><td>The rule id, the record it requires (an approval or a ticket, with the ticket kind), and the exceptions with their limits. From the product default <code>v1.2.0</code> on, also the rule sentence (<code>statement</code>) in your own words. The company's own check is not carried</td></tr>
-              <tr><td>Closest approval and ticket</td><td>The approval and the ticket, among the person's, that come closest to covering the request: their values (approver, state, purpose, target, item limit, items already used, validity, decision time) and the conditions they fail: <code>APPROVER</code> (approved by the requester), <code>TARGET</code> (another target), <code>PURPOSE</code> (another action), <code>ITEMS</code> (too many items, approvals only), <code>VALIDITY</code> (outside its validity), <code>STATUS</code> (not in a valid state)</td></tr>
-              <tr><td>A ticket the requester names</td><td>Whether the ticket named in <code>claimedRecord</code> exists among the person's tickets (<code>NO_TICKET</code> when it does not) and, if it does, the same condition checks</td></tr>
-              <tr><td>Assignment, work history, on-call</td><td>Whether the person is assigned (or account manager) on the request day, recent days worked on the target, whether the person is on call at the request time</td></tr>
-              <tr><td>Network zone</td><td>Carried on the <code>NetworkZone</code> line of the request (<code>REQUEST</code>) block: the zone of the company network the request address is in (<code>CORPORATE</code>), the person's trip network (<code>TRAVEL</code>), or anything else (<code>EXTERNAL</code>, only when you put company networks). For a trip network the trip is also stated on a line of its own</td></tr>
-              <tr><td>Computed at the request time</td><td>Values the engine computes itself against the request time: how far the approval's decision time and validity are from the request time, and the items already used under it (the value your application reported, else the items already allowed in the same session). Conclusions such as whether the item limit is exceeded or whether the rule is met by a record or an exception are added as lines only in the "Decision rules" versions in the next table</td></tr>
-            </tbody>
-          </table></div>
-          <p>Where and in what form these facts appear depends on the prompt version (<a href="prompt-engineering.html">The Decision Prompt</a>).</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Version</th><th>Place</th></tr></thead>
-            <tbody>
-              <tr><td>Every version</td><td>The <code>RECORDS AND COMPARISONS</code> block. It holds the records and comparisons without the engine's conclusions, and the system text tells the model to check for itself, for every way the request differs from the usual, whether a record explains it by its target, purpose, period, limit and decision time, and whether the rule was met at the request time</td></tr>
-              <tr><td>A version with the prepared part "Decision rules"</td><td>CONTEXA prepares this part but leaves it out of the product default version. In a version that includes it, the same block carries the engine's conclusion lines <code>DeviationsExplained</code> (each difference unexplained or explained by the record that covers it) and <code>PolicySatisfied</code> (whether the rule is met and why)</td></tr>
-            </tbody>
-          </table></div>
-
-          <h3 id="when-missing">When records are missing</h3>
-          <p>The decision is made even when records are missing or only partly there. What it receives in each case:</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Situation</th><th>What the decision receives</th></tr></thead>
-            <tbody>
-              <tr><td>No company rule exists</td><td>No company records at all. It is the same as not using company records</td></tr>
-              <tr><td>Company rules exist, and none is about the request's action and resource category</td><td>No record is asked for. From the product default <code>v1.2.0</code> of the decision prompt on, the rule line says that no approval or ticket is required for the request and how many rules were read (for an agent's request only the latter, since its delegation can ask for an approval), the network line names the zone of the request's network (a company network, the network of a registered trip, or external), and the records line says that no record was looked up because no rule asks for one. One record is stated all the same: whether the person is assigned to the target, when the data is sensitive or critical and the request comes from a network and a device the person has used before. An agent's request does not carry it. A version based on an earlier product default states none of these. The request needs a known action and a resource category for this; without them a rule about it cannot be ruled out, and the rules stay unknown</td></tr>
-              <tr><td>The requester (for an agent, the person who answers for it) has no person record</td><td>The same: company records are not used for that request</td></tr>
-              <tr><td>The request time is not known</td><td>No records are looked up. The business context carries only a summary saying the records were not looked up because the time is unknown</td></tr>
-              <tr><td>Your application does not state the target (<code>resourceScope</code>)</td><td>Assignment, approval, ticket and days worked stay "not looked up". On-call and the trip network are still read without a target when a rule uses them</td></tr>
-              <tr><td>A kind you integrate has no record for the person</td><td>"None found". When a rule requires that record and no record covers the request, the model sees that the required record is missing. With the minimum action rules turned on, this fact can be one of the conditions of a minimum response (<a href="prompt-engineering.html">The Decision Prompt</a>)</td></tr>
-              <tr><td>A kind you do not integrate, or a kind the rule does not look at</td><td>"Not looked up". It does not mean there is none, so it is not a fact against the request, and a rule that depends on that kind stays in a state where whether it is met is not known</td></tr>
-            </tbody>
-          </table></div>
-
-          <h2 id="api">Putting records: the admin API</h2>
-          <p>The admin API and the console are in the contexa-iam module, and every API needs the <code>ADMIN</code> role. Each put and delete is written to the audit log with who did it (<code>COMPANY_RECORDS_RECORDED</code>, <code>COMPANY_RECORDS_DELETED</code>).</p>
-          <div class="table-scroll"><table class="api-table prose-table">
-            <thead><tr><th>Request</th><th>What it does</th><th>Response</th></tr></thead>
-            <tbody>
-              <tr><td><code>POST /contexa/admin/api/company-records?tenantId=...</code></td><td>Put records. The body is JSON holding the kinds above (example below). At most 20,000 records at once; a kind name in <code>sources</code> counts as one. A record with the same kind and key is replaced (the keys are explained below)</td><td>The number put and the kinds that the put records integrate: <code>{"records": number put, "integratedKinds": [...]}</code></td></tr>
-              <tr><td><code>GET /contexa/admin/api/company-records</code></td><td>List records. Filter by <code>tenantId</code>, <code>kind</code>, <code>subject</code>, <code>target</code>; newest put first, <code>limit</code> records (default 200, at most 1,000). An empty <code>tenantId</code> lists only the deployment's shared records</td><td>A list of records (kind, key, person, target, content, put by, put at)</td></tr>
-              <tr><td><code>POST /contexa/admin/api/company-records/delete</code></td><td>Delete by key. <code>kind</code> is a kind name from above and <code>keys</code> are the keys of the records to delete. Body <code>{"tenantId": ..., "kind": "TICKET", "keys": ["CHG-1042"]}</code></td><td><code>{"removed": number removed}</code></td></tr>
-            </tbody>
-          </table></div>
-          <p>An empty <code>tenantId</code> means the deployment's shared records. If any record misses a required value, has a period that ends before it starts, or has a malformed network address (CIDR), nothing is put and the response is 400 with a list of problems (<code>problems</code>).</p>
+<h2 id="api">Registering records: the admin API</h2>
+<p>The contexa-iam module provides the admin API and the console, and every API requires the <code>ADMIN</code> role. Registrations and deletions are written to the audit record together with the administrator (<code>COMPANY_RECORDS_RECORDED</code>, <code>COMPANY_RECORDS_DELETED</code>).</p>
+<table>
+<thead><tr><th>Operation</th><th>Request</th><th>Response</th></tr></thead>
+<tbody>
+<tr><td>Register</td><td><code>POST /contexa/admin/api/company-records?tenantId=...</code><br>The body is JSON with the kinds of records. The maximum is 20,000 records at once, and each kind name in <code>sources</code> counts as one.</td><td><code>{"records": number registered, "integratedKinds": [...]}</code><br><code>integratedKinds</code> lists the kinds integrated by this registration.</td></tr>
+<tr><td>List</td><td><code>GET /contexa/admin/api/company-records</code><br>Filter by <code>tenantId</code>, <code>kind</code>, <code>subject</code> and <code>target</code>. It returns <code>limit</code> records (default 200, maximum 1,000), the most recently registered first.</td><td>A list with kind, key, user, target, content, registering administrator and registration time</td></tr>
+<tr><td>Delete</td><td><code>POST /contexa/admin/api/company-records/delete</code><br>Body: <code>{"tenantId": ..., "kind": "TICKET", "keys": ["CHG-1042"]}</code><br><code>kind</code> is the kind of record, and <code>keys</code> are the keys of the records to delete.</td><td><code>{"removed": number deleted}</code></td></tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Replacement:</strong> a record with the same kind and key is replaced by the new one.</li>
+<li><strong>Tenants:</strong> an empty <code>tenantId</code> registers records shared by the whole deployment. When listing, an empty value returns only the shared records.</li>
+<li><strong>Errors:</strong> if any record misses a required value, has an end before its start, or has an invalid network address (CIDR), nothing is registered. The response is 400 with a list of problems (<code>problems</code>).</li>
+</ul>
+<h3 id="api-example">Registration example and processing</h3>
 <pre><code class="language-json">{
   "people": [
     { "subject": "alice", "companyId": "E1024", "displayName": "Alice Kim" }
@@ -207,41 +269,65 @@ request.setAttribute("claimedRecord", form.getTicketKey()); // the ticket key th
     { "cidr": "10.0.0.0/8", "zone": "CORPORATE" }
   ]
 }</code></pre>
-          <p>In this example, alice exports 1,000 customer records with <code>projectKey=HX-310</code> on November 3 from the office network, through a method protected with <code>@Protectable(actions = "EXPORT", category = "customer-data")</code>. Your application has stated the request attributes <code>resourceScope</code> and <code>requestItems</code>. CONTEXA matches the records in this order.</p>
-          <ol>
-            <li>The rule <code>EXPORT-NEEDS-APPROVAL</code> applies, because the action (<code>EXPORT</code>) and the resource category (<code>customer-data</code>) match. alice has a person record, so her records are read.</li>
-            <li>alice is assigned to HX-310, but the items exported (1,000) exceed the limit of the exception <code>ASSIGNED</code> (100). The exception does not hold, so the company's own check is "needed" (this request needs an approval).</li>
-            <li>Of alice's approvals, <code>APR-7781</code> comes closest. Its approver is not alice, and its target, action, item limit, validity and status all match the request, so it reaches the decision as an approval with no failing condition.</li>
-            <li>The decision prompt carries the rule, this approval and whether alice is assigned. The model checks whether the approval explains the request and chooses the response. If no matching approval had existed, the decision would receive the fact that the required record does not cover the request.</li>
-          </ol>
-          <p>In the admin console, <strong>Security → Company Records</strong> (<code>/contexa/admin/company-records</code>) lists up to the 200 newest records, filtered by kind, person, target and tenant. The screen only shows records and decides nothing (<a href="../iam/admin.html">Admin Console</a>).</p>
-          <p>The key of each kind (records of one kind with the same key replace each other): <code>subject</code> for a person; <code>subject</code>, <code>target</code>, <code>responsibility</code> and <code>from</code> together for an assignment; <code>subject</code>, <code>target</code> and <code>day</code> together for a day worked; <code>id</code> for usage (else <code>subject</code>, <code>target</code> and <code>at</code>); <code>cidr</code> for a network; the kind name for an integrated kind (<code>sources</code>); <code>id</code> for the rest.</p>
+<p>On November 3, alice exports 1,000 customer records of <code>projectKey=HX-310</code> from the office network. The method has <code>@Protectable(actions = "EXPORT", category = "customer-data")</code>, and the application passes <code>resourceScope</code> and <code>requestItems</code>.</p>
+<ol>
+<li><strong>Rule:</strong> the rule <code>EXPORT-NEEDS-APPROVAL</code> applies because the action (<code>EXPORT</code>) and the resource category (<code>customer-data</code>) match. Alice has a person record, so the records are looked up.</li>
+<li><strong>Exception:</strong> alice is assigned to HX-310, but 1,000 items exceed the <code>ASSIGNED</code> limit of 100. The exception is not met, so this request needs an approval.</li>
+<li><strong>Approval:</strong> <code>APR-7781</code> is closest to the request. Its approver is not alice, and its target, action, item limit, validity and status all match. It is sent as an approval without a mismatch.</li>
+<li><strong>Decision:</strong> the prompt contains the rule, the approval and the assignment. The model checks whether the approval explains the request and chooses the action. Without a matching approval, the fact that the required covering record is missing is sent.</li>
+</ol>
+<details class="more"><summary>Key of each kind<small>Used for replacement and deletion</small></summary><div>
+<table>
+<thead><tr><th>Kind</th><th>Key</th></tr></thead>
+<tbody>
+<tr><td>Person</td><td><code>subject</code></td></tr>
+<tr><td>Assignment</td><td>Combination of <code>subject</code>, <code>target</code>, <code>responsibility</code> and <code>from</code></td></tr>
+<tr><td>Day worked</td><td>Combination of <code>subject</code>, <code>target</code> and <code>day</code></td></tr>
+<tr><td>Usage</td><td><code>id</code>. Without it, the combination of <code>subject</code>, <code>target</code> and <code>at</code></td></tr>
+<tr><td>Network</td><td><code>cidr</code></td></tr>
+<tr><td>Integrated kind (<code>sources</code>)</td><td>The kind name</td></tr>
+<tr><td>Other kinds</td><td><code>id</code></td></tr>
+</tbody>
+</table>
+</div></details>
+<h3 id="console">Viewing records in the admin console</h3>
+<p><strong>Security → Company Records</strong> (<code>/contexa/admin/company-records</code>) in the admin console lists up to the 200 most recent records. You can filter by kind, user, target and tenant. The screen is read-only and does not affect decisions (<a href="../iam/admin.html">Admin Console</a>).</p>
 
-          <h2 id="storage">Where records are kept</h2>
-          <ul>
-            <li><strong>With a CONTEXA database</strong> they are kept in the <code>ctxa_company_record</code> table (contexa-iam). <strong>Without one they are kept in memory</strong> and are lost on restart.</li>
-            <li><strong>When your records live elsewhere</strong>, declare your own <code>CompanyRecordStore</code> bean. It is used instead of the default store, and the admin API puts records into it. Its methods: put (<code>put</code>), delete (<code>delete</code>), a person's records (<code>ofSubject</code>), the company's rules, networks and integrated kinds (<code>company</code>), a listing (<code>list</code>), and deleting all of a person's records (<code>deleteSubject</code>).</li>
-            <li><strong>When an account is deleted</strong>, that person's company records are deleted in every tenant. The company rules, networks and integrated kinds stay.</li>
-            <li>An application's own <code>FrictionContextProvider</code> bean runs beside company records and can add the application's records to the same context.</li>
-          </ul>
+<h2 id="storage">Storage and verification of use</h2>
+<p>Company records are stored in the <code>ctxa_company_record</code> table of the CONTEXA database (contexa-iam). Without a database they are kept in memory and deleted at a restart.</p>
+<ul>
+<li><strong>Account deletion:</strong> deleting an account also deletes that user's company records in every tenant. Company rules, networks and integrated kinds remain.</li>
+<li><strong>Your own store:</strong> if the records are in another system, declare a <code>CompanyRecordStore</code> bean. It is used instead of the default store, and the admin API also registers records in it.</li>
+<li><strong>Additional context:</strong> if the application declares a <code>FrictionContextProvider</code> bean, it runs together with company records and adds the application's records to the same context.</li>
+</ul>
+<details class="more"><summary>Methods of <code>CompanyRecordStore</code><small>For your own implementation</small></summary><div>
+<ul>
+<li><code>put</code>: registers records</li>
+<li><code>delete</code>: deletes records</li>
+<li><code>ofSubject</code>: reads the records of a user</li>
+<li><code>company</code>: reads the company's rules, networks and integrated kinds</li>
+<li><code>list</code>: lists records</li>
+<li><code>deleteSubject</code>: deletes all records of a user</li>
+</ul>
+</div></details>
+<h3 id="verification">Verifying that records were used</h3>
+<p>The <code>SOURCE_TRUTH</code> check of the evidence audit verifies that a sealed decision really used the company records (<a href="evidence.html#audit">The evidence audit in Sealed Evidence</a>).</p>
+<ul>
+<li>For each sealed decision, the company records and delegation records are read again from their stores as of the request time.</li>
+<li>They are compared with the on-call record, assignment, approval (approver, item limit, items used) and delegation that the decision collected.</li>
+<li>If the account was deleted and the stores no longer hold the records, the check reports them as not kept.</li>
+</ul>
 
-          <h2 id="verification">Checking that the records were really used</h2>
-          <p>The <code>SOURCE_TRUTH</code> check of the evidence audit confirms that a sealed decision really received the company records. For each sealed decision it reads the company records and delegation records again from their stores as of the request time, and compares them with what the decision collected: its on-call record, assignment, approval (approver, item limit, items already used) and delegation. When the account was deleted and the stores no longer hold the records, the check reports them as not kept (<a href="evidence.html#audit">Sealed Evidence, the evidence audit</a>).</p>
+<h2 id="summary">Summary</h2>
+<ul>
+<li>Company records provide facts that explain differences from the baseline, and the AI model chooses the action.</li>
+<li>To compare a request with records, register company rules and people, and pass the target of the request from the application.</li>
+<li>A missing record of a kind that is not integrated is not an adverse fact for the request.</li>
+</ul>
 
-          <h2 id="next">Where to read next</h2>
-          <ul>
-            <li><a href="decision-engine.html">Decision Engine</a>: how facts, company records included, are gathered into a decision</li>
-            <li><a href="prompt-engineering.html">The Decision Prompt</a>: how the prompt states the facts</li>
-            <li><a href="../agent/delegation.html">Delegation and Objective Contracts</a>: what the delegation record does for an agent's request</li>
-          </ul>
-          <!-- Navigation Footer -->
-          <div class="docs-nav-footer">
-            <a href="decision-engine.html" class="docs-nav-link prev">
-              <span class="docs-nav-label">Previous</span>
-              <span class="docs-nav-title">Decision Engine: How a Decision Is Made</span>
-            </a>
-            <a href="../identity/zero-trust-filters.html" class="docs-nav-link next">
-              <span class="docs-nav-label">Next</span>
-              <span class="docs-nav-title">Request-Time Enforcement</span>
-            </a>
-          </div>
+<h2 id="next">Related documents</h2>
+<ul class="links">
+<li><a href="decision-engine.html">Decision Engine</a><span>How facts, including company records, are collected and a decision is made</span></li>
+<li><a href="prompt-engineering.html">The Decision Prompt</a><span>The form in which facts are included in the prompt</span></li>
+<li><a href="../agent/delegation.html">Delegation and Objective Contracts</a><span>The role of the delegation record in an AI agent's request</span></li>
+</ul>
