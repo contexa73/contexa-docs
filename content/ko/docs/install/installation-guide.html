@@ -161,7 +161,8 @@ contexa init</code></pre>
     implementation 'ai.ctxa:spring-boot-starter-contexa:{{contexa.version}}'
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation platform('org.springframework.ai:spring-ai-bom:2.1.0')
-    implementation 'org.springframework.ai:spring-ai-starter-model-ollama'          // 또는 -openai, -anthropic
+    implementation 'org.springframework.ai:spring-ai-starter-model-openai'          // Contexa 모델, OpenAI
+    implementation 'org.springframework.ai:spring-ai-starter-model-ollama'          // 임베딩
     implementation 'org.springframework.ai:spring-ai-starter-vector-store-pgvector'
 }</code></pre>
 <pre data-title="Maven"><code class="language-xml">&lt;dependencyManagement&gt;
@@ -185,6 +186,10 @@ contexa init</code></pre>
   &lt;dependency&gt;
     &lt;groupId&gt;org.springframework.boot&lt;/groupId&gt;
     &lt;artifactId&gt;spring-boot-starter-security&lt;/artifactId&gt;
+  &lt;/dependency&gt;
+  &lt;dependency&gt;
+    &lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;
+    &lt;artifactId&gt;spring-ai-starter-model-openai&lt;/artifactId&gt;
   &lt;/dependency&gt;
   &lt;dependency&gt;
     &lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;
@@ -255,27 +260,53 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";</code></pre>
     url: jdbc:postgresql://localhost:5432/myapp
     username: myapp
     password: ${MYAPP_DB_PASSWORD}
+  ai:
+    openai:
+      base-url: http://127.0.0.1:18100/v1
+      api-key: contexa-local           # 로컬 모델 서버는 이 값을 확인하지 않음
+      chat:
+        options:
+          model: contexa-l1
 
 contexa:
   datasource:                        # CONTEXA 전용 DB(필수)
     url: jdbc:postgresql://localhost:5432/contexa
     username: contexa
     password: ${CONTEXA_DB_PASSWORD}
+  security:
+    tiered:
+      llm:
+        layer1:
+          model: contexa-l1            # 모델 서버가 제공하는 모델 이름
+        layer2:
+          model: contexa-l1
+      layer1:
+        open-ai-reasoning-effort: ''   # 추론 강도 옵션을 전송하지 않음
+      layer2:
+        open-ai-reasoning-effort: ''
   llm:
     selection:
       chat:
-        priority: ollama
+        mode: dynamic-priority
+        priority: openai               # 모델 서버는 OpenAI 호환 방식
       embedding:
+        mode: fixed
         priority: ollama
-    chat:
-      ollama:
-        base-url: http://localhost:11434
-        model: qwen3:8b
-        keep-alive: 30m
+    model-capabilities:
+      openai:
+        max-completion-token-patterns: contexa-.*
+    gate:
+      servers:
+        contexa-model:
+          base-url: http://127.0.0.1:18100/v1
+          max-concurrent: 4            # 모델 서버가 동시에 처리하는 요청 수
+          one-model-at-a-time: false
     embedding:
       ollama:
-        model: mxbai-embed-large</code></pre>
-<p>Ollama를 사용하면 <code>ollama pull qwen3:8b</code>와 <code>ollama pull mxbai-embed-large</code>로 두 모델을 먼저 내려받습니다. 모델 이름은 설정의 <code>model</code> 값과 같아야 합니다.</p>
+        dedicated-runtime-enabled: true
+        base-url: http://127.0.0.1:52434
+        model: bge-m3</code></pre>
+<p>이 예시는 <a href="#cli-model">Contexa 모델</a>을 사용합니다. 주소는 <code>contexa model install</code>이 실행하는 모델 서버와 임베딩 서버의 주소이며, 메모리 16GB 이상의 그래픽 카드에서는 임베딩 서버의 주소가 <code>http://127.0.0.1:11434</code>입니다.</p>
 <h4 id="step-config-mode">운영 모드 지정</h4>
 <div class="note warn"><b>기본값은 적용 모드입니다</b><p>운영 모드(<code>contexa.security.zerotrust.mode</code>)를 지정하지 않으면 적용 모드(<code>ENFORCE</code>)로 동작하여 AI 판정이 실제 요청에 적용됩니다. 처음 설치할 때는 판정을 기록하지만 요청을 차단하지 않는 관찰 모드(<code>SHADOW</code>)를 권장합니다.</p></div>
 <pre data-title="application.yml"><code class="language-yaml">contexa:
@@ -287,6 +318,7 @@ contexa:
 <table>
 <thead><tr><th>공급자</th><th>B-1에서 추가할 스타터</th><th>API 키</th><th>채팅 공급자</th><th>임베딩 공급자</th></tr></thead>
 <tbody>
+<tr><td><a href="#cli-model">Contexa 모델</a>(권장)</td><td><code>spring-ai-starter-model-openai</code>, <code>spring-ai-starter-model-ollama</code></td><td><code>spring.ai.openai.api-key</code>에 임의의 값(예: <code>contexa-local</code>)</td><td><code>openai</code></td><td><code>ollama</code></td></tr>
 <tr><td>Ollama</td><td><code>spring-ai-starter-model-ollama</code></td><td>필요하지 않음</td><td><code>ollama</code></td><td><code>ollama</code></td></tr>
 <tr><td>OpenAI</td><td><code>spring-ai-starter-model-openai</code></td><td><code>spring.ai.openai.api-key</code></td><td><code>openai</code></td><td><code>openai</code></td></tr>
 <tr><td>Anthropic</td><td><code>spring-ai-starter-model-anthropic</code></td><td><code>spring.ai.anthropic.api-key</code></td><td><code>anthropic</code></td><td><code>openai</code> 또는 <code>ollama</code></td></tr>
@@ -830,7 +862,7 @@ contexa model verify    # 설치 결과 확인</code></pre>
 </table>
 <p>그래픽 카드가 없는 컴퓨터에는 설치하지 않습니다. 다른 컴퓨터에서 실행 중인 Contexa 모델 서버를 사용하려면 <code>contexa init --provider dedicated --llm-url &lt;주소&gt;</code>를 실행합니다.</p>
 <details class="more"><summary>프로젝트에 저장하는 모델 설정<small>직접 구성할 때 사용하는 값</small></summary><div>
-<p>설치 명령은 다음 설정을 <code>src/main/resources/config/application.yml</code>에 저장합니다. 모델 서버는 OpenAI 호환 주소로 연결하므로 <code>spring-ai-starter-model-openai</code>를 사용하고, 임베딩은 Ollama가 처리합니다. 주소와 포트는 설치 환경에 따라 다릅니다.</p>
+<p>설치 명령은 다음 설정을 <code>src/main/resources/config/application.yml</code>에 저장합니다. 모델 서버는 OpenAI 호환 주소로 연결하므로 <code>spring-ai-starter-model-openai</code>를 사용하고, 임베딩은 Ollama가 처리합니다. 주소와 포트는 설치 환경에 따라 다릅니다. 데이터베이스에 기록이 있는 프로젝트는 기존 임베딩 모델을 유지합니다.</p>
 <pre><code class="language-yaml">contexa:
   security:
     tiered:
@@ -864,7 +896,7 @@ contexa model verify    # 설치 결과 확인</code></pre>
       ollama:
         dedicated-runtime-enabled: true
         base-url: ${CONTEXA_OLLAMA_EMBEDDING_BASE_URL:http://127.0.0.1:52434}
-        model: mxbai-embed-large
+        model: bge-m3
 spring:
   ai:
     openai:

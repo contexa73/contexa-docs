@@ -24,7 +24,7 @@ contexa init</code></pre>
 <tr><td>Java</td><td>17 or later</td><td>On Java 21 or later you can enable virtual threads. They are disabled by default (<a href="./docs/install/configuration/security.html#virtual-threads">Virtual threads</a>).</td></tr>
 <tr><td>Spring Boot</td><td>4.x</td><td>Servlet (Spring MVC) web applications are supported. A reactive (WebFlux) setup, Spring AOT processing and native images are refused at startup.</td></tr>
 <tr><td>PostgreSQL</td><td><code>vector</code> extension</td><td>A dedicated database where CONTEXA keeps its tables and vector store. Create it separately from the application database. The PostgreSQL version is not checked.</td></tr>
-<tr><td>AI models</td><td>Chat model, embedding model</td><td>The chat model produces decisions. The embedding model finds past records that are similar in meaning. Ollama, OpenAI and Anthropic are supported.</td></tr>
+<tr><td>AI models</td><td>Chat model, embedding model</td><td>The chat model produces decisions. The embedding model finds past records that are similar in meaning. The <a href="https://huggingface.co/contexa/contexa-community-4b">Contexa model</a>, trained for these decisions, is recommended. Models of OpenAI, Anthropic and Ollama are supported as well.</td></tr>
 </tbody>
 </table>
 <h3 id="database">Prepare the database</h3>
@@ -35,10 +35,10 @@ CREATE DATABASE contexa OWNER contexa;
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS hstore;
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";</code></pre>
-<h3 id="models">Prepare the Ollama models</h3>
-<p>Pull a chat model and an embedding model. The names must match the <code>model</code> values in step 3. Skip this if you use OpenAI for both chat and embeddings.</p>
-<pre><code class="language-bash">ollama pull qwen3:8b
-ollama pull mxbai-embed-large</code></pre>
+<h3 id="models">Prepare the Contexa model</h3>
+<p>The Contexa model is trained for the decisions of CONTEXA. Run the following command in the project folder to install the model server and the embedding model on your computer. It needs an NVIDIA graphics card with 8 GB of memory or more (<a href="./docs/install/installation-guide.html#cli-model">requirements</a>).</p>
+<pre><code class="language-bash">contexa model install</code></pre>
+<p>The command also adds the dependencies, the annotation and the settings to the project. Use steps 1 to 3 to check what was added, or to set it up by hand. Without a graphics card, use OpenAI or Anthropic.</p>
 
 <h2 id="dependency">Step 1. Add the dependencies</h2>
 <p>Add the CONTEXA starter together with Spring Security, an AI provider and the PgVector starter.</p>
@@ -47,6 +47,7 @@ ollama pull mxbai-embed-large</code></pre>
     implementation("ai.ctxa:spring-boot-starter-contexa:{{contexa.version}}")
     implementation("org.springframework.boot:spring-boot-starter-security")
     implementation(platform("org.springframework.ai:spring-ai-bom:2.1.0"))
+    implementation("org.springframework.ai:spring-ai-starter-model-openai")
     implementation("org.springframework.ai:spring-ai-starter-model-ollama")
     implementation("org.springframework.ai:spring-ai-starter-vector-store-pgvector")
 }</code></pre>
@@ -54,6 +55,7 @@ ollama pull mxbai-embed-large</code></pre>
     implementation 'ai.ctxa:spring-boot-starter-contexa:{{contexa.version}}'
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation platform('org.springframework.ai:spring-ai-bom:2.1.0')
+    implementation 'org.springframework.ai:spring-ai-starter-model-openai'
     implementation 'org.springframework.ai:spring-ai-starter-model-ollama'
     implementation 'org.springframework.ai:spring-ai-starter-vector-store-pgvector'
 }</code></pre>
@@ -81,6 +83,10 @@ ollama pull mxbai-embed-large</code></pre>
     &lt;/dependency&gt;
     &lt;dependency&gt;
         &lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;
+        &lt;artifactId&gt;spring-ai-starter-model-openai&lt;/artifactId&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+        &lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;
         &lt;artifactId&gt;spring-ai-starter-model-ollama&lt;/artifactId&gt;
     &lt;/dependency&gt;
     &lt;dependency&gt;
@@ -91,6 +97,7 @@ ollama pull mxbai-embed-large</code></pre>
 </div>
 <ul>
 <li>The CONTEXA starter includes the five CONTEXA modules (common, core, identity, iam, autoconfigure). It does not include Spring Security, an AI provider or the PgVector starter.</li>
+<li>The server of the Contexa model speaks the OpenAI API, so the OpenAI starter connects it. The Ollama starter connects the embedding model.</li>
 <li>The PgVector starter is optional. The vector store is created without it.</li>
 <li>Adding the starter alone does not change the behavior of the application. CONTEXA is enabled in step 2, when you apply the annotation.</li>
 </ul>
@@ -148,33 +155,56 @@ public class MyApplication {
     url: jdbc:postgresql://localhost:5432/myapp
     username: myapp
     password: ${MYAPP_DB_PASSWORD}
+  ai:
+    openai:
+      base-url: http://127.0.0.1:18100/v1
+      api-key: contexa-local           # the local model server does not check it
+      chat:
+        options:
+          model: contexa-l1
 
 contexa:
   datasource:                        # dedicated Contexa database (required)
     url: jdbc:postgresql://localhost:5432/contexa
     username: contexa
     password: ${CONTEXA_DB_PASSWORD}
+  security:
+    tiered:
+      llm:
+        layer1:
+          model: contexa-l1            # the name the model server gives the model
+        layer2:
+          model: contexa-l1
+      layer1:
+        open-ai-reasoning-effort: ''   # no reasoning effort is sent
+      layer2:
+        open-ai-reasoning-effort: ''
   llm:
     selection:
       chat:
-        mode: dynamic-priority       # the default, written exactly like this
-        priority: ollama
+        mode: dynamic-priority
+        priority: openai               # the model server speaks the OpenAI API
       embedding:
-        mode: fixed                  # the default
+        mode: fixed
         priority: ollama
-    chat:
-      ollama:
-        base-url: http://127.0.0.1:11434
-        model: qwen3:8b
-        keep-alive: 30m
+    model-capabilities:
+      openai:
+        max-completion-token-patterns: contexa-.*
+    gate:
+      servers:
+        contexa-model:
+          base-url: http://127.0.0.1:18100/v1
+          max-concurrent: 4            # requests the model server takes at once
+          one-model-at-a-time: false
     embedding:
       ollama:
-        dedicated-runtime-enabled: false
-        model: mxbai-embed-large
-        dimensions: 1024</code></pre>
+        dedicated-runtime-enabled: true
+        base-url: http://127.0.0.1:52434
+        model: bge-m3</code></pre>
 <div class="note warn"><b>Required setting: <code>contexa.datasource.url</code></b><p>Without it, startup stops with the error <code>contexa.datasource.url must be configured for @EnableAISecurity</code>. The same address as the application database (<code>spring.datasource.url</code>) is also refused by default.</p></div>
 <ul>
-<li><strong>Ollama:</strong> When you set <code>contexa.llm.chat.ollama.base-url</code>, CONTEXA sets up the chat and embedding models of that server. Spring AI's <code>spring.ai.ollama.*</code> settings are not needed.</li>
+<li><strong>Addresses:</strong> These are the addresses of the model server and the embedding server that <code>contexa model install</code> starts. On a graphics card with 16 GB of memory or more, the address of the embedding server is <code>http://127.0.0.1:11434</code>.</li>
+<li><strong>General model in Ollama:</strong> Change <code>contexa.llm.selection.chat.priority</code> to <code>ollama</code>. When you set <code>contexa.llm.chat.ollama.base-url</code>, CONTEXA sets up the chat and embedding models of that server. Spring AI's <code>spring.ai.ollama.*</code> settings are not needed.</li>
 <li><strong>OpenAI, Anthropic:</strong> Set the API key in the Spring AI settings (<code>spring.ai.openai.api-key</code>, <code>spring.ai.anthropic.api-key</code>). Change <code>contexa.llm.selection.chat.priority</code> to that provider, and set <code>contexa.llm.selection.embedding.priority</code> to <code>openai</code> or <code>ollama</code> (<a href="./docs/install/installation-guide.html#step-config">Minimal settings</a>).</li>
 <li><strong>Application name:</strong> Use a <code>spring.application.name</code> that does not start with <code>contexa-</code>.</li>
 </ul>
